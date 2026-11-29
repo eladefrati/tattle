@@ -17,13 +17,14 @@ final class ReleaseVersionTests: XCTestCase {
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
     }
 
-    /// The script's output and exit status over an Info.plist holding these keys.
-    private func read(_ info: [String: Any]) throws -> (output: String, status: Int32) {
+    /// The script's output and exit status over an Info.plist holding these keys, with these
+    /// arguments before the file's path.
+    private func read(_ info: [String: Any], _ arguments: [String] = []) throws -> (output: String, status: Int32) {
         let plist = directory.appending(path: "Info-\(UUID().uuidString).plist")
         try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: plist)
         let process = Process()
         process.executableURL = URL(filePath: "/bin/sh")
-        process.arguments = [script.path, plist.path]
+        process.arguments = [script.path] + arguments + [plist.path]
         process.environment = ["PATH": "/usr/bin:/bin"]
         let output = Pipe()
         process.standardOutput = output
@@ -57,5 +58,18 @@ final class ReleaseVersionTests: XCTestCase {
             XCTAssertEqual(try read([version: "2026.11.23", build: value]).status, 1, value)
         }
         XCTAssertEqual(try read([version: "2026.11.23"]).status, 1, "no build number")
+    }
+
+    /// A release is started by its tag, which must name the version committed at its commit.
+    func testATagMustNameTheCommittedVersion() throws {
+        let release: [String: Any] = [version: "2026.11.23", build: "20261123"]
+        XCTAssertEqual(try read(release, ["--tag", "v2026.11.23"]).output, "2026.11.23\n")
+        XCTAssertEqual(try read(release, ["--tag", "v2026.11.23"]).status, 0)
+        for tag in ["v2026.11.24", "2026.11.23", "v2026.11.23.1", "v2026.11.2", "", "v2026.11.23\n"] {
+            let result = try read(release, ["--tag", tag])
+            XCTAssertEqual(result.status, 1, tag)
+            XCTAssertEqual(result.output, "", tag)
+        }
+        XCTAssertEqual(try read([version: "2026.11.23", build: "20261124"], ["--tag", "v2026.11.23"]).status, 1, "the build number still counts")
     }
 }

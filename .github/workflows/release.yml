@@ -1,11 +1,12 @@
 name: Release
 
-# Builds the release zip and its checksum from the commit the run is started on, under the
-# version committed in Resources/Info.plist, and uploads them to a draft release of the tag
-# v<version> on that commit. A draft makes no tag: GitHub tags the commit when the draft is
-# published, unless the tag is there already.
+# Publishes a release when a tag v<version> is pushed: builds the zip and its checksum from the
+# tagged commit, under the version committed in its Resources/Info.plist, and publishes the
+# GitHub Release of that tag with both files.
 on:
-  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
 
 # Read only, unless a job says otherwise.
 permissions:
@@ -16,62 +17,61 @@ defaults:
   run:
     shell: bash
 
-# Two runs at once would build and draft the same version.
+# One release at a time.
 concurrency: release
 
 jobs:
   build:
     runs-on: macos-latest
     timeout-minutes: 30
-    outputs:
-      version: ${{ steps.version.outputs.version }}
     steps:
       # The build runs the dependencies' code, so the checkout keeps no credentials. Pinned by
-      # commit, as every action here: a tag can be moved to other code.
+      # commit, as every action here: a tag can be moved to other code. It checks out the tagged
+      # commit.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # make release refuses an Info.plist that holds no release's numbers, before it builds.
+      # Refuses a tag that does not name the version committed at its commit, and a build number
+      # that is not that version as YYYYMMNN, before anything is built.
+      - name: Check the tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: sh scripts/release-version.sh --tag "$TAG"
+
       - name: Build
         run: make release
 
-      # The script prints the version only once its shape is checked, so no line in it can read
-      # as a workflow command.
-      - name: Version
-        id: version
-        run: |
-          version=$(sh scripts/release-version.sh)
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
       # Anyone signed in to GitHub can download a public repository's run artifacts, so the
-      # untested zip is kept one day, enough for the draft job, not the default 90.
+      # untested zip is kept one day, enough for the publish job, not the default 90. make
+      # release empties build/dist first, so it holds this release's files alone.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release
           path: |
-            build/dist/Tattle-${{ steps.version.outputs.version }}.zip
-            build/dist/Tattle-${{ steps.version.outputs.version }}.zip.sha256
+            build/dist/Tattle-*.zip
+            build/dist/Tattle-*.zip.sha256
           if-no-files-found: error
           retention-days: 1
 
-  # Can write, to see the drafts, which no lesser token does, and to make one. It runs nothing
-  # from the repository: it checks the zip against its checksum and uploads both to a draft release.
-  draft:
+  # Can write, to publish the release. It runs nothing from the repository: it checks the zip
+  # against its checksum and publishes both on the tag.
+  publish:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     env:
-      VERSION: ${{ needs.build.outputs.version }}
+      TAG: ${{ github.ref_name }}
     steps:
-      # The version comes from a job that ran the repository's code; it names the tag and the
-      # files, so its shape is checked again before anything uses it.
-      - name: Check the version
+      # The tag names the files and the release, so its shape is checked here too, before
+      # anything uses it.
+      - name: Check the tag
         run: |
-          [[ "$VERSION" =~ ^[0-9]{4}\.([1-9]|1[0-2])\.[1-9][0-9]*$ ]] \
-            || { echo "::error::not a version of the form YYYY.M.N"; exit 1; }
+          [[ "$TAG" =~ ^v[0-9]{4}\.([1-9]|1[0-2])\.[1-9][0-9]*$ ]] \
+            || { echo "::error::the tag is not of the form vYYYY.M.N"; exit 1; }
+          echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
 
       # Pinned by commit: whatever a moved tag pointed to would run with this job's write token.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -83,36 +83,16 @@ jobs:
         working-directory: dist
         run: sha256sum --check --strict "Tattle-$VERSION.zip.sha256"
 
-      - name: Draft the release
+      # --verify-tag stops gh from making the tag, so a release goes only on the tag pushed;
+      # GitHub refuses a second release of a tag.
+      - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # A published release of this version is refused, and so is a tag of it on a commit
-          # other than the one built. Every draft of it, made by hand or by an earlier run, is
-          # replaced: the new draft is made first, then the earlier ones are deleted, so a failed
-          # upload leaves them as they were. Any call failing fails the step.
-          # Releases are listed as "<tag> <draft> <id>"; a tag holds no space.
-          releases=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[] | "\(.tag_name) \(.draft) \(.id)"')
-          matches=$(awk -v tag="v$VERSION" '$1 == tag' <<<"$releases")
-          if awk '$2 == "false" { found = 1 } END { exit !found }' <<<"$matches"; then
-            echo "::error::a published release named v$VERSION exists already; commit the next version"
-            exit 1
-          fi
-          # Tags are listed as "<tag> <commit>", the commit a tag names, annotated or not.
-          tags=$(gh api "repos/$GITHUB_REPOSITORY/tags" --paginate --jq '.[] | "\(.name) \(.commit.sha)"')
-          tagged=$(awk -v tag="v$VERSION" '$1 == tag { print $2 }' <<<"$tags")
-          if [[ -n "$tagged" && "$tagged" != "$GITHUB_SHA" ]]; then
-            echo "::error::v$VERSION tags $tagged, not $GITHUB_SHA, the commit built"
-            exit 1
-          fi
-          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Tattle $VERSION" --notes "" "dist/Tattle-$VERSION.zip" "dist/Tattle-$VERSION.zip.sha256"
-          for id in $(awk '{ print $3 }' <<<"$matches"); do
-            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"
-            echo "Deleted the earlier draft v$VERSION ($id)"
-          done
           {
-            echo "Draft v$VERSION from $GITHUB_SHA"
+            echo "Published $TAG from $GITHUB_SHA"
             echo
             echo '```'
             cat "dist/Tattle-$VERSION.zip.sha256"

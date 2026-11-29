@@ -150,7 +150,7 @@ unless something forces one. GitHub Actions on `macos-latest` runs the tests and
 on every push and pull request.
 
 The version and build number are committed in `Resources/Info.plist`; each build records its
-commit, shown in Settings as `<version> (<commit>)`.
+commit, shown in Settings as `<version> (<commit>)`. Pushing a `v<version>` tag starts the release workflow.
 
 The app icon is an eye, drawn in `Resources/AppIcon.svg`. `make icon` redraws
 `Resources/AppIcon.icns` from it with `sips` and `iconutil`; the `.icns` is committed, so a
