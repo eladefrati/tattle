@@ -85,6 +85,15 @@ final class SourceVersionTests: XCTestCase {
         XCTAssertEqual(try read("version", in: repository), "2026.11.16.10")
     }
 
+    /// Even when git is set to leave untracked files out of its status.
+    func testAnUntrackedFileIsDirty() throws {
+        let repository = try repository()
+        let head = try run(["rev-parse", "--short", "HEAD"], in: repository)
+        try run(["config", "status.showUntrackedFiles", "no"], in: repository)
+        try "new".write(to: repository.appending(path: "untracked"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(try read("commit", in: repository), "\(head)-dirty")
+    }
+
     func testAShallowCloneWithoutTheTagHasNoVersion() throws {
         let repository = try repository()
         let clone = directory.appending(path: "shallow")

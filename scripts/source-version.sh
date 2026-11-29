@@ -3,7 +3,8 @@
 # without the value.
 #   version  The newest release the code includes: the highest vYYYY.MM.DD.N tag reachable
 #            from HEAD, without its v. A shallow clone may hold none.
-#   commit   HEAD's short commit, with "-dirty" when the tree has changes.
+#   commit   HEAD's short commit, with "-dirty" when the tree has changes, untracked files
+#            included.
 # Neither is read outside a git checkout of its own: a source archive, or one unpacked inside
 # another repository, has none.
 top=$(git rev-parse --show-toplevel 2>/dev/null) || top=
@@ -20,7 +21,7 @@ version)
   ;;
 commit)
   commit=$(git rev-parse --short --verify --quiet HEAD) || commit=
-  if [ -n "$commit" ] && [ -n "$(git status --porcelain 2>/dev/null)" ]; then
+  if [ -n "$commit" ] && [ -n "$(git status --porcelain --untracked-files=normal 2>/dev/null)" ]; then
     commit=$commit-dirty
   fi
   echo "$commit"
