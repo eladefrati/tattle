@@ -85,3 +85,5 @@ to get to it (user POV)`, `Driving it with tattle-verify` (starting with
   2026-11-22.
 - [App icon and menu bar glyph](./icon.md): the bundle's icon and the menu bar eye, running
   and after a failed start. Proven 2026-11-12 on the test Mac.
+- [Version in Settings](./version.md): `<version> (<commit>)`, the committed version and the
+  commit the build recorded. Proven 2026-11-28 on the test Mac.
