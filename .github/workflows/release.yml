@@ -1,8 +1,9 @@
 name: Release
 
-# Publishes a release when a tag v<version> is pushed: builds the zip and its checksum from the
-# tagged commit, under the version committed in its Resources/Info.plist, and publishes the
-# GitHub Release of that tag with both files.
+# Drafts a release when a tag v<version> is pushed: builds the zip and its checksum from the
+# tagged commit, under the version committed in its Resources/Info.plist, and drafts the GitHub
+# Release of that tag with both files. Its notes are written in the draft, which is then
+# published by hand.
 on:
   push:
     tags:
@@ -54,9 +55,9 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Can write, to publish the release. It runs nothing from the repository: it checks the zip
-  # against its checksum and publishes both on the tag.
-  publish:
+  # Can write, to draft the release. It runs nothing from the repository: it checks the zip
+  # against its checksum and drafts the release of the tag with both.
+  draft:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -83,16 +84,29 @@ jobs:
         working-directory: dist
         run: sha256sum --check --strict "Tattle-$VERSION.zip.sha256"
 
-      # --verify-tag stops gh from making the tag, so a release goes only on the tag pushed;
-      # GitHub refuses a second release of a tag.
-      - name: Publish the release
+      # --verify-tag stops gh from making the tag, so a release goes only on the tag pushed.
+      - name: Draft the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+          # A published release of the tag is refused. Every draft of it, made by hand or by an
+          # earlier run, is replaced: the new draft is made first, then the earlier ones are
+          # deleted, so a failed upload leaves them as they were. Any call failing fails the step.
+          # Releases are listed as "<tag> <draft> <id>"; a tag holds no space.
+          releases=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[] | "\(.tag_name) \(.draft) \(.id)"')
+          matches=$(awk -v tag="$TAG" '$1 == tag' <<<"$releases")
+          if awk '$2 == "false" { found = 1 } END { exit !found }' <<<"$matches"; then
+            echo "::error::a published release of $TAG exists already"
+            exit 1
+          fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
             --title "Tattle $VERSION" --notes "" "dist/Tattle-$VERSION.zip" "dist/Tattle-$VERSION.zip.sha256"
+          for id in $(awk '{ print $3 }' <<<"$matches"); do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"
+            echo "Deleted the earlier draft of $TAG ($id)"
+          done
           {
-            echo "Published $TAG from $GITHUB_SHA"
+            echo "Drafted $TAG from $GITHUB_SHA"
             echo
             echo '```'
             cat "dist/Tattle-$VERSION.zip.sha256"
