@@ -14,7 +14,7 @@ enum AppVersion {
     static func text(info: [String: Any]) -> String {
         // Only a release's form is a version, so a placeholder in the version key reads as none.
         let version = (info[versionKey] as? String).flatMap {
-            $0.wholeMatch(of: #/[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]*/#) == nil ? nil : $0
+            $0.wholeMatch(of: #/[0-9]{4}\.([1-9]|1[0-2])\.[1-9][0-9]*/#) == nil ? nil : $0
         }
         let commit = (info[sourceCommitKey] as? String).flatMap { $0.isEmpty ? nil : $0 }
         switch (version, commit) {
