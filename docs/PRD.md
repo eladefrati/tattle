@@ -261,9 +261,8 @@ Nothing is sent until the user has chosen a provider and clicked explain on an i
 
 ### Distribution
 
-Releases are versioned `YYYY.MM.DD.N` and tagged `v<version>`. Each is one universal build,
-for Apple silicon and Intel, made by a GitHub Actions workflow that uploads it and its
-checksum to a draft release; publishing the draft makes the tag.
+Each release is one universal build, for Apple silicon and Intel, published as the GitHub
+Release of its tag.
 
 Releases are ad-hoc signed. On current macOS a user opens one by allowing it under System
 Settings, Privacy & Security, after the first blocked launch; the README says so. Ad-hoc

@@ -149,20 +149,8 @@ without one; no Xcode project
 unless something forces one. GitHub Actions on `macos-latest` runs the tests and `make app`
 on every push and pull request.
 
-No version is written in the code. `make app` records two values in the app it builds, read
-from the source before it builds (`scripts/source-version.sh`): the version, the newest
-release tag (`vYYYY.MM.DD.N`) reachable from `HEAD`, and `HEAD`'s short commit, with
-`-dirty` when the tree has changes. Settings shows them as `<version> (<commit>)`. A value
-that cannot be read is left out: a shallow clone without the tag shows the commit alone, and
-a source archive, which has neither, shows "Unknown". A release is given its version when
-its build is started, since its tag is made only when its draft is published. The release
-workflow is run by hand with the version and refuses one whose date is not within a day of
-today's in UTC, one already published or tagged, and one whose number is not one past that
-day's published releases and tags. It runs `make release VERSION=<version>`, which builds,
-from a checkout with no changes, the app for Apple silicon and Intel, signed ad hoc and
-stamped with the version and the commit, zipped, with the zip's SHA-256 checksum; the
-workflow uploads both to a draft release, which replaces any earlier draft of that version.
-Publishing the draft tags the commit it was built from.
+The version and build number are committed in `Resources/Info.plist`; each build records its
+commit, shown in Settings as `<version> (<commit>)`.
 
 The app icon is an eye, drawn in `Resources/AppIcon.svg`. `make icon` redraws
 `Resources/AppIcon.icns` from it with `sips` and `iconutil`; the `.icns` is committed, so a
