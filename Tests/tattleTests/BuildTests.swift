@@ -32,37 +32,28 @@ final class BuildTests: XCTestCase {
         }
     }
 
-    /// make app records the version and the commit under the keys Settings reads. The version
-    /// is given here, as make release gives it: a clone without tags, such as CI's, has none.
-    func testEveryBuildRecordsItsVersionAndCommitWhereTheAppReadsThem() throws {
-        let lines = try recipe(["SIGN_IDENTITY=-", "VERSION=2026.11.17.1"])
-        // The dry run prints a command's continued lines one by one.
-        let start = try XCTUnwrap(lines.firstIndex { $0.contains("version='2026.11.17.1'") })
-        let end = lines[start...].firstIndex { !$0.hasSuffix("\\") } ?? lines.endIndex - 1
-        let command = lines[start...end].joined(separator: "\n")
-        XCTAssertTrue(command.contains("plutil -replace \(AppVersion.versionKey) "), command)
-        XCTAssertTrue(command.contains("plutil -replace \(AppVersion.sourceCommitKey) "), command)
-    }
-
-    /// One exported in the environment must not stamp a build.
-    func testTheVersionIsTakenFromTheCommandLineOnly() throws {
-        let lines = try recipe(["SIGN_IDENTITY=-"], environment: ["VERSION": "2026.11.17.9"])
-        XCTAssertFalse(lines.contains { $0.contains("2026.11.17.9") })
-    }
-
-    func testAVersionOfAnotherFormIsRefused() throws {
-        for version in ["2026.11.17", "2026.11.17.0", "v2026.11.17.1", "1.0"] {
-            XCTAssertEqual(try recipe(["SIGN_IDENTITY=-", "VERSION=\(version)"], status: 2), [], version)
+    /// make app records the commit under the key Settings reads, and leaves both version
+    /// numbers as the source's Info.plist holds them.
+    func testEveryBuildRecordsItsCommitAndKeepsTheCommittedVersion() throws {
+        let lines = try recipe(["SIGN_IDENTITY=-"])
+        XCTAssertTrue(lines.contains { $0.contains("plutil -replace \(AppVersion.sourceCommitKey) ") })
+        for key in [AppVersion.versionKey, "CFBundleVersion"] {
+            XCTAssertFalse(lines.contains { $0.contains("plutil -replace \(key) ") }, key)
         }
+        XCTAssertTrue(lines.contains("cp Resources/Info.plist build/Tattle.app/Contents/Info.plist"))
     }
 
-    /// Nothing committed says which release the code is: the source's Info.plist holds a
-    /// placeholder the app reads as no version.
-    func testTheSourceCarriesNoVersion() throws {
+    /// A release takes its version from the source's Info.plist, and one given on the command
+    /// line or in the environment changes nothing.
+    func testTheReleaseTakesItsVersionFromInfoPlistOnly() throws {
         let data = try Data(contentsOf: repository.appending(path: "Resources/Info.plist"))
         let info = try XCTUnwrap(try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
-        XCTAssertEqual(AppVersion.text(info: info), "Unknown")
-        XCTAssertEqual(AppVersion.text(info: info.merging([AppVersion.sourceCommitKey: "abc1234"]) { $1 }), "abc1234")
+        let version = try XCTUnwrap(info[AppVersion.versionKey] as? String)
+        let dist = FileManager.default.temporaryDirectory.appending(path: "dist-\(getpid())")
+        let lines = try recipe(["VERSION=9999.1.1", "DISTDIR=\(dist.path)"], target: "release", environment: ["VERSION": "9999.1.2"])
+        XCTAssertFalse(lines.contains { $0.contains("9999.1.") })
+        XCTAssertTrue(lines.contains { $0.contains("Tattle-\(version).zip") }, version)
+        XCTAssertTrue(lines.contains("sh scripts/release-version.sh >/dev/null"), "checks both numbers")
     }
 
     /// What the ad-hoc signing line actually does, not just what it says: a copy of the
@@ -119,7 +110,7 @@ final class BuildTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         let dist = directory.appending(path: "dist")
-        let lines = try recipe(["VERSION=2026.11.17.1", "DISTDIR=\(dist.path)"], target: "release")
+        let lines = try recipe(["DISTDIR=\(dist.path)"], target: "release")
         // The check is the command after the one that looks for the built app.
         let start = try XCTUnwrap(lines.firstIndex(of: "test -d \(dist.path)/Tattle.app")) + 1
         let end = lines[start...].firstIndex { !$0.hasSuffix("\\") } ?? lines.endIndex - 1

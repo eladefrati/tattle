@@ -4,7 +4,7 @@ import Foundation
 /// parentheses, the commit make app recorded. A copy that lacks one shows the other alone,
 /// and one that lacks both shows "Unknown".
 enum AppVersion {
-    /// The Info.plist key make app records the version in.
+    /// The Info.plist key that holds the version, committed in Resources/Info.plist.
     static let versionKey = "CFBundleShortVersionString"
     /// The Info.plist key make app records the commit in.
     static let sourceCommitKey = "TattleSourceCommit"
