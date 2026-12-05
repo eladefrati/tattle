@@ -156,7 +156,7 @@ struct PanelView: View {
 
     private var footer: some View {
         HStack {
-            Button("Settings\u{2026}") {
+            Button {
                 // The panel is the key window while open; it must go before the
                 // settings window takes focus, or both stay on screen.
                 NSApplication.shared.keyWindow?.close()
@@ -165,7 +165,13 @@ struct PanelView: View {
                 // open, so opening it again does nothing: bring it forward.
                 NSApplication.shared.activate()
                 NSApplication.shared.windows.first { $0.identifier?.rawValue.contains("Settings") == true }?.makeKeyAndOrderFront(nil)
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 13, weight: .medium))
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
             }
+            .accessibilityLabel("Settings\u{2026}")
             Spacer()
             if tab == .network, router.path.isEmpty {
                 let capturing = if case .capturing = state.network.captureStatus { true } else { false }
@@ -217,13 +223,13 @@ private struct QuitButton: View {
             NSApplication.shared.terminate(nil)
         } label: {
             HStack(spacing: 8) {
-                Text("Quit Tattle")
+                Text("Quit")
                 Text("\u{2318}Q").font(PanelFont.small).accessibilityHidden(true)
             }
             .contentShape(Rectangle())
         }
         .keyboardShortcut("q")
-        .accessibilityLabel("Quit Tattle")
+        .accessibilityLabel("Quit")
     }
 }
 
