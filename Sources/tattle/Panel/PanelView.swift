@@ -171,6 +171,7 @@ struct PanelView: View {
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Settings\u{2026}")
+            .help("Settings")
             if router.path.isEmpty {
                 FooterSummary(tab: tab, state: state)
             }
