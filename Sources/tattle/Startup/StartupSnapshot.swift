@@ -18,7 +18,7 @@ struct StartupItem: Equatable, Sendable, Identifiable {
 
         var description: String {
             switch self {
-            case .loginItems: "Apps you or they added to System Settings' Open at Login list."
+            case .loginItems: "Apps in System Settings' Open at Login list, added by you or by the app itself."
             case .background: "Helpers, agents and background refresh that apps registered; System Settings lists them under Allow in the Background by app."
             case .userAgents: "Jobs in your Library/LaunchAgents: run as you when you log in, usually installed by apps you use."
             case .globalAgents: "Jobs in /Library/LaunchAgents: run for whoever logs in, installed with an administrator password."
