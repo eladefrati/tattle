@@ -152,6 +152,13 @@ struct PanelSection<Content: View>: View {
     }
 }
 
+/// What a list holds, in a line: in the few words that fit at the bottom of the panel, and in
+/// full for a pointer held over them and for VoiceOver.
+struct ListSummary {
+    let short: String
+    let full: String
+}
+
 /// The title over a card of rows, with an optional line of explanation. With `fold`, the title
 /// is a button that folds its rows away and carries an arrow that says which way they are.
 struct SectionTitle: View {

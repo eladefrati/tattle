@@ -5,7 +5,7 @@ struct NetworkTab: View {
 
     var body: some View {
         if let snapshot = state.panelNetworkSnapshot {
-            ConnectionsList(snapshot: snapshot, captureStatus: state.network.captureStatus, state: state)
+            ConnectionsList(snapshot: snapshot, state: state)
         } else {
             ListPlaceholder(loading: "Reading connections", error: state.network.error)
         }
@@ -14,19 +14,21 @@ struct NetworkTab: View {
 
 private struct ConnectionsList: View {
     let snapshot: NetworkSnapshot
-    let captureStatus: Sniffer.Status
     let state: AppState
 
     var body: some View {
         let fresh = snapshot.connections.filter(\.isNew).sorted { $0.connection.firstSeen > $1.connection.firstSeen }
         let seen = NetworkSnapshot(connections: snapshot.connections.filter { !$0.isNew }, takenAt: snapshot.takenAt)
         VStack(alignment: .leading, spacing: 0) {
-            Text(summary)
-                .font(PanelFont.small)
-                .foregroundStyle(PanelColor.sub)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 12 + PanelLook.titleInset)
-                .padding(.bottom, 10)
+            // The summary is at the bottom of the panel; only what went wrong stays above the list.
+            if let error = state.network.accessError {
+                Text(error)
+                    .font(PanelFont.small)
+                    .foregroundStyle(PanelColor.sub)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 12 + PanelLook.titleInset)
+                    .padding(.bottom, 10)
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if !fresh.isEmpty {
@@ -52,12 +54,17 @@ private struct ConnectionsList: View {
             }
         }
     }
+}
 
-    private var summary: String {
+extension ListSummary {
+    @MainActor
+    init(network snapshot: NetworkSnapshot, observer network: NetworkObserver) {
         let groups = snapshot.groups.count
-        var parts = ["\(snapshot.connections.count) open from \(groups) \(groups == 1 ? "app" : "apps")"]
+        let apps = "\(groups) \(groups == 1 ? "app" : "apps")"
+        var parts = ["\(snapshot.connections.count) open from \(apps)"]
+        var few = ["\(snapshot.connections.count) open", apps]
         if snapshot.preExistingCount > 0 { parts.append("\(snapshot.preExistingCount) open since before Tattle started") }
-        switch captureStatus {
+        switch network.captureStatus {
         case .capturing:
             var named: [String] = []
             if snapshot.namedCount > 0 { named.append("\(snapshot.namedCount) named") }
@@ -65,11 +72,12 @@ private struct ConnectionsList: View {
             if snapshot.relayedCount > 0 { named.append("\(snapshot.relayedCount) relayed") }
             if snapshot.hiddenCount > 0 { named.append("\(snapshot.hiddenCount) with the name hidden") }
             parts.append(named.isEmpty ? "Names appear as connections open" : named.joined(separator: ", "))
-            if let error = state.network.accessError { parts.append(error) }
+            if snapshot.namedCount > 0 { few.append("\(snapshot.namedCount) named") }
+            if let error = network.accessError { parts.append(error) }
         case .unavailable, .stopped:
-            parts.append(PacketAccessView.namesOff(state.network.broker.installation))
+            parts.append(PacketAccessView.namesOff(network.broker.installation))
         }
-        return parts.joined(separator: " \u{00B7} ")
+        self.init(short: few.joined(separator: " \u{00B7} "), full: parts.joined(separator: " \u{00B7} "))
     }
 }
 

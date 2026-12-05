@@ -37,16 +37,8 @@ private struct ProcessesList: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 6) {
                 // The columns' titles sort, as in Activity Monitor, and sit on the line
-                // just above the rows' figures.
+                // just above the rows' figures. How many there are is at the bottom of the panel.
                 HStack(alignment: .lastTextBaseline, spacing: 0) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("\(snapshot.groups.count) apps and programs, \(snapshot.items.count) processes")
-                            .accessibilityAddTraits(.isHeader)
-                        Text("Each app with its helpers, each program with what it started. Everything that is part of macOS is one row.")
-                            .font(PanelFont.small)
-                            .foregroundStyle(PanelColor.sub)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
                     Spacer(minLength: 12)
                     sortTitle(.memory).frame(width: 64, alignment: .trailing)
                     sortTitle(.cpu).frame(width: 44, alignment: .trailing)
@@ -70,6 +62,13 @@ private struct ProcessesList: View {
             .padding(.horizontal, 12)
             .padding(.bottom, 4)
         }
+    }
+}
+
+extension ListSummary {
+    init(processes snapshot: ProcessSnapshot) {
+        let count = "\(snapshot.groups.count) apps and programs, \(snapshot.items.count) processes"
+        self.init(short: count, full: "\(count). Each app with its helpers, each program with what it started. Everything that is part of macOS is one row.")
     }
 }
 
