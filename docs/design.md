@@ -93,10 +93,10 @@ generic record class in place of the private ones (`Startup/LoginItems.swift`).
 
 The panel is drawn on the system's glass (`Panel/PanelStyle.swift`): rows lie on the window,
 text takes the system's label colours, the tabs have nothing behind them but a pill on the
-selected one, and the readings have no box around them. In the light appearance a wash of
-the window's colour lies over the glass; in the dark one the glass is left as it is. In
+selected one, and the readings have no box around them. Nothing is laid over the glass. In
 Ports and Startup a line sets each group of rows apart from the one above, and a group's
-title folds its rows away until the app quits. Each list's summary is a few words at the
+title folds its rows away until the app quits; what a group holds is its title's tooltip
+and accessibility value. Each list's summary is a few words at the
 bottom of the panel, with the whole line as their tooltip and accessibility label; only an
 error from packet access stays above the Network list. Tooltips open a third of a second
 after the pointer comes to rest (`NSInitialToolTipDelay`, set in `App/TattleApp.swift`).
