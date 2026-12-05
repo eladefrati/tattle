@@ -245,17 +245,15 @@ private struct FooterSummary: View {
     }
 }
 
-/// Quit, with its shortcut beside it.
+/// Quit; its shortcut works but is not shown.
 private struct QuitButton: View {
     var body: some View {
         Button {
             NSApplication.shared.terminate(nil)
         } label: {
-            HStack(spacing: 8) {
-                Text("Quit")
-                Text("\u{2318}Q").font(PanelFont.small).accessibilityHidden(true)
-            }
-            .contentShape(Rectangle())
+            Text("Quit")
+                .font(PanelFont.small)
+                .contentShape(Rectangle())
         }
         .keyboardShortcut("q")
         .accessibilityLabel("Quit")
