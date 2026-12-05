@@ -198,7 +198,7 @@ else in the app needs the grant. An ad-hoc build loses it on every rebuild.
 
 Nothing is sent until you choose a command and click **Explain** on an item.
 
-1. Click **Settings…** in the panel.
+1. Click the gear at the bottom of the panel.
 2. Under **Explain with**, pick a preset: Claude Code (`claude -p`), Codex (`codex exec`),
    or Ollama (`ollama run llama3.2`). The tool must be installed and signed in.
 

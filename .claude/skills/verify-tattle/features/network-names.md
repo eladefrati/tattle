@@ -8,7 +8,9 @@ there is no name. History keeps the outcome: `name` and `nameSource` (`sni`, `qu
 
 ## Sub-features
 
-- `net-header`: a summary line, `N open from M apps`, then the already open and `K named` /
+- `net-header`: a summary at the bottom of the panel, a few words on screen (`N open · M apps
+  · K named`) and the whole line as its accessibility label, which `ax text` reads:
+  `N open from M apps`, then the already open and `K named` /
   `from DNS` / `relayed` / `with the name hidden` counts. Connections to addresses this Mac
   has not reached before are listed first, under `First contact`, each `<app> to <name or
   address>`; the rest are grouped by app under `Seen before`. `named`
