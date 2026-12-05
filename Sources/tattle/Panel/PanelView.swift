@@ -88,8 +88,8 @@ struct PanelView: View {
         }
     }
 
-    /// The tabs: one glass capsule holding the four, the selected one a raised pill that slides
-    /// to wherever it is picked.
+    /// The tabs: the four in a row on the window with nothing behind them, the selected one a
+    /// pill that slides to wherever it is picked.
     private var tabs: some View {
         HStack(spacing: 0) {
             ForEach(Tab.allCases) { item in
@@ -121,8 +121,9 @@ struct PanelView: View {
                         if selected {
                             Capsule()
                                 .fill(.primary.opacity(0.13))
-                                .overlay { Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.5) }
-                                .shadow(color: .black.opacity(0.14), radius: 3, y: 1)
+                                // A whole point wide: half a point is half a pixel on a display
+                                // that is not Retina, where the bottom of the outline went missing.
+                                .overlay { Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 1) }
                                 .matchedGeometryEffect(id: "selection", in: tabSelection)
                         }
                     }
@@ -134,11 +135,9 @@ struct PanelView: View {
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
-        // Only the capsule animates the change, so the pill slides while the list and the
-        // footer switch at once.
+        // Only the row animates the change, so the pill slides while the list and the footer
+        // switch at once.
         .animation(.snappy(duration: 0.3, extraBounce: 0.12), value: tab)
-        .padding(4)
-        .glassEffect(.regular.interactive(), in: .capsule)
     }
 
     @ViewBuilder
