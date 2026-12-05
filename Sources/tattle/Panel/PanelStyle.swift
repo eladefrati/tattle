@@ -119,20 +119,67 @@ struct NavRow<Content: View>: View {
     }
 }
 
-/// The title over a card of rows, with an optional line of explanation.
+/// A titled group of rows in a list that has more than one. A line sets it apart from the
+/// group above it, and its title folds its rows away.
+struct PanelSection<Content: View>: View {
+    let title: String
+    var description: String?
+    /// Whether another group lies above this one.
+    var follows = false
+    @ViewBuilder var content: Content
+    @Environment(PanelRouter.self) private var router
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let folded = router.folded.contains(title)
+        VStack(alignment: .leading, spacing: 6) {
+            if follows {
+                RowLine().padding(.horizontal, PanelLook.titleInset).padding(.bottom, 6)
+            }
+            SectionTitle(title: title, description: folded ? nil : description, folded: folded) {
+                // Only the fold moves: the rows' own readings never animate.
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.3, extraBounce: 0.1)) {
+                    if folded { router.folded.remove(title) } else { router.folded.insert(title) }
+                }
+            }
+            if !folded {
+                content.transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
+            }
+        }
+    }
+}
+
+/// The title over a card of rows, with an optional line of explanation. With `fold`, the title
+/// is a button that folds its rows away and carries an arrow that says which way they are.
 struct SectionTitle: View {
     let title: String
     var description: String?
     var trailing: String?
     var marked = false
+    var folded = false
+    var fold: (() -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
-                if marked {
-                    Circle().fill(PanelColor.newDot).frame(width: 7, height: 7).accessibilityHidden(true)
+                if let fold {
+                    Button(action: fold) {
+                        HStack(spacing: 6) {
+                            name
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .rotationEffect(.degrees(folded ? 0 : 90))
+                                .accessibilityHidden(true)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(title)
+                    .accessibilityValue(folded ? "Folded" : "")
+                    .accessibilityAddTraits(.isHeader)
+                } else {
+                    name
                 }
-                Text(title).font(PanelFont.smallBold).accessibilityAddTraits(.isHeader)
                 Spacer()
                 if let trailing { Text(trailing).font(PanelFont.small) }
             }
@@ -144,6 +191,13 @@ struct SectionTitle: View {
         }
         .foregroundStyle(PanelColor.sub)
         .padding(.horizontal, PanelLook.titleInset)
+    }
+
+    @ViewBuilder private var name: some View {
+        if marked {
+            Circle().fill(PanelColor.newDot).frame(width: 7, height: 7).accessibilityHidden(true)
+        }
+        Text(title).font(PanelFont.smallBold).accessibilityAddTraits(.isHeader)
     }
 }
 

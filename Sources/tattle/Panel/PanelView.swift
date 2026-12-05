@@ -11,10 +11,12 @@ enum PanelRoute: Hashable {
     case startupItem(StartupItem)
 }
 
-/// The pages open over the list, oldest first.
+/// The pages open over the list, oldest first, and the groups folded away in the lists.
 @MainActor @Observable
 final class PanelRouter {
     var path: [PanelRoute] = []
+    /// The titles of the groups whose rows are folded away, kept while the app runs.
+    var folded: Set<String> = []
 
     func push(_ route: PanelRoute) { path.append(route) }
     func pop() { if !path.isEmpty { path.removeLast() } }

@@ -47,14 +47,11 @@ private struct StartupList: View {
                         .padding(.vertical, 10)
                     }
                 }
-                ForEach(StartupItem.Group.allCases, id: \.self) { group in
-                    let items = snapshot.items(in: group)
-                    if !items.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
-                            SectionTitle(title: group.title, description: group.description)
-                            CardRows(items: items) { item in
-                                NavRow(route: .startupItem(item)) { StartupRow(item: item) }
-                            }
+                let shown = StartupItem.Group.allCases.filter { !snapshot.items(in: $0).isEmpty }
+                ForEach(shown, id: \.self) { group in
+                    PanelSection(title: group.title, description: group.description, follows: group != shown.first) {
+                        CardRows(items: snapshot.items(in: group)) { item in
+                            NavRow(route: .startupItem(item)) { StartupRow(item: item) }
                         }
                     }
                 }

@@ -28,14 +28,11 @@ private struct PortsList: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                ForEach(PortItem.Group.allCases, id: \.self) { group in
-                    let items = snapshot.items(in: group)
-                    if !items.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
-                            SectionTitle(title: group.title, description: group.description)
-                            CardRows(items: items) { item in
-                                NavRow(route: .port(item)) { PortRow(item: item) }
-                            }
+                let shown = PortItem.Group.allCases.filter { !snapshot.items(in: $0).isEmpty }
+                ForEach(shown, id: \.self) { group in
+                    PanelSection(title: group.title, description: group.description, follows: group != shown.first) {
+                        CardRows(items: snapshot.items(in: group)) { item in
+                            NavRow(route: .port(item)) { PortRow(item: item) }
                         }
                     }
                 }
