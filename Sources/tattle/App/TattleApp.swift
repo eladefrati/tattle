@@ -6,6 +6,9 @@ struct TattleApp: App {
     private let startupError: String?
 
     init() {
+        // AppKit reads this default for how long the pointer rests before a tooltip opens, in
+        // milliseconds. The lists' summaries are cut short on screen and whole in their tooltip.
+        UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 300])
         do {
             let state = try AppState(database: try AppDatabase.openDefault())
             state.sampler.start()
