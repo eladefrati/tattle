@@ -11,9 +11,12 @@ enum PanelLook {
 
 /// The panel's colours, each with its light and dark value.
 enum PanelColor {
-    /// What the panel's pages lie on: a wash of the window's own colour, which keeps text
-    /// legible over whatever is behind the glass.
-    static let background = Color(nsColor: .windowBackgroundColor).opacity(0.42)
+    /// What the panel's pages lie on. In the light appearance, a wash of the window's own
+    /// colour, which keeps text legible over whatever is behind the glass; in the dark one,
+    /// the glass alone.
+    static let background = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .clear : .windowBackgroundColor.withAlphaComponent(0.42)
+    })
     // Text and fills come from the system's own label colours, which stay legible over
     // whatever shows through the glass.
     static let card = Color.primary.opacity(0.05)
