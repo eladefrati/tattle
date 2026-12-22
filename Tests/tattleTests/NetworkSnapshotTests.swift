@@ -432,7 +432,7 @@ final class NetworkSnapshotTests: XCTestCase {
     private final class World: @unchecked Sendable {
         private let lock = NSLock()
         private var processes: [Int32: ProcessEntry]
-        private let unreadable: Bool
+        private var unreadable: Bool
         private var sockets: [SocketEntry] = []
         private var reads: [Int32] = []
         private var endingWhenTaken: [Int32: [Int32]] = [:]
@@ -449,6 +449,9 @@ final class NetworkSnapshotTests: XCTestCase {
         }
 
         func start(_ entries: [ProcessEntry]) { lock.withLock { entries.forEach { processes[$0.pid] = $0 } } }
+
+        /// The process table can be read from now on.
+        func becomeReadable() { lock.withLock { unreadable = false } }
 
         /// The hash of the code the kernel holds for a process.
         func setCodeHash(_ hash: Data, of pid: Int32) { lock.withLock { codeHashes[pid] = hash } }
@@ -758,6 +761,24 @@ final class NetworkSnapshotTests: XCTestCase {
         world.table = [socket(9_000_031, localPort: 40000)]
         await observer.poll()
         XCTAssertEqual(observer.snapshot?.connections.first?.owner, .unknown)
+    }
+
+    /// A process table that could not be read once is read at the next reading, for the
+    /// connections already listed: nothing else would name them while they stay open.
+    @MainActor
+    func testAnOwnerTheKernelWouldNotReadIsReadAtTheNextReading() async throws {
+        let database = try AppDatabase.inMemory()
+        let world = World([entry(9_000_111, 1, "/x/tool")], unreadable: true)
+        let observer = try observer(in: world, database: database)
+        world.table = [socket(9_000_111, localPort: 40000)]
+        await observer.poll()
+        XCTAssertEqual(observer.snapshot?.connections.first?.owner, .unknown)
+
+        world.becomeReadable()
+        await observer.poll()
+        XCTAssertEqual(observer.snapshot?.connections.first?.owner.processName, "tool", "the same table, with no new connection")
+        let history = try ConnectionStore(database: database).history(remoteAddress: "17.1.1.1")
+        XCTAssertEqual(history.map(\.processName), ["tool"], "and its history row")
     }
 
     @MainActor

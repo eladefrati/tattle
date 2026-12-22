@@ -311,12 +311,15 @@ final class NetworkObserver {
         let now = Date()
         // Readings never overlap, so the tracker and the owners are as the fold will find them.
         let (socketTable, processRecords, running, tracker) = (socketTable, processRecords, running, tracker)
-        let owners = owners.filter { ownersToReadAgain[$0.key] == nil }
+        // An owner the process table could not be read for is read at every reading until it
+        // can be, whether or not its process opens another connection.
+        let unknown = Set(self.owners.filter { $0.value == .unknown }.keys)
+        let owners = owners.filter { ownersToReadAgain[$0.key] == nil && !unknown.contains($0.key) }
         let reading: (entries: [SocketEntry], unresolved: Set<Int32>, codeHashes: [Int32: Data], lines: ProcessLines?)
         do {
             reading = try await Task.detached(priority: .utility) {
                 let entries = try socketTable()
-                let opened = tracker.openingPids(entries)
+                let opened = tracker.openingPids(entries).union(unknown)
                 guard !opened.isEmpty else { return (entries, [], [:], ProcessLines()) }
                 let records = processRecords()
                 let unresolved = ConnectionOwner.unresolved(opened: opened, known: owners, running: running)
@@ -339,6 +342,7 @@ final class NetworkObserver {
         // the main thread, from the lines read with the table. A pid whose connections all
         // closed is forgotten. An owner that rests on a reading that was not settled is the owner
         // of the connections opening now, and is read again for the next, a few times at most.
+        // One the process table could not be read for is among `unresolved` until it is read.
         if !unresolved.isEmpty {
             let (signature, executable, readAgain, readings) = (signature, executable, ownersToReadAgain, Self.ownerReadings)
             let resolved = await Task.detached(priority: .utility) { () -> (owners: [Int32: ConnectionOwner], readAgain: [Int32: Int]) in
@@ -392,17 +396,37 @@ final class NetworkObserver {
         ownersToReadAgain = ownersToReadAgain.filter { openPids.contains($0.key) }
         names.prune(now: now, keeping: Set(tracker.live.values.map(\.flowKey)))
 
-        // Keep each live row's "new" mark and name from when it opened; a row with no outcome
-        // yet takes the one waiting for its connection.
+        // Keep each live row's owner, "new" mark and name from when it opened; a row with no
+        // outcome yet takes the one waiting for its connection, and one whose owner could not
+        // be read takes the owner read since.
         let previous = Dictionary((snapshot?.connections ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var named: [LiveConnection] = []
         let live = tracker.open.map { connection in
             let before = previous[connection.id] ?? opened.first { $0.id == connection.id }
-            return LiveConnection(connection: connection,
-                                  owner: before?.owner ?? owners[connection.pid] ?? .unknown,
-                                  isNew: before?.isNew ?? false,
-                                  outcome: before?.outcome ?? names.outcome(for: connection))
+            var row = LiveConnection(connection: connection,
+                                     owner: before?.owner ?? owners[connection.pid] ?? .unknown,
+                                     isNew: before?.isNew ?? false,
+                                     outcome: before?.outcome ?? names.outcome(for: connection))
+            if row.owner == .unknown, let owner = owners[connection.pid], owner != .unknown {
+                row.owner = owner
+                named.append(row)
+            }
+            return row
         }
+        record(named: named)
         snapshot = NetworkSnapshot(connections: live, takenAt: now)
+    }
+
+    /// Puts on history the owners read after their connections opened.
+    private func record(named: [LiveConnection]) {
+        do {
+            for live in named {
+                try store.setOwner(ConnectionRecord(live))
+            }
+        } catch {
+            self.error = String(describing: error)
+            Log.app.error("connection owner write failed: \(error, privacy: .public)")
+        }
     }
 
     private func record(opened: [LiveConnection], closed: [Connection], now: Date) {
