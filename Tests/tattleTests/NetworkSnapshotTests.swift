@@ -564,6 +564,46 @@ final class NetworkSnapshotTests: XCTestCase {
                     tcpState: SocketEntry.tcpEstablished, pid: pid, effectivePid: 0, uid: 501)
     }
 
+    /// A failed reading leaves the last list on screen, which says it is an older one until a
+    /// reading succeeds. A history write that failed says nothing of the list.
+    @MainActor
+    func testAListLeftByAFailedReadingSaysItIsAnOlderOne() async throws {
+        let fails = OSAllocatedUnfairLock(initialState: true)
+        let sockets = OSAllocatedUnfairLock(initialState: [SocketEntry]())
+        let database = try AppDatabase.inMemory()
+        let observer = NetworkObserver(store: ConnectionStore(database: database), rules: try RuleStore(database: database),
+                                       settings: try AppSettings(store: SettingsStore(database: database)),
+                                       socketTable: {
+                                           if fails.withLock({ $0 }) { throw SocketTable.ReadError.sysctl(name: "net.inet.tcp.pcblist_n", errno: ENOMEM) }
+                                           return sockets.withLock { $0 }
+                                       })
+        await observer.poll()
+        XCTAssertNotNil(observer.error)
+        XCTAssertNil(observer.staleNotice, "no list to speak of")
+
+        fails.withLock { $0 = false }
+        await observer.poll()
+        let read = try XCTUnwrap(observer.snapshot?.takenAt)
+        XCTAssertNil(observer.error)
+        XCTAssertNil(observer.staleNotice)
+
+        fails.withLock { $0 = true }
+        await observer.poll()
+        XCTAssertEqual(observer.snapshot?.takenAt, read, "the older list stays")
+        XCTAssertEqual(observer.staleNotice, "The connections could not be read, so this list is from \(read.formatted(date: .omitted, time: .standard)). "
+            + "The socket table (net.inet.tcp.pcblist_n) could not be read: Cannot allocate memory.")
+
+        fails.withLock { $0 = false }
+        try await database.writer.write { try $0.execute(sql: "DROP TABLE connection") }
+        let opened = socket(getpid(), localPort: 50000)
+        sockets.withLock { $0 = [opened] }
+        await observer.poll()
+        XCTAssertEqual(observer.snapshot?.connections.count, 1, "the list is current")
+        XCTAssertNil(observer.error, "the reading did not fail")
+        XCTAssertEqual(observer.historyError?.contains("connection"), true, "what did is said apart")
+        XCTAssertNil(observer.staleNotice)
+    }
+
     @MainActor
     func testAReadingReadsOnlyNewOwnersAndTheirLines() async throws {
         let me = getpid()
@@ -820,7 +860,7 @@ final class NetworkSnapshotTests: XCTestCase {
         await observer.poll()
         XCTAssertEqual(try store.count(), 2, "the two the database took")
         XCTAssertEqual(observer.snapshot?.connections.count, 3, "the list has all three")
-        XCTAssertEqual(observer.error?.contains("refused"), true, "the failure is said")
+        XCTAssertEqual(observer.historyError?.contains("refused"), true, "the failure is said")
 
         world.table = [socket(9_000_121, localPort: 40003, remote: "17.1.1.9")]
         await observer.poll()
@@ -829,7 +869,7 @@ final class NetworkSnapshotTests: XCTestCase {
 
         world.table = []
         await observer.poll()
-        XCTAssertNil(observer.error, "a reading whose writes all succeed says nothing")
+        XCTAssertNil(observer.historyError, "a reading whose writes all succeed says nothing")
     }
 
     /// History is read off the main actor: starting returns at once however long the database

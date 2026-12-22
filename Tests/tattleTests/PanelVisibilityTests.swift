@@ -1,4 +1,5 @@
 import Observation
+import os
 import XCTest
 @testable import tattle
 
@@ -36,6 +37,25 @@ final class PanelVisibilityTests: XCTestCase {
         state.panelIsShowing = true
         XCTAssertTrue(changed.isSet, "opening redraws")
         XCTAssertEqual(state.panelNetworkSnapshot?.takenAt, later, "and shows the latest reading")
+    }
+
+    func testAFailedNetworkReadingDoesNotReachAClosedPanel() async throws {
+        let fails = OSAllocatedUnfairLock(initialState: false)
+        let state = try AppState(database: try AppDatabase.inMemory(), socketTable: {
+            if fails.withLock({ $0 }) { throw SocketTable.ReadError.sysctl(name: "net.inet.tcp.pcblist_n", errno: ENOMEM) }
+            return []
+        })
+        await state.network.poll()
+        state.panelIsShowing = false
+        let changed = watching { _ = state.panelNetworkStaleNotice }
+        fails.withLock { $0 = true }
+        await state.network.poll()
+        XCTAssertFalse(changed.isSet, "a reading must not redraw a closed panel")
+        XCTAssertNil(state.panelNetworkStaleNotice)
+
+        state.panelIsShowing = true
+        XCTAssertNotNil(state.panelNetworkStaleNotice)
+        XCTAssertEqual(state.panelNetworkStaleNotice, state.network.staleNotice)
     }
 
     func testSamplesDoNotReachAClosedPanel() async throws {

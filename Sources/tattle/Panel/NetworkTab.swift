@@ -7,7 +7,7 @@ struct NetworkTab: View {
         if let snapshot = state.panelNetworkSnapshot {
             ConnectionsList(snapshot: snapshot, state: state)
         } else {
-            ListPlaceholder(loading: "Reading connections", error: state.network.error)
+            ListPlaceholder(loading: "Reading connections", error: state.network.error ?? state.network.historyError)
         }
     }
 }
@@ -20,7 +20,8 @@ private struct ConnectionsList: View {
         let fresh = snapshot.connections.filter(\.isNew).sorted { $0.connection.firstSeen > $1.connection.firstSeen }
         let seen = NetworkSnapshot(connections: snapshot.connections.filter { !$0.isNew }, takenAt: snapshot.takenAt)
         VStack(alignment: .leading, spacing: 0) {
-            // The summary is at the bottom of the panel; only what went wrong stays above the list.
+            // The summary is at the bottom of the panel; only what went wrong with packet access
+            // stays above the list, where it does not scroll away.
             if let error = state.network.accessError {
                 Text(error)
                     .font(PanelFont.small)
@@ -31,6 +32,7 @@ private struct ConnectionsList: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    if let notice = state.panelNetworkStaleNotice { StaleNotice(text: notice) }
                     if !fresh.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
                             SectionTitle(title: "First contact", marked: true)

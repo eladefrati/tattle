@@ -22,10 +22,12 @@ final class AppState {
             guard !panelIsShowing else { return }
             heldSample = sampler.sample
             heldNetworkSnapshot = network.snapshot
+            heldNetworkStaleNotice = network.staleNotice
         }
     }
     @ObservationIgnored private var heldSample = ResourceSample.zero
     @ObservationIgnored private var heldNetworkSnapshot: NetworkSnapshot?
+    @ObservationIgnored private var heldNetworkStaleNotice: String?
     /// Deletes expired unconfirmed answers while the app runs, which can be weeks: a lookup
     /// ignores one, but until it is deleted its text stays in the database.
     private let pruning: Task<Void, Never>
@@ -36,6 +38,7 @@ final class AppState {
     /// sources while it is closed, so a new reading leaves its views nothing to update for.
     var panelSample: ResourceSample { panelIsShowing ? sampler.sample : heldSample }
     var panelNetworkSnapshot: NetworkSnapshot? { panelIsShowing ? network.snapshot : heldNetworkSnapshot }
+    var panelNetworkStaleNotice: String? { panelIsShowing ? network.staleNotice : heldNetworkStaleNotice }
 
     init(
         database: AppDatabase, socketTable: @escaping @Sendable () throws -> [SocketEntry] = { try SocketTable.read() },

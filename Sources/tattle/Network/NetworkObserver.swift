@@ -7,7 +7,13 @@ import Observation
 @MainActor @Observable
 final class NetworkObserver {
     private(set) var snapshot: NetworkSnapshot?
+    /// Why the last reading failed; nil once one succeeds.
     private(set) var error: String?
+    /// Why history could not be read, or the last reading could not be written to it. The list
+    /// is current all the same.
+    private(set) var historyError: String?
+    /// Said above the list while the last reading failed and the list is an older one.
+    var staleNotice: String? { StaleNotice.text(for: "connections", from: snapshot?.takenAt, error: error) }
     private(set) var captureStatus: Sniffer.Status = .stopped
     /// Installing or removing the broker is under way: the administrator dialog is up.
     private(set) var accessBusy = false
@@ -124,7 +130,7 @@ final class NetworkObserver {
             if stale > 0 { Log.app.info("closed \(stale) connections left open by the previous run") }
             known.formUnion(reached)
         } catch {
-            self.error = String(describing: error)
+            historyError = String(describing: error)
             Log.app.error("connection history unavailable: \(error, privacy: .public)")
         }
     }
@@ -380,6 +386,7 @@ final class NetworkObserver {
             self.error = String(describing: error)
             return
         }
+        error = nil
         fold(entries: reading.entries, resolved: reading.owners, readAgain: reading.readAgain, now: now)
     }
 
@@ -469,7 +476,7 @@ final class NetworkObserver {
 
     /// Writes one reading to history: the connections that opened, the owners read after
     /// their connections opened, and the connections that closed. Each write stands alone,
-    /// so one that fails leaves the rest to be made; the last failure is what is shown, and
+    /// so one that fails leaves the rest to be made; the last failure is `historyError`, and
     /// the log says how many there were. A refresh or a pruning that fails is tried again at
     /// the next reading.
     private func record(opened: [LiveConnection], named: [LiveConnection], closed: [Connection], now: Date) {
@@ -502,7 +509,7 @@ final class NetworkObserver {
                 lastPrune = now
             }
         }
-        error = last.map { String(describing: $0) }
+        historyError = last.map { String(describing: $0) }
         if let last { Log.app.error("\(failures) connection history writes failed, the last with: \(last, privacy: .public)") }
     }
 }
