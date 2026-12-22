@@ -155,6 +155,36 @@ final class ApplesProgramTests: XCTestCase {
         XCTAssertEqual(snapshot.items.map(\.signature?.summary), ["Apple", "Apple, outside macOS"], "the row and the detail")
     }
 
+    /// A daemon that sets itself a title is still the program a shipped rule is about, which it
+    /// is asked about by. One of Apple's other programs started under such a title is not, nor
+    /// is a copy.
+    func testATitledProgramIsStillApples() throws {
+        let title = "mDNSResponder: answering queries"
+        func titled(_ pid: Int32, _ path: String) -> ProcessEntry {
+            ProcessEntry(pid: pid, parentPid: 1, uid: 501, name: "x", path: path, arguments: [title], started: started).named(signature: CodeSignature(signer: .apple))
+        }
+        let entries = [titled(90, "/usr/sbin/mDNSResponder"), titled(500, "/private/tmp/mDNSResponder"), titled(501, "/usr/libexec/airportd")]
+        let byPid = Dictionary(entries.map { ($0.pid, $0) }, uniquingKeysWith: { a, _ in a })
+        let expected: [Int32: Bool] = [90: true, 500: false, 501: false]
+
+        let processes = ProcessSnapshot.build(entries: entries, previous: nil, signature: appleSigned, responsible: { _ in nil }, takenAt: started)
+        let ports = PortsSnapshot.build(entries: entries.map { listener($0.pid) }, services: .empty, processes: { byPid[$0] }, signature: appleSigned)
+        for (pid, isApples) in expected {
+            let item = try XCTUnwrap(processes.item(pid: pid))
+            XCTAssertEqual(item.name, title)
+            XCTAssertEqual(item.explainKey, "mDNSResponder")
+            XCTAssertEqual(item.isApplesProgram, isApples, "Processes, pid \(pid)")
+
+            let port = try XCTUnwrap(ports.items.first { $0.pid == pid })
+            XCTAssertEqual(port.explainKey, "mDNSResponder:udp/5353")
+            XCTAssertEqual(port.isApplesProgram, isApples, "Ports, pid \(pid)")
+
+            let owner = ConnectionOwner.resolve(pid: pid, in: byPid, runningApp: { _ in nil }, responsible: { _ in nil }, signature: appleSigned)
+            XCTAssertEqual(owner.explainKey, "mDNSResponder")
+            XCTAssertEqual(owner.isApplesProgram, isApples, "Network, pid \(pid)")
+        }
+    }
+
     func testIdentitiesAcrossTheTabs() throws {
         // The script's file, not its interpreter or its name.
         let script = ProcessEntry(pid: 700, parentPid: 1, uid: 501, name: "job.sh", path: "/bin/sh", interpreter: "sh", script: "/x/job.sh", started: started)

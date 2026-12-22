@@ -31,6 +31,8 @@ enum ApplesProgram {
         return info.st_uid == 0 && info.st_mode & (S_IWGRP | S_IWOTH) == 0 && info.st_flags & UInt32(SF_NOUNLINK) != 0
     }
 
+    /// `name` is what a rule about the program would be asked for by: of a title the process
+    /// set for itself, the program alone (`ProcessEntry.program`).
     static func isNamed(_ name: String, path: String?, signature: CodeSignature?) -> Bool {
         guard let path, signature?.signer == .apple, isInstalled(at: path) else { return false }
         return URL(fileURLWithPath: path).lastPathComponent == name

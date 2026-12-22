@@ -95,7 +95,7 @@ struct ProcessItem: Equatable, Sendable, Identifiable {
     /// programs, which is the only place `signature` reads as Apple's
     /// (`CodeSignature.located`). A script is not, whoever signed its interpreter.
     var isPartOfMacOS: Bool { pid == 0 || signature?.signer == .apple }
-    var isApplesProgram: Bool { pid == 0 || ApplesProgram.isNamed(name, path: path, signature: signature) }
+    var isApplesProgram: Bool { pid == 0 || ApplesProgram.isNamed(explainKey, path: path, signature: signature) }
 
     /// What the row says after the name: "node script", "node, unnamed code", the signer,
     /// that the executable has been deleted since the process started (an upgraded tool), or

@@ -70,12 +70,13 @@ struct PortItem: Equatable, Sendable, Identifiable {
     }
 
     var processName: String { process?.name ?? "pid \(pid)" }
-
-    var isApplesProgram: Bool { ApplesProgram.isNamed(processName, path: process?.path, signature: signature) }
-
-    /// Knowledge-base key: the process and the port, so "ControlCenter:tcp/*" can be a rule.
     /// Of a process that set itself a title, the program alone (`ProcessEntry.program`).
-    var explainKey: String { "\(process?.program ?? processName):\(proto.rawValue)/\(port)" }
+    private var program: String { process?.program ?? processName }
+
+    var isApplesProgram: Bool { ApplesProgram.isNamed(program, path: process?.path, signature: signature) }
+
+    /// Knowledge-base key: the program and the port, so "ControlCenter:tcp/*" can be a rule.
+    var explainKey: String { "\(program):\(proto.rawValue)/\(port)" }
 
     /// The app's sentence that opens "Why it is probably here": who listens, and who can reach
     /// it. In the past tense once the port has closed.

@@ -53,7 +53,7 @@ struct ConnectionOwner: Equatable, Sendable {
         guard let app else { return identity }
         return isForeignToApp ? nil : CodeIdentity.of(appSignature, path: app.path)
     }
-    var isApplesProgram: Bool { ApplesProgram.isNamed(displayName, path: path, signature: signature) }
+    var isApplesProgram: Bool { ApplesProgram.isNamed(explainKey, path: path, signature: signature) }
 
     static let unknown = ConnectionOwner(processName: "unknown process")
 
