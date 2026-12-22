@@ -592,7 +592,7 @@ final class CaptureBrokerTests: XCTestCase {
 
         // Past the last close the killed probes' connections would have had.
         let due = lastAnswer.addingTimeInterval(CaptureBroker.requestTimeout + 1)
-        if due > Date() { usleep(useconds_t(due.timeIntervalSinceNow * 1_000_000)) }
+        usleep(useconds_t(max(0, due.timeIntervalSinceNow) * 1_000_000))
         XCTAssertEqual(try ask(hardened, service: broker.service), "refused", broker.log)
         XCTAssertEqual(broker.pid, pid, "the same broker still answers")
     }
@@ -685,7 +685,7 @@ final class CaptureBrokerTests: XCTestCase {
         wait(5) { first.answered != nil }
         let started = try XCTUnwrap(first.answered, "the broker answered")
         XCTAssertEqual(broker.runs, 1)
-        usleep(useconds_t((57 - Date().timeIntervalSince(started)) * 1_000_000))
+        usleep(useconds_t(max(0, 57 - Date().timeIntervalSince(started)) * 1_000_000))
         let late = OpenAsk(broker.label)  // its close is due after the idle exit
         wait(5) { late.answered != nil }
         XCTAssertNotNil(late.answered)
