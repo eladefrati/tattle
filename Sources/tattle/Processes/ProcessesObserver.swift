@@ -14,10 +14,18 @@ final class ProcessesObserver {
     /// Said above the list while the last reading failed and the list is an older one.
     var staleNotice: String? { StaleNotice.text(for: "processes", from: snapshot?.takenAt, error: error) }
 
-    /// Starts a new run of readings, when the list comes on screen. Its first reading shows no
-    /// CPU: against the last reading of the previous run it would be an average over the gap.
-    func beginReadings() {
+    /// Keeps the list current until the task is cancelled, for as long as it is on screen:
+    /// memory moves, and CPU is a difference between readings. The first reading shows no CPU,
+    /// since against the last one of an earlier run it would be an average over the gap, so the
+    /// next follows after a second rather than a whole cycle.
+    func keepCurrent() async {
         isContinuingReadings = false
+        await refresh()
+        try? await Task.sleep(for: .seconds(1))
+        while !Task.isCancelled {
+            await refresh()
+            try? await Task.sleep(for: .seconds(3))
+        }
     }
 
     func refresh() async {

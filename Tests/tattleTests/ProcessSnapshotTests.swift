@@ -558,11 +558,19 @@ final class ProcessSnapshotTests: XCTestCase {
         let continuing = try await readAfterAPause()
         XCTAssertTrue(continuing.items.contains { $0.cpu != nil }, "a reading that follows another has CPU")
 
-        observer.beginReadings()
-        let baseline = try await readAfterAPause()
+        try await Task.sleep(for: .milliseconds(600))
+        let run = Task { await observer.keepCurrent() }
+        defer { run.cancel() }
+        func reading(after earlier: ProcessSnapshot) async throws -> ProcessSnapshot {
+            let deadline = Date().addingTimeInterval(60)
+            while observer.snapshot?.takenAt == earlier.takenAt, Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
+            return try XCTUnwrap(observer.snapshot)
+        }
+        let baseline = try await reading(after: continuing)
+        XCTAssertGreaterThan(baseline.takenAt, continuing.takenAt)
         XCTAssertTrue(baseline.items.allSatisfy { $0.cpu == nil }, "nothing current to compare it with")
 
-        let next = try await readAfterAPause()
+        let next = try await reading(after: baseline)
         XCTAssertTrue(next.items.contains { $0.cpu != nil }, "the reading after the baseline has CPU")
     }
 

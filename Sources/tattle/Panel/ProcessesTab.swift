@@ -14,16 +14,7 @@ struct ProcessesTab: View {
         }
         .task(id: state.panelIsShowing) {
             guard state.panelIsShowing else { return }
-            state.processes.beginReadings()
-            // Memory moves and CPU is a difference between readings, so the list is
-            // kept current while it is on screen. The first reading has no CPU, so the
-            // next one follows after a second rather than a whole cycle.
-            await state.processes.refresh()
-            try? await Task.sleep(for: .seconds(1))
-            while !Task.isCancelled {
-                await state.processes.refresh()
-                try? await Task.sleep(for: .seconds(3))
-            }
+            await state.processes.keepCurrent()
         }
     }
 }
