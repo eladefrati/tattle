@@ -207,8 +207,9 @@ struct LiveConnection: Equatable, Sendable, Identifiable {
     func facts(now: Date) -> [Fact] {
         var facts: [Fact] = []
         switch connection.direction {
-        // What the model hears of this connection's direction it would say of the host, and
-        // its answer is shown on every connection to the host.
+        // What the model hears of this connection alone (its direction here, its protocol,
+        // state and time below) it would say of the host, and its answer is shown on every
+        // connection to the host.
         case .inbound:
             facts.append(Fact(name: "From", value: destination, inPrompt: false))
             facts.append(Fact(name: "To port", value: String(connection.localPort), inPrompt: false))
@@ -233,7 +234,7 @@ struct LiveConnection: Equatable, Sendable, Identifiable {
             }
         }
         facts += [
-            Fact(name: "Protocol", value: connection.proto.rawValue.uppercased() + (connection.stateText.map { ", \($0)" } ?? "")),
+            Fact(name: "Protocol", value: connection.proto.rawValue.uppercased() + (connection.stateText.map { ", \($0)" } ?? ""), inPrompt: false),
             Fact(name: "Reach", value: connection.scope == .local ? "this network" : "the internet"),
         ]
         // The model is asked what the host is, and its answer is shown on every connection to
@@ -244,9 +245,9 @@ struct LiveConnection: Equatable, Sendable, Identifiable {
             return fact
         }
         if connection.preExisting {
-            facts.append(Fact(name: "Since", value: "before Tattle started looking"))
+            facts.append(Fact(name: "Since", value: "before Tattle started looking", inPrompt: false))
         } else {
-            facts.append(Fact(name: "Since", value: Self.ago(connection.firstSeen, now: now)))
+            facts.append(Fact(name: "Since", value: Self.ago(connection.firstSeen, now: now), inPrompt: false))
         }
         if connection.direction == .outbound { facts.append(Fact(name: "First contact", value: isNew ? "yes, never seen this address before" : "no, seen before", inPrompt: false)) }
         if let name {

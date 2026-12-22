@@ -304,7 +304,20 @@ final class NetworkSnapshotTests: XCTestCase {
             XCTAssertTrue(facts.contains { $0.name == name }, "the panel shows \(name)")
             XCTAssertFalse(told.contains(name), "the model is not told \(name)")
         }
-        XCTAssertTrue(told.isSuperset(of: ["Protocol", "Reach"]), "\(told)")
+        XCTAssertTrue(told.contains("Reach"), "\(told)")
+    }
+
+    /// Nor is it told what is true of this connection alone: its protocol and state, and when
+    /// it opened.
+    func testAHostIsExplainedWithoutTheConnectionsOwnFacts() {
+        for preExisting in [false, true] {
+            var opened = connection(1, "1.1.1.1")
+            opened.preExisting = preExisting
+            let facts = LiveConnection(connection: opened, owner: ConnectionOwner(processName: "tool"), isNew: false).facts(now: t0)
+            for name in ["Protocol", "Since"] {
+                XCTAssertEqual(facts.filter { $0.name == name }.map(\.inPrompt), [false], "the panel shows \(name), and the model is not told")
+            }
+        }
     }
 
     /// A socket keeps the user that created it, and another user's process can hold it: a

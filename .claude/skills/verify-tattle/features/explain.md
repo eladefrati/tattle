@@ -235,8 +235,7 @@ Preconditions:
   `No explanation yet.`
 - **A host's prompt.** With the fake provider, open a connection's detail and `Explain`. The
   panel shows `Process`, `App`, `Signed by`, `Destination` and `First contact`; the recorded
-  prompt's `facts` hold only `Protocol`, `Reach` and `Since`, with `Address` and `Name from`
-  once the host has a name.
+  prompt's `facts` hold only `Reach`, with `Address` and `Name from` once the host has a name.
 - **The shipped `claude` rule.** Where a real Claude Code session runs, open the row holding
   it (`Herdr Core,` here), then `--prefix "claude, pid <pid>"` (`claude, pid N · Anthropic
   PBC`): `What is this` reads `Claude Code, Anthropic's coding agent ...`, then the provenance
