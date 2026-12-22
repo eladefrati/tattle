@@ -140,12 +140,20 @@ struct StartupItem: Equatable, Sendable, Identifiable {
     var identity: CodeIdentity? {
         if signature?.teamIdentifier != nil, signature?.signer != .appleElsewhere,
            let published = CodeIdentity.of(signature, path: program) { return published }
-        guard let runs else { return nil }
+        guard let program else { return nil }
+        let line = Self.identityLine([program] + arguments)
         switch codeVersion {
-        case .line: return CodeIdentity.command(runs)
-        case .file(let file): return CodeIdentity.command(runs, codeHash: signature?.codeHash, file: file)
+        case .line: return CodeIdentity.command(line)
+        case .file(let file): return CodeIdentity.command(line, codeHash: signature?.codeHash, file: file)
         case .unknown: return nil
         }
+    }
+
+    /// The words of a line as its identity holds them, so that two ways to split one text differ:
+    /// joined by NUL, which no argument can hold, when a word has a space in it. Joined by spaces
+    /// otherwise, as `runs` is: answers are kept under the identities that gives.
+    private static func identityLine(_ words: [String]) -> String {
+        words.joined(separator: words.contains { $0.contains(" ") } ? "\0" : " ")
     }
 
     /// The app's sentence that opens "Why it is probably here": when it runs, or what keeps it

@@ -641,6 +641,20 @@ final class StartupSnapshotTests: XCTestCase {
         XCTAssertTrue(snapshot.items.contains { $0.signature != nil }, "signatures are read")
     }
 
+    /// Where one argument ends and the next begins is part of what runs: a shell given
+    /// `/x/job --dry-run` as its code does not run what it runs given `/x/job` and an argument.
+    func testALinesIdentityTellsWhereItsWordsEnd() throws {
+        let apple: (String) -> CodeSignature? = { _ in CodeSignature(signer: .apple, identifier: "com.apple.sh") }
+        let whole = try XCTUnwrap(identity("/bin/sh", ["-c", "/x/job --dry-run"], reading: apple))
+        XCTAssertNotEqual(whole, try identity("/bin/sh", ["-c", "/x/job", "--dry-run"], reading: apple))
+        XCTAssertNotEqual(whole, try identity("/bin/sh", ["-c /x/job", "--dry-run"], reading: apple))
+        XCTAssertEqual(whole, try identity("/bin/sh", ["-c", "/x/job --dry-run"], reading: apple))
+        // Answers are kept under these: the hash of the words joined by spaces.
+        XCTAssertEqual(try identity("/bin/sh", ["-c", "/x/job", "--dry-run"], reading: apple), CodeIdentity.command("/bin/sh -c /x/job --dry-run"))
+        let unsigned: (String) -> CodeSignature? = { _ in CodeSignature(signer: .unsigned) }
+        XCTAssertEqual(try identity("/x/My Agent", [], reading: unsigned), CodeIdentity.command("/x/My Agent", file: "/x/My Agent"))
+    }
+
     private func identity(_ program: String, _ arguments: [String], reading: @escaping (String) -> CodeSignature?) throws -> CodeIdentity? {
         var item = job("a", program: program)
         item.arguments = arguments
@@ -675,7 +689,7 @@ final class StartupSnapshotTests: XCTestCase {
             ("/usr/bin/php", ["-r", "1;"]),
             ("/usr/bin/node", ["--eval", "1"]),
             ("/usr/bin/osascript", ["-e", "1"]),
-            ("/usr/bin/awk", ["{ print }"]),
+            ("/usr/bin/awk", ["{print}"]),
             ("/usr/bin/nohup", ["/bin/sh", "-c", "echo"]),
         ]
         for (program, arguments) in held {
