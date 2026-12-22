@@ -912,15 +912,27 @@ final class NetworkSnapshotTests: XCTestCase {
         defer { gate.open() }
         let socket = SocketEntry(proto: .tcp, isIPv6: false, localAddress: "192.168.1.5", localPort: 40000, remoteAddress: "17.1.1.1", remotePort: 443,
                                  tcpState: SocketEntry.tcpEstablished, pid: getpid(), effectivePid: 0, uid: 501)
+        // The event comes as the sniffer's do, from a sniffer with no interface to capture on.
+        var deliver: (@Sendable ([FlowEvent]) -> Void)?
         let observer = NetworkObserver(store: store, rules: try RuleStore(database: database),
                                        settings: try AppSettings(store: SettingsStore(database: database)),
-                                       socketTable: { [socket] }, signature: { _ in gate.hold(); return nil })
-        let reading = Task { await observer.poll() }
+                                       socketTable: { [socket] }, signature: { _ in gate.hold(); return nil },
+                                       sniffer: { onEvents, onStatus in
+                                           deliver = onEvents
+                                           return Sniffer(open: { _ in throw CocoaError(.fileNoSuchFile) }, host: Sniffer.Host(primaryInterface: { nil }),
+                                                          onEvents: onEvents, onStatus: onStatus)
+                                       })
+        // Starting makes the first reading; none follows on a timer.
+        observer.start(every: .seconds(86400))
+        defer { observer.stop() }
         try await gate.waitUntilReached()
         XCTAssertNil(observer.snapshot, "the reading is waiting for the owner")
-        observer.confirmOutbound(FlowKey(proto: .tcp, localPort: 40000, remote: IPAddress(bytes: [17, 1, 1, 1]), remotePort: 443), openedAt: Date())
+        try XCTUnwrap(deliver)([FlowEvent(key: FlowKey(proto: .tcp, localPort: 40000, remote: IPAddress(bytes: [17, 1, 1, 1]), remotePort: 443), kind: .opened)])
+        let deadline = Date().addingTimeInterval(10)
+        while observer.held.openings == 0, Date() < deadline { try await Task.sleep(for: .milliseconds(1)) }
+        XCTAssertEqual(observer.held.openings, 1, "the event is taken in while the reading waits")
         gate.open()
-        await reading.value
+        while observer.snapshot == nil, Date() < deadline { try await Task.sleep(for: .milliseconds(1)) }
         let row = try XCTUnwrap(observer.snapshot?.connections.first)
         XCTAssertEqual(row.connection.direction, .outbound)
         XCTAssertTrue(row.isNew, "an address never seen is a first contact")
