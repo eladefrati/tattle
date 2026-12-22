@@ -498,7 +498,8 @@ enum LaunchedCode: Equatable, Sendable {
     private enum Takes {
         /// What runs is not the operand as given: code in the command line (inline, a command
         /// in the option's value), the operands run by a shell or a session (`sudo -s`,
-        /// `screen -X`), or a program found where the option says (`env -P`).
+        /// `screen -X`), a program found where the option says (`env -P`, `sudo -R`), or
+        /// nothing, where the option only asks about the command (`sudo -l`).
         case code
         /// What runs is a module, a package's script or a server the option asks for, by name:
         /// code the command line does not hold.
@@ -759,12 +760,15 @@ enum LaunchedCode: Equatable, Sendable {
         "script": Grammar(options: ["-t": .value, "-T": .value], operandsBeforeCommand: .one),
         "login": Grammar(options: ["-h": .value], operandsBeforeCommand: .one),
         "xcrun": Grammar(options: ["-sdk": .value, "--sdk": .value, "-toolchain": .value, "--toolchain": .value], grouped: false),
+        // sudo's -R changes the root folder before it runs the command, so the file that runs
+        // is the one at the command's path under that folder; -l runs nothing, and says
+        // whether the command is allowed.
         "sudo": Grammar(options: [
-            "-C": .value, "-D": .value, "-g": .value, "-h": .value, "-p": .value, "-R": .value, "-r": .value,
-            "-T": .value, "-t": .value, "-U": .value, "-u": .value, "-e": .code, "-i": .code, "-s": .code,
+            "-C": .value, "-D": .value, "-g": .value, "-h": .value, "-p": .value, "-R": .code, "-r": .value,
+            "-T": .value, "-t": .value, "-U": .value, "-u": .value, "-e": .code, "-i": .code, "-l": .code, "-s": .code,
             "--close-from": .value, "--chdir": .value, "--group": .value, "--host": .value, "--prompt": .value,
-            "--chroot": .value, "--command-timeout": .value, "--other-user": .value, "--user": .value,
-            "--edit": .code, "--login": .code, "--shell": .code,
+            "--chroot": .code, "--command-timeout": .value, "--other-user": .value, "--user": .value,
+            "--edit": .code, "--list": .code, "--login": .code, "--shell": .code,
         ], operandsBeforeCommand: .assignments),
         "screen": Grammar(options: [
             "-c": .value, "-e": .value, "-h": .value, "-p": .value, "-S": .value, "-s": .value,

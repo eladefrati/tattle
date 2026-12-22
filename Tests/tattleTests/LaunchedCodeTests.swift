@@ -418,6 +418,12 @@ final class LaunchedCodeTests: XCTestCase {
         }
         XCTAssertNil(signer("/usr/bin/sudo", ["-s", "/x/agent"]), "a shell runs the command")
         XCTAssertNil(signer("/usr/bin/sudo", ["--login", "/x/agent"]), "a shell runs the command")
+        for arguments in [["-R", "/jail", "/x/agent"], ["-nR", "/jail", "/x/agent"], ["--chroot", "/jail", "/x/agent"], ["--chroot=/jail", "/x/agent"]] {
+            XCTAssertNil(signer("/usr/bin/sudo", arguments), "the file at that path under the other root folder runs: \(arguments)")
+        }
+        for arguments in [["-l", "/x/agent"], ["-nl", "/x/agent"], ["--list", "/x/agent"]] {
+            XCTAssertNil(signer("/usr/bin/sudo", arguments), "sudo only says whether the command is allowed: \(arguments)")
+        }
         XCTAssertNil(signer("/usr/bin/screen", ["-S", "name", "-X", "stuff", "/x/agent"]), "a command to a running session")
     }
 
