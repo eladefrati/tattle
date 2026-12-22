@@ -93,7 +93,8 @@ struct StartupItem: Equatable, Sendable, Identifiable {
     var codeVersion: LaunchedVersion = .unknown
     var developer: String?
     /// The team macOS's record names: a fact only when no signature was read, which would say
-    /// whose code it is itself.
+    /// whose code it is itself. Nil for a job that changes its root folder: the record's team
+    /// is that of the file at the plist's path, which is not the one that runs.
     var teamIdentifier: String?
     /// The app this item belongs to, for helpers and registered agents.
     var parent: String?
@@ -249,7 +250,7 @@ struct StartupSnapshot: Equatable, Sendable {
             let registered = records.first { $0.jobLabel == job.label } ?? records.first
             let started = job.program.map {
                 CodeSignature.started(program: $0, arguments: job.arguments, environmentPath: job.environmentPath,
-                                      asRoot: job.scope == .daemon, account: job.account, changesRoot: job.rootDirectory != nil,
+                                      asRoot: job.scope == .daemon, account: job.account, changesRoot: job.changesRoot,
                                       reading: signature)
             }
             items.append(StartupItem(
@@ -265,7 +266,7 @@ struct StartupSnapshot: Equatable, Sendable {
                 signature: started?.signature,
                 codeVersion: started?.version ?? .unknown,
                 developer: registered?.developerName,
-                teamIdentifier: registered?.teamIdentifier,
+                teamIdentifier: job.changesRoot ? nil : registered?.teamIdentifier,
                 parent: nil,
                 plistURL: job.plistURL,
                 isLoginItem: registered != nil,
@@ -315,7 +316,7 @@ struct StartupSnapshot: Equatable, Sendable {
             let started: (signature: CodeSignature?, version: LaunchedVersion)?
             if let job, let program {
                 started = CodeSignature.started(program: program, arguments: job.arguments, environmentPath: job.environmentPath,
-                                                asRoot: item.kind == .daemon, account: job.account, changesRoot: job.rootDirectory != nil,
+                                                asRoot: item.kind == .daemon, account: job.account, changesRoot: job.changesRoot,
                                                 reading: signature)
             } else {
                 started = path.map {
@@ -340,7 +341,7 @@ struct StartupSnapshot: Equatable, Sendable {
                 signature: started?.signature,
                 codeVersion: started?.version ?? .unknown,
                 developer: item.developerName ?? container?.developerName,
-                teamIdentifier: item.teamIdentifier,
+                teamIdentifier: job?.changesRoot == true ? nil : item.teamIdentifier,
                 parent: container.map { $0.name } ?? item.container,
                 plistURL: plist,
                 isLoginItem: true,

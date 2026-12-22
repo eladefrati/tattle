@@ -389,6 +389,54 @@ final class LaunchedCodeTests: XCTestCase {
         }
     }
 
+    /// macOS's record of the plist names the team of the file at the plist's path, the same
+    /// file that was read: under another root folder it is not the one that runs either.
+    func testALaunchItemThatChangesItsRootShowsNoTeamFromMacOSsRecord() throws {
+        func facts(root: String?) throws -> [String: String] {
+            var job = LaunchdItem(label: "local.rooted", scope: .daemon, plistURL: URL(fileURLWithPath: "/Library/LaunchDaemons/local.rooted.plist"),
+                                  program: "/x/daemon", arguments: [], triggers: [.atLoad], disabled: false, associatedBundleIdentifiers: [], isPlaceholder: false)
+            job.rootDirectory = root
+            let record = LoginItem(identifier: "16.local.rooted", name: "daemon", kind: .daemon, developerName: "EXAMPLE DEVELOPER", teamIdentifier: "EXAMPLE123",
+                                   bundleIdentifier: nil, executablePath: "/x/daemon", url: job.plistURL.absoluteString, container: nil,
+                                   enabled: true, allowed: true, hidden: false, notified: false, legacy: true)
+            let snapshot = StartupSnapshot.build(
+                launchd: LaunchdReader.Result(items: [job], appleCount: 0, unreadable: []), loginItems: [record], state: LaunchctlState(),
+                signature: { _ in nil })
+            return Dictionary(try XCTUnwrap(snapshot.items.first).facts.map { ($0.name, $0.value) }, uniquingKeysWith: { a, _ in a })
+        }
+        XCTAssertEqual(try facts(root: nil)["Team"], "EXAMPLE123", "the record's team, where no signature was read")
+        XCTAssertNil(try facts(root: "/x/root")["Team"])
+        XCTAssertNil(try facts(root: "/x/root")["Signed by"])
+    }
+
+    /// A root folder of "/" is the one the job would have without the key: the file at the
+    /// plist's path is the one that runs, and reads as it does with none.
+    func testALaunchItemWhoseRootIsTheRootFolderReadsAsWithNone() throws {
+        let publisher = CodeSignature(
+            signer: .developerID(name: "EXAMPLE DEVELOPER"), identifier: "com.example.daemon", teamIdentifier: "EXAMPLE123", codeHash: "abc")
+        func item(root: String?) throws -> StartupItem {
+            var plist: [String: Any] = ["Label": "local.rooted", "ProgramArguments": ["/x/daemon", "--serve"]]
+            plist["RootDirectory"] = root
+            let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            let job = try LaunchdItem.parse(data, url: URL(fileURLWithPath: "/Library/LaunchDaemons/local.rooted.plist"), scope: .daemon)
+            let snapshot = StartupSnapshot.build(
+                launchd: LaunchdReader.Result(items: [job], appleCount: 0, unreadable: []), loginItems: [], state: LaunchctlState(),
+                signature: { _ in publisher })
+            return try XCTUnwrap(snapshot.items.first)
+        }
+        let plain = try item(root: nil)
+        for root in ["/", "//", "/.", "/./"] {
+            let rooted = try item(root: root)
+            XCTAssertEqual(rooted.signature, plain.signature, root)
+            XCTAssertEqual(rooted.identity, plain.identity, root)
+            XCTAssertEqual(rooted.facts, plain.facts, root)
+        }
+        // "/etc/.." is "/private", and a path that is not absolute is not one launchd can be followed along.
+        for root in ["/x", "/x/..", "/etc/..", "", ".", "x"] {
+            XCTAssertNil(try item(root: root).signature, "another root folder, as far as the path says: \"\(root)\"")
+        }
+    }
+
     func testMoreOfApplesProgramsRunTheCodeTheyAreGiven() {
         let commands: [(String, [String], String)] = [
             ("/usr/bin/sudo", ["-u", "root", "/x/agent"], "/x/agent"),

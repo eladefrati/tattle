@@ -42,6 +42,15 @@ struct LaunchdItem: Equatable, Sendable {
     var environmentPath: String? = nil
     /// The folder launchd changes the root to before it starts the job (`RootDirectory`).
     var rootDirectory: String? = nil
+    /// Whether the job runs under another root folder than this Mac's, so that the file at a
+    /// path in its plist is not the file that runs. A `RootDirectory` that is the root folder
+    /// as written ("/", "//", "/.") changes nothing. Any other counts as another, one that
+    /// may lead back to the root folder included ("/etc/.." is "/private"): only following
+    /// it would tell.
+    var changesRoot: Bool {
+        guard let rootDirectory else { return false }
+        return !rootDirectory.hasPrefix("/") || rootDirectory.split(separator: "/").contains { $0 != "." }
+    }
     /// The account the plist has a daemon run as (`UserName`), nil for root.
     var account: LaunchedCode.Account? = nil
     var triggers: [Trigger]
