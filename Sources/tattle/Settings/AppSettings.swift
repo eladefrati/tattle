@@ -46,6 +46,25 @@ final class AppSettings {
 
     /// Shell command template for the LLM provider. Empty until the user picks one.
     var providerCommand: String { didSet { write(Key.providerCommand, providerCommand) } }
+    /// What the provider picker shows when no preset is: the command is the user's own.
+    static let customPreset = "custom"
+    /// What the provider picker shows, by a preset's id: the preset whose command is in the
+    /// field, or Custom once the command is edited or Custom is chosen. Choosing a preset puts
+    /// its command in the field; choosing Custom leaves the command there to be edited.
+    var providerPreset: String {
+        get {
+            guard !customPresetChosen else { return Self.customPreset }
+            return ShellProvider.presets.first { $0.command == providerCommand }?.id ?? Self.customPreset
+        }
+        set {
+            let preset = ShellProvider.presets.first { $0.id == newValue }
+            customPresetChosen = preset == nil
+            if let preset { providerCommand = preset.command }
+        }
+    }
+    /// Custom was chosen in the picker, which shows it until a preset is chosen, whatever the
+    /// command. Not stored: only the command is.
+    private var customPresetChosen = false
     /// Editable part of the prompt. The output contract is appended separately and is
     /// not a setting.
     var promptInstructions: String { didSet { write(Key.promptInstructions, promptInstructions) } }

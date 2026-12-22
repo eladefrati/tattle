@@ -65,6 +65,41 @@ final class AppSettingsTests: XCTestCase {
         }
     }
 
+    /// Custom is for writing a command of one's own, starting from the one in the field.
+    func testChoosingCustomKeepsTheCommandAndShowsCustomUntilAPresetIsChosen() throws {
+        let database = try AppDatabase.inMemory()
+        let settings = try AppSettings(store: SettingsStore(database: database))
+        let (first, second) = (ShellProvider.presets[0], ShellProvider.presets[1])
+        XCTAssertEqual(settings.providerPreset, AppSettings.customPreset, "no command yet")
+
+        settings.providerPreset = first.id
+        XCTAssertEqual(settings.providerCommand, first.command)
+        XCTAssertEqual(settings.providerPreset, first.id)
+
+        settings.providerPreset = AppSettings.customPreset
+        XCTAssertEqual(settings.providerPreset, AppSettings.customPreset, "the picker shows what was chosen")
+        XCTAssertEqual(settings.providerCommand, first.command, "the command stays, to be edited")
+        settings.providerCommand = first.command + " --verbose"
+        XCTAssertEqual(settings.providerPreset, AppSettings.customPreset)
+        settings.providerCommand = first.command
+        XCTAssertEqual(settings.providerPreset, AppSettings.customPreset, "still Custom with a preset's command typed back")
+
+        settings.providerPreset = second.id
+        XCTAssertEqual(settings.providerCommand, second.command)
+        XCTAssertEqual(settings.providerPreset, second.id)
+
+        // A command edited without choosing Custom shows as Custom, and as the preset again
+        // when it is the preset's.
+        settings.providerCommand = "cat"
+        XCTAssertEqual(settings.providerPreset, AppSettings.customPreset)
+        settings.providerCommand = second.command
+        XCTAssertEqual(settings.providerPreset, second.id)
+
+        // Only the command is kept: at the next launch the picker shows whose it is.
+        settings.providerPreset = AppSettings.customPreset
+        XCTAssertEqual(try AppSettings(store: SettingsStore(database: database)).providerPreset, second.id)
+    }
+
     func testACommandTheUserEditedStaysTheirs() throws {
         let database = try AppDatabase.inMemory()
         let edited = #"claude -p --model haiku --tools "" --output-format json --json-schema {schema}"#

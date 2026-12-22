@@ -17,9 +17,9 @@ struct SettingsView: View {
                 .pickerStyle(.segmented)
             }
             Section("Explain with") {
-                Picker("Preset", selection: presetSelection) {
+                Picker("Preset", selection: $settings.providerPreset) {
                     ForEach(ShellProvider.presets) { Text($0.name).tag($0.id) }
-                    Text("Custom").tag("custom")
+                    Text("Custom").tag(AppSettings.customPreset)
                 }
                 TextField("Command", text: $settings.providerCommand, axis: .vertical)
                     .font(.body.monospaced())
@@ -79,17 +79,6 @@ struct SettingsView: View {
                 window?.makeFirstResponder(nil)
             }
         }
-    }
-
-    /// The preset whose command is in the field, or Custom once it is edited.
-    private var presetSelection: Binding<String> {
-        Binding(
-            get: { ShellProvider.presets.first { $0.command == settings.providerCommand }?.id ?? "custom" },
-            set: { id in
-                if let preset = ShellProvider.presets.first(where: { $0.id == id }) {
-                    settings.providerCommand = preset.command
-                }
-            })
     }
 
     private func readOnly(_ text: String) -> some View {
