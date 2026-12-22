@@ -195,8 +195,9 @@ final class FlowNamerTests: XCTestCase {
     }
 
     /// A SYN that gets no answer is sent again under its sequence number. That is the same
-    /// connection: it opens nothing, what the flow has read stands, and the flow's time
-    /// still counts from the first one. A SYN under another number is a new connection.
+    /// connection: it opens nothing, what the flow has read stands, and the flow is still the
+    /// one the first SYN opened. The wait for its handshake runs from the latest one. A SYN
+    /// under another number is a new connection.
     func testASYNSentAgainIsTheSameConnection() {
         let record = clientHelloRecord
         let opened = FlowEvent(key: tcpKey, kind: .opened, start: t0)
@@ -215,12 +216,55 @@ final class FlowNamerTests: XCTestCase {
         var unanswered = namer()
         XCTAssertEqual(unanswered.observe(tcp(flags: 0x02, seq: 1000), at: t0), [opened])
         for second in [1.0, 3, 7, 15] { XCTAssertEqual(unanswered.observe(tcp(flags: 0x02, seq: 1000), at: t0 + second), []) }
-        XCTAssertEqual(unanswered.expire(now: t0 + FlowNamer.finalizeAfter), [FlowEvent(key: tcpKey, kind: .unnamed(.timeout), start: t0)], "counted from the first SYN")
+        XCTAssertEqual(unanswered.expire(now: t0 + FlowNamer.finalizeAfter), [], "it was still opening 5 s ago")
+        XCTAssertEqual(unanswered.expire(now: t0 + 15 + FlowNamer.finalizeAfter), [FlowEvent(key: tcpKey, kind: .unnamed(.timeout), start: t0)],
+                       "counted from the last SYN, for the flow the first one opened")
 
         var reused = namer()
         XCTAssertEqual(reused.observe(tcp(flags: 0x02, seq: 1000, record), at: t0), [opened, named])
         XCTAssertEqual(reused.observe(tcp(flags: 0x02, seq: 9000), at: t0 + 1), [FlowEvent(key: tcpKey, kind: .opened, start: t0 + 1)], "another number: a new connection on the port")
         XCTAssertEqual(reused.observe(tcp(flags: 0x18, seq: 9001, record), at: t0 + 1.1), [FlowEvent(key: tcpKey, kind: .named("example.com", .sni), start: t0 + 1)])
+    }
+
+    /// A server slow to answer has the SYN sent again for over a minute, further apart each
+    /// time. Whenever the answer comes, the handshake that follows names the flow the first
+    /// SYN opened: also after a wait between two SYNs so long that the flow was given up on.
+    func testAConnectionWhoseSYNIsAnsweredLateIsNamed() {
+        let record = clientHelloRecord
+        let opened = FlowEvent(key: tcpKey, kind: .opened, start: t0)
+        let named = FlowEvent(key: tcpKey, kind: .named("example.com", .sni), start: t0)
+        let timedOut = FlowEvent(key: tcpKey, kind: .unnamed(.timeout), start: t0)
+        let sentAgain: [Double] = [1, 2, 3, 4, 5, 7, 11, 19, 35, 67]
+
+        /// What the namer says up to the handshake that follows the SYN sent at `answered`,
+        /// with the flows expired once a second.
+        func events(answered: Double) -> [FlowEvent] {
+            var n = namer()
+            var events = n.observe(tcp(flags: 0x02, seq: 1000), at: t0)
+            for second in stride(from: 1.0, through: answered, by: 1) {
+                if sentAgain.contains(second) { events += n.observe(tcp(flags: 0x02, seq: 1000), at: t0 + second) }
+                events += n.expire(now: t0 + second + 0.5)
+            }
+            return events + n.observe(tcp(flags: 0x18, seq: 1001, record), at: t0 + answered + 0.6)
+        }
+        XCTAssertEqual(events(answered: 19), [opened, named])
+        XCTAssertEqual(events(answered: 35), [opened, named], "16 s after the SYN before it, and 35 s after the first")
+        XCTAssertEqual(events(answered: 67), [opened, timedOut, named], "given up on 20 s after the SYN at 35 s, and read again from the one at 67 s")
+
+        // What a SYN sent again has read again is the stream from its start.
+        var early = namer()
+        _ = early.observe(tcp(flags: 0x02, seq: 1000, Array(record.prefix(40))), at: t0)
+        XCTAssertEqual(early.expire(now: t0 + FlowNamer.finalizeAfter), [timedOut])
+        XCTAssertEqual(early.observe(tcp(flags: 0x02, seq: 1000), at: t0 + 30), [])
+        XCTAssertEqual(early.observe(tcp(flags: 0x18, seq: 1001, record), at: t0 + 30.1), [named])
+
+        // A flow given up on for another reason stays so: the SYN sent again says nothing new of its stream.
+        var other = namer()
+        let ssh = FlowKey(proto: .tcp, localPort: 50000, remote: peer, remotePort: 22)
+        XCTAssertEqual(other.observe(tcp(port: 22, flags: 0x02, seq: 1, Array("SSH-2.0-OpenSSH\r\n".utf8)), at: t0),
+                       [FlowEvent(key: ssh, kind: .opened, start: t0), FlowEvent(key: ssh, kind: .unnamed(.notHandshake), start: t0)])
+        XCTAssertEqual(other.observe(tcp(port: 22, flags: 0x02, seq: 1, Array("SSH-2.0-OpenSSH\r\n".utf8)), at: t0 + 1), [])
+        XCTAssertEqual(other.expire(now: t0 + 1 + FlowNamer.finalizeAfter), [], "and it is not given up on twice")
     }
 
     func testNotAHandshakeAndTimeoutAreReported() {

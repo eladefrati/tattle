@@ -269,6 +269,39 @@ final class ConnectionNameTests: XCTestCase {
         XCTAssertEqual(try store.history(remoteAddress: peer.text).map(\.name), ["example.com"])
     }
 
+    /// The same when the answer comes so late that the flow was given up on in between: the
+    /// name takes the place of the timeout, on the row and in history.
+    func testAConnectionWhoseSYNWasSentAgainAfterItsFlowTimedOutIsNamed() throws {
+        let store = ConnectionStore(database: try AppDatabase.inMemory())
+        let me = IPAddress(bytes: [192, 168, 1, 5])
+        let peer = IPAddress(bytes: [17, 253, 144, 10])
+        let row = connection(peer.text)
+        var snapshot = NetworkSnapshot(connections: [LiveConnection(connection: row, owner: ConnectionOwner(processName: "Safari"), isNew: true)], takenAt: t0)
+        try store.open(ConnectionRecord(row, processName: "Safari"))
+        var namer = FlowNamer(localAddresses: [me], resolvers: [])
+        var names = PendingNames()
+        func take(_ events: [FlowEvent], at date: Date) throws {
+            for (flow, outcome, openedAt) in names.apply(events, at: date, kind: { _, _ in .destination }) {
+                _ = snapshot.attach(outcome, to: flow, openedAt: openedAt)
+                try store.record([(flow, outcome, openedAt)])
+            }
+        }
+        func send(flags: UInt8, seq: UInt32, _ payload: [UInt8] = [], at date: Date) throws {
+            let packet = Packet(src: me, dst: peer, srcPort: 50000, dstPort: 443, proto: .tcp, tcpFlags: flags, tcpSeq: seq, payload: payload[...])
+            try take(namer.observe(packet, at: date.timeIntervalSince1970), at: date)
+        }
+        let hello = SnifferParserTests.rfcClientHello
+        let record = [0x16, 0x03, 0x01, UInt8(hello.count >> 8), UInt8(hello.count & 0xff)] + hello
+
+        try send(flags: 0x02, seq: 1000, at: t0)
+        try take(namer.expire(now: (t0 + FlowNamer.finalizeAfter).timeIntervalSince1970), at: t0 + FlowNamer.finalizeAfter)
+        XCTAssertEqual(snapshot.connections[0].outcome, .unnamed(.timeout))
+        try send(flags: 0x02, seq: 1000, at: t0 + 32)
+        try send(flags: 0x18, seq: 1001, record, at: t0 + 32.1)
+        XCTAssertEqual(snapshot.connections[0].name?.name, "example.com")
+        XCTAssertEqual(try store.history(remoteAddress: peer.text).map(\.name), ["example.com"])
+    }
+
     func testATCPFlowLeavesAnOlderOpenRowAlone() throws {
         let store = ConnectionStore(database: try AppDatabase.inMemory())
         let key = FlowKey(proto: .tcp, localPort: 50000, remote: IPAddress(bytes: [17, 1, 1, 1]), remotePort: 443)

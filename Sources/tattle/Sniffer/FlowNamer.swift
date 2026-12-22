@@ -114,7 +114,8 @@ struct FlowEvent: Equatable, Sendable {
 struct FlowNamer: Sendable {
     /// A wire name must arrive within this long, or the DNS map is consulted.
     static let dnsFallbackAfter = 3.0
-    /// A flow still unnamed after this long is given up on and its buffers freed.
+    /// A flow still unnamed this long after it opened, or after its SYN was last sent again,
+    /// is given up on and its buffers freed.
     static let finalizeAfter = 20.0
     /// A flow not seen for this long is forgotten; a later packet with the same
     /// addresses is a new connection.
@@ -154,6 +155,11 @@ struct FlowNamer: Sendable {
         var tlsBuffer: [UInt8]? = []
         /// The sequence number of the SYN that opened a TCP flow.
         var synSeq: UInt32 = 0
+        /// When that SYN was last sent again. The connection was still opening then, so the
+        /// wait for its handshake runs from here.
+        var synSentAgain: Double?
+        /// Given up on because no handshake came in time, which a SYN sent again undoes.
+        var timedOut = false
         var nextSeq: UInt32 = 0
         var quicAssembly = QUICAssembly()
         var quicDone = false
@@ -164,6 +170,8 @@ struct FlowNamer: Sendable {
 
         /// Nothing more can come of this flow; packets only refresh lastSeen.
         var finished: Bool { named || (tlsBuffer == nil && quicDone) }
+        /// When the wait for the flow's handshake began.
+        var awaitedSince: Double { synSentAgain ?? start }
     }
 
     /// The capture interface's addresses, as the kernel filter has them on a tunnel: the ones
@@ -336,13 +344,26 @@ struct FlowNamer: Sendable {
             // A SYN under the number of the one that opened the flow is that SYN sent again,
             // not a new connection: it opens nothing, the flow keeps its start and what it
             // has read, and any data it carries is placed below as any segment's is.
-            if syn, flows[key]?.synSeq != p.tcpSeq {
+            let sentAgain = syn && flows[key]?.synSeq == p.tcpSeq
+            if syn, !sentAgain {
                 events = start(Flow(start: ts, lastSeen: ts, synSeq: p.tcpSeq, nextSeq: p.tcpSeq &+ 1, quicDone: true), for: key)
                 events.append(FlowEvent(key: key, kind: .opened, start: ts))
             }
             guard var flow = flows[key] else { return events }
             flow.lastSeen = ts
             defer { flows[key] = flow }
+            // The connection is still opening: macOS sends a SYN again for over a minute,
+            // further apart each time. None of its stream has passed but what a SYN carried,
+            // so the wait for the handshake starts over, and a flow given up on for the wait
+            // is read again from the stream's start.
+            if sentAgain {
+                flow.synSentAgain = ts
+                if flow.timedOut {
+                    flow.timedOut = false
+                    flow.tlsBuffer = []
+                    flow.nextSeq = p.tcpSeq &+ 1
+                }
+            }
             guard !flow.finished, !p.payload.isEmpty else { return events }
             // A SYN takes a sequence number of its own, and with TCP Fast Open carries the
             // stream's first bytes after it.
@@ -527,9 +548,9 @@ struct FlowNamer: Sendable {
                     events.append(FlowEvent(key: key, kind: .named(name, .dns), start: flow.start))
                 }
             }
-            if !flow.named, !flow.finished, now - flow.start >= Self.finalizeAfter,
-               let event = giveUp(on: &flow, at: key, reason: .timeout) {
-                events.append(event)
+            if !flow.named, !flow.finished, now - flow.awaitedSince >= Self.finalizeAfter {
+                flow.timedOut = true
+                if let event = giveUp(on: &flow, at: key, reason: .timeout) { events.append(event) }
             }
             if now - flow.lastSeen >= Self.idleAfter {
                 flows[key] = nil
