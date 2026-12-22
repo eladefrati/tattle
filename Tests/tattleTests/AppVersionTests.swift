@@ -16,7 +16,7 @@ final class AppVersionTests: XCTestCase {
         XCTAssertEqual(AppVersion.text(info: [version: "", commit: "abc1234-dirty"]), "abc1234-dirty")
     }
 
-    /// A build from a source archive, which has no commit.
+    /// A build whose commit could not be read, such as one from a copy of the files without git.
     func testNoCommitShowsTheVersionAlone() {
         XCTAssertEqual(AppVersion.text(info: [version: "2026.11.23"]), "2026.11.23")
         XCTAssertEqual(AppVersion.text(info: [version: "2026.11.23", commit: ""]), "2026.11.23")

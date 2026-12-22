@@ -2,7 +2,8 @@
 
 Settings' last row, `Version`, shows `<version> (<commit>)`: the version committed in
 `Resources/Info.plist` and the commit `make app` recorded when it built the copy, with
-`-dirty` when the tree had changes, untracked files included.
+`-dirty` when the tree had changes, untracked files included. A build from a source archive
+(GitHub's Download ZIP) records the commit the archive was packed from, and never `-dirty`.
 
 ## Sub-features
 
@@ -45,4 +46,4 @@ Preconditions:
   `0.0.0` read as none, `git status` empty after the build); with an untracked file,
   `b138827-dirty` (run `2026-11-28T211350`); with `2026.11.23` and build number `1` in
   `Info.plist`, `2026.11.23 (b138827-dirty)` (run `2026-11-28T211531`). Not driven in the app:
-  a source archive, which has no commit, shown by `AppVersionTests` and `SourceCommitTests`.
+  a source archive, which rests on `SourceCommitTests`.

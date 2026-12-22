@@ -1,0 +1,3 @@
+# git archive, and so GitHub's Download ZIP, writes the packed commit in place of this file's
+# placeholder; scripts/source-commit.sh reads it where there is no git.
+scripts/archive-commit export-subst

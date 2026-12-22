@@ -2,10 +2,8 @@ import XCTest
 
 /// What scripts/source-commit.sh reads for make app to record, in throwaway repositories.
 final class SourceCommitTests: XCTestCase {
-    private var script: URL {
-        URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appending(path: "scripts/source-commit.sh")
-    }
+    private var root: URL { URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent() }
+    private var script: URL { root.appending(path: "scripts/source-commit.sh") }
 
     private var directory: URL!
 
@@ -88,13 +86,81 @@ final class SourceCommitTests: XCTestCase {
         XCTAssertEqual(try read(in: clone), try run(["rev-parse", "--short", "HEAD"], in: repository))
     }
 
-    func testASourceArchiveHasNone() throws {
-        let repository = try repository()
-        let archive = directory.appending(path: "archive.tar"), unpacked = directory.appending(path: "unpacked")
-        try run(["archive", "-o", archive.path, "HEAD"], in: repository)
+    /// Commits this repository's own copies of `files` in `repository`.
+    private func commitCopies(of files: [String], in repository: URL) throws {
+        for file in files {
+            let copy = repository.appending(path: file)
+            try FileManager.default.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: root.appending(path: file), to: copy)
+        }
+        try run(["add"] + files, in: repository)
+        try run(["commit", "-q", "-m", "copies"], in: repository)
+    }
+
+    /// `tree` of `repository` as git packs it for a source archive, unpacked.
+    private func unpackedArchive(of repository: URL, _ tree: String = "HEAD") throws -> URL {
+        let name = UUID().uuidString
+        let archive = directory.appending(path: "\(name).tar"), unpacked = directory.appending(path: name)
+        try run(["archive", "-o", archive.path, tree], in: repository)
         try FileManager.default.createDirectory(at: unpacked, withIntermediateDirectories: true)
         try run(["-xf", archive.path], in: unpacked, executable: "/usr/bin/tar")
+        return unpacked
+    }
+
+    private let placeholder = [".gitattributes", "scripts/archive-commit"]
+
+    /// Skips when these sources are themselves an unpacked archive: git has filled the placeholder.
+    private func requireUnfilledPlaceholder() throws {
+        let text = try String(contentsOf: root.appending(path: "scripts/archive-commit"), encoding: .utf8)
+        try XCTSkipUnless(text.contains("$Format"), "the sources are an unpacked archive, whose placeholder is filled")
+    }
+
+    func testASourceArchiveHasTheCommitItWasPackedFrom() throws {
+        try requireUnfilledPlaceholder()
+        let repository = try repository()
+        try commitCopies(of: placeholder, in: repository)
+        let head = try run(["rev-parse", "--short", "HEAD"], in: repository)
+        XCTAssertEqual(try read(in: try unpackedArchive(of: repository)), head)
+        XCTAssertEqual(try read(in: repository), head, "the checkout still reads git")
+    }
+
+    /// git fills the placeholder only for a commit, so an archive of a bare tree, like a copy of
+    /// the files made without git, holds it as it is committed.
+    func testAnArchiveThatNamesNoCommitHasNone() throws {
+        try requireUnfilledPlaceholder()
+        let repository = try repository()
+        XCTAssertEqual(try read(in: try unpackedArchive(of: repository)), "", "no placeholder")
+        try commitCopies(of: placeholder, in: repository)
+        let unpacked = try unpackedArchive(of: repository, "HEAD^{tree}")
+        XCTAssertTrue(try String(contentsOf: unpacked.appending(path: "scripts/archive-commit"), encoding: .utf8).contains("$Format"))
         XCTAssertEqual(try read(in: unpacked), "")
+    }
+
+    /// Nothing shows whether an unpacked archive was changed, so make release refuses one though
+    /// it names its commit. A stand-in swift ends the release of the checkout at its first build.
+    func testAReleaseIsBuiltFromACheckoutNotAnArchive() throws {
+        let repository = try repository()
+        try commitCopies(of: placeholder + ["Makefile", "Resources/Info.plist", "scripts/source-commit.sh", "scripts/release-version.sh"], in: repository)
+        let tools = directory.appending(path: "tools"), swift = tools.appending(path: "swift")
+        try FileManager.default.createDirectory(at: tools, withIntermediateDirectories: true)
+        try "#!/bin/sh\necho 'the build started' >&2\nexit 1\n".write(to: swift, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: swift.path)
+
+        for (folder, builds) in [(repository, true), (try unpackedArchive(of: repository), false)] {
+            let process = Process(), errors = Pipe()
+            process.executableURL = URL(filePath: "/usr/bin/make")
+            process.arguments = ["release"]
+            process.currentDirectoryURL = folder
+            process.environment = environment.merging(["PATH": "\(tools.path):/usr/bin:/bin:/usr/sbin"]) { $1 }
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = errors
+            try process.run()
+            let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            guard waitForExit(process) else { continue }
+            XCTAssertNotEqual(process.terminationStatus, 0)
+            XCTAssertEqual(message.contains("the build started"), builds, message)
+            XCTAssertEqual(message.contains("a release is built from a git checkout with no changes"), !builds, message)
+        }
     }
 
     /// Its own commit would be another repository's.

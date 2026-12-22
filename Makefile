@@ -87,7 +87,7 @@ endif
 	if [ -n "$$commit" ]; then \
 	  plutil -replace TattleSourceCommit -string "$$commit" $$plist || exit 1; \
 	else \
-	  echo "warning: not a git checkout of its own; the app records no commit" >&2; \
+	  echo "warning: neither a git checkout of its own nor a source archive; the app records no commit" >&2; \
 	fi; \
 	echo "version $$(plutil -extract CFBundleShortVersionString raw $$plist), commit $${commit:-none}"
 	cp -R Resources/knowledge $(APPDIR)/Contents/Resources/knowledge
@@ -164,9 +164,10 @@ dev-app:
 release:
 	@sh scripts/release-version.sh >/dev/null
 	@# The release shows the commit it is built from, the one its tag is made on, so it is
-	@# built from a git checkout with no changes.
-	@echo '$(SOURCE_COMMIT)' | grep -qE '^[0-9a-f]+$$' \
-	  || { echo "error: a release is built from a git checkout with no changes; its commit reads as \"$(SOURCE_COMMIT)\"" >&2; exit 1; }
+	@# built from a git checkout with no changes. A source archive names its commit too, but
+	@# nothing shows whether it was changed since.
+	@commit=$$(sh scripts/source-commit.sh --checkout); echo "$$commit" | grep -qE '^[0-9a-f]+$$' \
+	  || { echo "error: a release is built from a git checkout with no changes; its commit reads as \"$$commit\"" >&2; exit 1; }
 	rm -rf $(DISTDIR)
 	$(MAKE) app APPDIR=$(DISTDIR)/Tattle.app CONFIG=release ARCHS="arm64 x86_64" SIGN_IDENTITY=-
 	@# A build on a person's Mac leaves their home folder's path in the binaries, and signing
