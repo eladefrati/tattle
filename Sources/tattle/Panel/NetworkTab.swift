@@ -106,7 +106,7 @@ private struct FirstContactRow: View {
         HStack(spacing: 10) {
             IconTile(name: live.owner.displayName, path: live.owner.app?.path, size: 28)
             VStack(alignment: .leading, spacing: 1) {
-                (Text("\(live.owner.displayName) to ").foregroundStyle(PanelColor.sub) + Text(live.title).fontWeight(.medium))
+                Text("\(Text("\(live.owner.displayName) to ").foregroundStyle(PanelColor.sub))\(Text(live.title).fontWeight(.medium))")
                     .lineLimit(1)
                     .truncationMode(.middle)
                 if let known {
