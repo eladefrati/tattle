@@ -100,7 +100,8 @@ struct Redactor: Sendable {
     /// Where an absolute path begins, for every pass that reads one: not inside a longer word
     /// or path, or straight after a disk's root, as in "/System/Volumes/Data/Users/x". A disk's
     /// name holds no slash and at most 255 characters.
-    private static let pathStart = "(?:(?<![\\w.-])|(?<=/Volumes/[^/\\n]{1,255}))"
+    private static let pathStart = "(?:" + afterMark + "|(?<=/Volumes/[^/\\n]{1,255}))"
+    private static let afterMark = "(?<![\\w.-])"
 
     /// A folder's or disk's name, and where one ends. A dot belongs to the name only with more
     /// of it after, so a sentence's period stays.
@@ -224,17 +225,17 @@ struct Redactor: Sendable {
         // Straight inside a Users or a Volumes folder the last part is an account's or a
         // disk's name where the passes over text read one: when that folder stands straight
         // after the home, after a disk's own folder, or after a mark, which a second slash
-        // is. The passes themselves are asked, so the two cannot differ, and about each way
-        // to read the path: as it is written, which is how they would have met it, as the
-        // file system reads it, and with the home where this found it. One yes replaces the
-        // part, whole and whatever it holds. Inside any other folder of the name
+        // is. The answer is the passes' own, about each way to read the path: with the home or
+        // the disk where this found it, as it is written, which is how they would have met it,
+        // and as the file system reads it. One yes replaces the part, whole and whatever it
+        // holds. Inside any other folder of the name
         // ("api/users/server") the last part is the file's own name, and /Users/Shared is no
         // account.
         let isNamesFolder = all.count > 1 && ["USERS", "VOLUMES"].contains(Self.anyCase(all[all.count - 2]))
         if isNamesFolder, let last = rest.last {
-            var ways = leads(to: all.count - 1)
-            if root.hasSuffix("<home>") { ways.append("<home>/" + (kept + rest.dropLast()).map { $0 + "/" }.joined()) }
-            if let name = nameRead(after: ways), !(name == "<other-user>" && same(last, "Shared")) {
+            // The one that most often says yes first.
+            let found = ["<home>", "<volume>"].filter(root.hasSuffix).map { _ in root + "/" + (kept + rest.dropLast()).map { $0 + "/" }.joined() }
+            if let name = nameRead(after: found + leads(to: all.count - 1)), !(name == "<other-user>" && same(last, "Shared")) {
                 // The root has taken the folder where it read it as a disk's or an account's name.
                 let folder = rest.count > 1 ? (rest.count > 2 ? ["<folders>"] : []) + [rest[rest.endIndex - 2]] : []
                 tail = folder + [name]
@@ -250,13 +251,48 @@ struct Redactor: Sendable {
 
     /// The placeholder the passes over text put for a name that stands straight after one of
     /// `leads`, each the start of a path up to a slash: an account's or a disk's, where they
-    /// read one. For nearly every path the leads are one text once the home is replaced, and
-    /// it is read once: whoever wrote a plist picks how many paths it watches.
+    /// read one. The end of a lead nearly always tells, and the passes run only where it does
+    /// not: whoever wrote a plist picks how many paths it watches.
     private func nameRead(after leads: [String]) -> String? {
-        Set(Set(leads).map(redactHome)).lazy.compactMap { lead in
-            let read = redactFolders(lead + "x")
-            return ["<volume>", "<other-user>"].first(where: read.hasSuffix)
-        }.first
+        let homeFolder = home.split(separator: "/").last.map { Self.anyCase($0) }
+        var asked: [String] = []
+        for lead in leads where !asked.contains(lead) {
+            asked.append(lead)
+            switch endRead(of: lead, homeFolder: homeFolder) {
+            case .name(let placeholder): return placeholder
+            case .noName: continue
+            case .unclear:
+                let read = redactFolders(redactHome(lead) + "x")
+                if let placeholder = ["<volume>", "<other-user>"].first(where: read.hasSuffix) { return placeholder }
+            }
+        }
+        return nil
+    }
+
+    private enum EndRead {
+        case name(String), noName, unclear
+    }
+
+    private static let mark = try! NSRegularExpression(pattern: afterMark)
+
+    /// What the passes do with a name straight after `lead`, told from the lead's last folders.
+    /// They replace one only inside a Volumes or a Users folder that starts a path. After a
+    /// mark that folder does, whatever they replace before it: a placeholder ends in a mark
+    /// too. After any other character it does in two cases, which are left to the passes: the
+    /// home ends there, or the folder it stands in is a disk's own.
+    private func endRead(of lead: String, homeFolder: String?) -> EndRead {
+        // By scalars, as the passes read: a slash and an accent after it are one Character.
+        let folders = lead.unicodeScalars.split(separator: "/", omittingEmptySubsequences: false).suffix(4).map { String($0) }
+        guard folders.count >= 3, folders[folders.count - 1].isEmpty else { return .unclear }
+        let name = Self.anyCase(folders[folders.count - 2])
+        guard name == "VOLUMES" || name == "USERS" else { return .noName }
+        let before = folders[folders.count - 3]
+        if !home.isEmpty, homeFolder == nil || homeFolder == name || homeFolder == Self.anyCase(before) { return .unclear }
+        let end = NSRange(location: (before as NSString).length, length: 0)
+        if Self.mark.firstMatch(in: before, options: [.anchored, .withTransparentBounds], range: end) != nil {
+            return .name(name == "VOLUMES" ? "<volume>" : "<other-user>")
+        }
+        return folders.count == 4 && Self.anyCase(folders[0]) == "VOLUMES" ? .unclear : .noName
     }
 
     func redact(_ text: String, as context: Context) -> String {

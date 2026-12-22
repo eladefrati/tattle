@@ -159,6 +159,7 @@ final class RedactorTests: XCTestCase {
         XCTAssertEqual(cut("/Users/username/Users/someone"), "<home>/Users/<other-user>")
         XCTAssertEqual(cut("/Users/username/Client (Acme)/volumes/Spare Disk"), "<home>/<folders>/volumes/<volume>")
         XCTAssertEqual(cut("/Volumes/Backup/Volumes/Inner Disk"), "/Volumes/<volume>/Volumes/<volume>")
+        XCTAssertEqual(cut("/Volumes/Spare\nDisk/Volumes/Inner Disk"), "/Volumes/<volume>/Volumes/<volume>", "whatever the disk's name holds")
         XCTAssertEqual(cut("/Users/username/Volumes/ClientNAS/Users/someone"), "<home>/<folders>/Users/<other-user>")
         // Anywhere else a folder that shares the name is a folder, and the last part the
         // file's own name.
@@ -233,6 +234,33 @@ final class RedactorTests: XCTestCase {
         }, { value in
             XCTAssertFalse(Redactor.redactAddresses(value).contains("/opt/10."))
         })
+    }
+
+    /// Whoever writes a plist picks which folders its paths are in too. Whether a last part
+    /// inside a folder called Volumes is a disk's name is read from the path's end, not by a
+    /// pass over the path for each kind of name. The time is the thread's own on a processor,
+    /// the best of three, as in `assertTimeGrowsInProportion`.
+    func testCuttingPathsInVolumesFoldersTakesAboutAsLongAsOthers() {
+        func seconds(_ path: (Int) -> String) -> Double {
+            let paths = (0..<2_000).map(path)
+            return (0..<3).map { _ in
+                let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                for path in paths { _ = redactor.cut(path: path) }
+                return Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e9
+            }.min()!
+        }
+        let ordinary = seconds { "/Users/username/Clients/Acme \($0)/inbox/item \($0)" }
+        let inVolumes: [(String, (Int) -> String)] = [
+            ("in the home", { "/Users/username/Volumes/item \($0)" }),
+            ("further in", { "/Users/username/Clients/Acme \($0)/Volumes/item \($0)" }),
+            ("after a mark", { "/Users/username/Clients/Acme (\($0))/Volumes/item \($0)" }),
+            ("after a repeated slash", { "/Users/username/Clients/Acme \($0)//Volumes/item \($0)" }),
+            ("on a disk", { "/Volumes/Acme \($0)/Volumes/item \($0)" }),
+        ]
+        for (place, path) in inVolumes {
+            let time = seconds(path)
+            XCTAssertLessThan(time, ordinary * 3.5, "\(place): \(time / ordinary) times the \(ordinary) s of ordinary folders")
+        }
     }
 
     /// A startup item with no label is known by its plist's path; any other key is a name.
