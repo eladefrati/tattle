@@ -604,6 +604,34 @@ final class FlowNamerTests: XCTestCase {
         }
     }
 
+    /// A reply comes from another host, so a frame from the interface's own hardware address
+    /// carries none, whatever addresses it is under. The kernel filter reads such a frame as
+    /// sent and drops it; with no filter the namer does the same. A link whose frames carry
+    /// no hardware address has nothing to tell by.
+    func testADNSReplyInAFrameFromThisMacsOwnHardwareAddressIsIgnored() {
+        let own: [UInt8] = [0x02, 0, 0, 0, 0, 0x05], gateway: [UInt8] = [0x02, 0, 0, 0, 0, 0x01]
+        func framed(_ packet: Packet, from source: [UInt8], to destination: [UInt8]) -> Packet {
+            var packet = packet
+            packet.linkSource = source[...]
+            packet.linkDestination = destination[...]
+            return packet
+        }
+        var n = FlowNamer(localAddresses: [me], resolvers: [resolver], hardwareAddress: own)
+        _ = n.observe(framed(Self.query(answeredBy: dnsReply), from: own, to: gateway), at: t0)
+        XCTAssertEqual(n.queryCount, 1)
+        for destination in [own, gateway, [UInt8](repeating: 0xff, count: 6)] {
+            _ = n.observe(framed(dnsReply, from: own, to: destination), at: t0)
+            XCTAssertEqual(n.dnsCount, 0, "to \(destination)")
+            XCTAssertEqual(n.queryCount, 1, "the query still waits for its reply")
+        }
+        _ = n.observe(framed(dnsReply, from: gateway, to: own), at: t0)
+        XCTAssertEqual(n.dnsCount, 1, "the resolver's own frame")
+
+        var tunnel = namer()
+        answer(dnsReply, &tunnel, at: t0)
+        XCTAssertEqual(tunnel.dnsCount, 1, "no hardware addresses on the link")
+    }
+
     /// A site's own authoritative answer could add other services' addresses under its
     /// question name; an address counts only when its record is for the question name or a
     /// CNAME target reached from it.

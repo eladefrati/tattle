@@ -256,8 +256,10 @@ struct FlowNamer: Sendable {
             // the resolver that was asked, to the port that asked, under the query's id and
             // repeating its question. Any host on the network can write a resolver's address
             // on a reply, so one that answers nothing is dropped on its first two bytes,
-            // before it is parsed.
-            if resolvers.contains(p.src), local.contains(p.dst), let id = DNS.transactionID(p.payload) {
+            // before it is parsed. A reply comes from another host: a frame from the
+            // interface's own hardware address carries none, and the kernel filter drops it.
+            let fromOwnHardware = hardwareAddress != nil && isFromInterface(p)
+            if !fromOwnHardware, resolvers.contains(p.src), local.contains(p.dst), let id = DNS.transactionID(p.payload) {
                 let key = AwaitedQueries.Key(resolver: p.src, port: p.dstPort, id: id)
                 if queries.awaits(key, sentAfter: ts - Self.queryAwaited), let reply = DNS.parseReply(p.payload),
                    queries.take(key, asking: reply.question) {
