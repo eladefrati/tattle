@@ -227,7 +227,8 @@ final class NetworkObserver {
     }
 
     /// A seen opening settles the direction of a connection the socket table already showed.
-    /// One a reading has yet to publish is left to that reading, which reads the tracker.
+    /// One a reading has yet to publish is left to that reading, which asks whether its opening
+    /// was seen.
     func confirmOutbound(_ flow: FlowKey, openedAt: Date) {
         for connection in tracker.confirmOutbound(flow: flow, openedAt: openedAt) {
             guard snapshot?.connections.contains(where: { $0.id == connection.id }) == true else { continue }
@@ -330,85 +331,91 @@ final class NetworkObserver {
     /// process can exit within milliseconds of opening a connection, so its line is read before
     /// the main actor or any signature read can hold it up. The kernel's hash of each one's
     /// code is read before its line: a process that replaces itself in between then keeps a
-    /// hash that is not its owner's, and is read again at its next connection.
+    /// hash that is not its owner's, and is read again at its next connection. The owners are
+    /// resolved in the same task, so the reading comes back whole.
     private func read() async {
         let now = Date()
         // Readings never overlap, so the tracker and the owners are as the fold will find them.
         let (socketTable, processRecords, running, tracker) = (socketTable, processRecords, running, tracker)
+        let (signature, executable, readAgain, readings) = (signature, executable, ownersToReadAgain, Self.ownerReadings)
         // An owner the process table could not be read for is read at every reading until it
         // can be, whether or not its process opens another connection.
         let unknown = Set(self.owners.filter { $0.value == .unknown }.keys)
         let owners = owners.filter { ownersToReadAgain[$0.key] == nil && !unknown.contains($0.key) }
-        let reading: (entries: [SocketEntry], unresolved: Set<Int32>, codeHashes: [Int32: Data], lines: ProcessLines?)
+        let reading: (entries: [SocketEntry], owners: [Int32: ConnectionOwner], readAgain: [Int32: Int])
         do {
             reading = try await Task.detached(priority: .utility) {
                 let entries = try socketTable()
                 let opened = tracker.openingPids(entries).union(unknown)
-                guard !opened.isEmpty else { return (entries, [], [:], ProcessLines()) }
+                guard !opened.isEmpty else { return (entries, [:], readAgain) }
                 let records = processRecords()
                 let unresolved = ConnectionOwner.unresolved(opened: opened, known: owners, running: running)
                 var codeHashes: [Int32: Data] = [:]
                 for pid in unresolved { codeHashes[pid] = running.codeHash(pid) }
-                return (entries, unresolved, codeHashes, records?.lines(unresolved))
+                let lines = records?.lines(unresolved)
+                let resolved = Self.resolve(unresolved, lines: lines, codeHashes: codeHashes, readAgain: readAgain, readings: readings,
+                                            signature: signature, executable: executable)
+                return (entries, resolved.owners, resolved.readAgain)
             }.value
         } catch {
             self.error = String(describing: error)
             return
         }
-        await fold(entries: reading.entries, unresolved: reading.unresolved, codeHashes: reading.codeHashes, lines: reading.lines, now: now)
+        fold(entries: reading.entries, resolved: reading.owners, readAgain: reading.readAgain, now: now)
     }
 
-    /// Takes one reading of the table into the tracker, the history and the snapshot.
-    private func fold(entries: [SocketEntry], unresolved: Set<Int32>, codeHashes: [Int32: Data], lines: ProcessLines?, now: Date) async {
-        let changes = tracker.update(entries: entries, at: now, outboundSeen: { names.openingSeen($0, at: now) })
-
-        // Owners are resolved once per process and program (`ConnectionOwner.unresolved`), off
-        // the main thread, from the lines read with the table. A pid whose connections all
-        // closed is forgotten. An owner that rests on a reading that was not settled is the owner
-        // of the connections opening now, and is read again for the next, a few times at most.
-        // One the process table could not be read for is among `unresolved` until it is read.
-        if !unresolved.isEmpty {
-            let (signature, executable, readAgain, readings) = (signature, executable, ownersToReadAgain, Self.ownerReadings)
-            let resolved = await Task.detached(priority: .utility) { () -> (owners: [Int32: ConnectionOwner], readAgain: [Int32: Int]) in
-                var result: [Int32: ConnectionOwner] = [:]
-                var readAgain = readAgain
-                for pid in unresolved {
-                    let readingsLeft = readAgain[pid]
-                    readAgain[pid] = readingsLeft.flatMap { $0 > 1 ? $0 - 1 : nil }
-                    // What is known of an owner is better than nothing: one read again keeps it
-                    // when its process, or the table, is no longer there to read.
-                    if readingsLeft != nil, lines?.entries[pid]?.path == nil { continue }
-                    // With no lines, none of these is known to have exited.
-                    guard let lines else {
-                        result[pid] = .unknown
-                        continue
-                    }
-                    var isSettled = true
-                    result[pid] = ConnectionOwner.resolve(
-                        pid: pid, in: lines.entries,
-                        runningApp: { NSRunningApplication(processIdentifier: $0)?.bundleURL?.path },
-                        responsible: { lines.responsible[$0] }, codeHash: codeHashes[pid],
-                        executable: { process, path in
-                            let reading = executable(process, path)
-                            if !reading.isSettled { isSettled = false }
-                            return reading.signature
-                        }, signature: signature)
-                    if isSettled {
-                        readAgain[pid] = nil
-                    } else if readingsLeft == nil {
-                        readAgain[pid] = readings
-                    }
-                }
-                return (result, readAgain)
-            }.value
-            owners.merge(resolved.owners) { _, new in new }
-            ownersToReadAgain = resolved.readAgain
+    /// The owners of `unresolved`, from the lines read with the table, and how many more times
+    /// each is to be read. An owner is resolved once per process and program
+    /// (`ConnectionOwner.unresolved`). One that rests on a reading that was not settled is the
+    /// owner of the connections opening now, and is read again for the next, a few times at
+    /// most. One the process table could not be read for is among `unresolved` until it is read.
+    private nonisolated static func resolve(
+        _ unresolved: Set<Int32>, lines: ProcessLines?, codeHashes: [Int32: Data], readAgain: [Int32: Int], readings: Int,
+        signature: (String) -> CodeSignature?, executable: (Int32, String) -> SignatureCache.ProcessReading
+    ) -> (owners: [Int32: ConnectionOwner], readAgain: [Int32: Int]) {
+        var result: [Int32: ConnectionOwner] = [:]
+        var readAgain = readAgain
+        for pid in unresolved {
+            let readingsLeft = readAgain[pid]
+            readAgain[pid] = readingsLeft.flatMap { $0 > 1 ? $0 - 1 : nil }
+            // What is known of an owner is better than nothing: one read again keeps it
+            // when its process, or the table, is no longer there to read.
+            if readingsLeft != nil, lines?.entries[pid]?.path == nil { continue }
+            // With no lines, none of these is known to have exited.
+            guard let lines else {
+                result[pid] = .unknown
+                continue
+            }
+            var isSettled = true
+            result[pid] = ConnectionOwner.resolve(
+                pid: pid, in: lines.entries,
+                runningApp: { NSRunningApplication(processIdentifier: $0)?.bundleURL?.path },
+                responsible: { lines.responsible[$0] }, codeHash: codeHashes[pid],
+                executable: { process, path in
+                    let reading = executable(process, path)
+                    if !reading.isSettled { isSettled = false }
+                    return reading.signature
+                }, signature: signature)
+            if isSettled {
+                readAgain[pid] = nil
+            } else if readingsLeft == nil {
+                readAgain[pid] = readings
+            }
         }
+        return (result, readAgain)
+    }
+
+    /// Takes one reading of the table, with the owners resolved for it, into the tracker, the
+    /// history and the snapshot. An opening seen while the reading was made settles its
+    /// connection here, as one seen before it does (`PendingNames.openingSeen`). A pid whose
+    /// connections all closed is forgotten.
+    private func fold(entries: [SocketEntry], resolved: [Int32: ConnectionOwner], readAgain: [Int32: Int], now: Date) {
+        let changes = tracker.update(entries: entries, at: now, outboundSeen: { names.openingSeen($0, at: now) })
+        owners.merge(resolved) { _, new in new }
+        ownersToReadAgain = readAgain
 
         var opened: [LiveConnection] = []
-        for reading in changes.opened {
-            // An opening seen while the owners were resolved has settled the tracker's copy.
-            let connection = tracker.live[reading.id] ?? reading
+        for connection in changes.opened {
             let owner = owners[connection.pid] ?? .unknown
             let isNew = LiveConnection.isFirstContact(connection, known: &known)
             opened.append(LiveConnection(connection: connection, owner: owner, isNew: isNew, outcome: names.outcome(for: connection)))
