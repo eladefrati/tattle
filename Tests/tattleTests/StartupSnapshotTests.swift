@@ -53,7 +53,7 @@ final class StartupSnapshotTests: XCTestCase {
             login("4096.com.example.podcasts", name: "Podcasts refresh", kind: .backgroundRefresh, container: "2.com.example.logic", enabled: true, allowed: false),
         ]
         var state = LaunchctlState()
-        state.gui.services = ["com.acme.updater": .init(pid: 42, lastExitStatus: nil), "com.example.magnet": .init(pid: 7, lastExitStatus: nil)]
+        state.gui.services = ["com.acme.updater": .init(pid: 42, lastExitStatus: nil), "application.com.example.magnet.123.456": .init(pid: 7, lastExitStatus: nil)]
         state.system.services = ["com.other.daemon": .init(pid: nil, lastExitStatus: 1)]
         let snapshot = StartupSnapshot.build(launchd: launchd, loginItems: loginItems, state: state, signature: { path in
             path == "/usr/bin/x" ? CodeSignature(signer: .developerID(name: "Acme"), teamIdentifier: "TEAM1") : nil
@@ -127,6 +127,26 @@ final class StartupSnapshotTests: XCTestCase {
                 XCTAssertEqual(row.state.isActive, stopped == nil, bits)
                 XCTAssertEqual(row.whyHere(gone: false), (stopped ?? "It runs \(row.trigger ?? "").") + " It belongs to Example.", bits)
             }
+        }
+    }
+
+    /// launchd labels an app's job `application.<bundle id>.<number>.<number>`. Another app's
+    /// bundle id can start with this one's, and an agent can carry this one's as its label.
+    func testAnAppThatOpensAtLoginIsRunningByTheJobLaunchdNamesForIt() {
+        let app = login("2.com.example.app", name: "Example", kind: .app, url: "file:///Applications/Example.app/", bundle: "com.example.app")
+        func state(_ services: [String: Int32?]) -> StartupItem.State? {
+            var state = LaunchctlState()
+            state.gui.services = services.mapValues { .init(pid: $0, lastExitStatus: nil) }
+            return StartupSnapshot.build(launchd: .init(items: [], appleCount: 0, unreadable: []), loginItems: [app], state: state,
+                                         signature: { _ in nil }).items.first?.state
+        }
+        XCTAssertEqual(state(["application.com.example.app.123.456": 7]), .running(pid: 7))
+        XCTAssertEqual(state(["application.com.example.app.9.9": 8, "application.com.example.app.123.456": 7]), .running(pid: 7),
+                       "opened twice, the same one at every reading")
+        XCTAssertEqual(state(["application.com.example.app.123.456": nil]), .enabled)
+        for other in ["application.com.example.app.helper.123.456", "application.com.example.app.2.123.456", "application.com.example.apple.123.456",
+                      "application.com.example.app.123", "com.example.app"] {
+            XCTAssertEqual(state([other: 7]), .enabled, other)
         }
     }
 

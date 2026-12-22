@@ -354,8 +354,10 @@ struct StartupSnapshot: Equatable, Sendable {
     }
 
     private static func loginItemState(_ item: LoginItem, state: LaunchctlState) -> StartupItem.State {
-        if let label = item.bundleIdentifier, let service = state[item.kind == .daemon ? .system : .gui].services[label], let pid = service.pid {
-            return .running(pid: pid)
+        if let identifier = item.bundleIdentifier {
+            let pid = item.kind == .app ? state.gui.appPID(bundleIdentifier: identifier)
+                : state[item.kind == .daemon ? .system : .gui].services[identifier]?.pid
+            if let pid { return .running(pid: pid) }
         }
         switch item.kind {
         // A helper, or an agent its app registered, runs only with both bits set: the app sets
