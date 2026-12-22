@@ -113,14 +113,30 @@ struct ConnectionStore: Sendable {
         firstSeen >= openedAt.addingTimeInterval(-openedSlack) || (isUDP && isOpen)
     }
 
-    /// Records the sniffer's outcome on the newest row of the flow, open or not: a short
-    /// connection may have closed by the time its name arrives. Only a row `isConnection`
-    /// accepts is the flow's: an outcome that arrives before the poll adds the row waits in
-    /// PendingNames instead of landing on an older connection's row. An unnamed outcome
-    /// keeps its reason in the name source column, prefixed so it is never read as a
+    /// Records the sniffer's outcomes, each on the newest row of its flow, open or not: a
+    /// short connection may have closed by the time its name arrives. Only a row
+    /// `isConnection` accepts is the flow's: an outcome that arrives before the poll adds the
+    /// row waits in PendingNames instead of landing on an older connection's row. An unnamed
+    /// outcome keeps its reason in the name source column, prefixed so it is never read as a
     /// source. An IPv6 socket talking IPv4 recorded a mapped address; the flow carries the
-    /// plain one.
-    func record(_ outcome: NameOutcome, flow: FlowKey, openedAt: Date) throws {
+    /// plain one. The outcomes are written in one transaction. One that cannot be recorded
+    /// leaves the rest to be: the first such failure is thrown once they are.
+    func record(_ outcomes: [(flow: FlowKey, outcome: NameOutcome, openedAt: Date)]) throws {
+        guard !outcomes.isEmpty else { return }
+        var failure: Error?
+        try database.writer.write { db in
+            for (flow, outcome, openedAt) in outcomes {
+                do {
+                    try Self.record(outcome, flow: flow, openedAt: openedAt, in: db)
+                } catch {
+                    failure = failure ?? error
+                }
+            }
+        }
+        if let failure { throw failure }
+    }
+
+    private static func record(_ outcome: NameOutcome, flow: FlowKey, openedAt: Date, in db: Database) throws {
         let name: String?
         let source: String
         switch outcome {
@@ -131,21 +147,19 @@ struct ConnectionStore: Sendable {
             name = nil
             source = reason.code
         }
-        try database.writer.write { db in
-            let rows = try ConnectionRecord.fetchAll(
-                db.cachedStatement(sql: """
-                    SELECT * FROM connection
-                    WHERE proto = ? AND localPort = ? AND remotePort = ?
-                      AND (remoteAddress = ? OR remoteAddress = '::ffff:' || ?)
-                    ORDER BY id DESC
-                    """),
-                arguments: [flow.proto == .tcp ? "tcp" : "udp", flow.localPort, flow.remotePort, flow.remote.text, flow.remote.text])
-            guard let id = rows.first(where: {
-                Self.isConnection(of: flow, firstSeen: $0.firstSeen, isOpen: $0.ended == nil, openedAt: openedAt)
-            })?.id else { return }
-            try db.cachedStatement(sql: "UPDATE connection SET name = ?, nameSource = ? WHERE id = ?")
-                .execute(arguments: [name, source, id])
-        }
+        let rows = try ConnectionRecord.fetchAll(
+            db.cachedStatement(sql: """
+                SELECT * FROM connection
+                WHERE proto = ? AND localPort = ? AND remotePort = ?
+                  AND (remoteAddress = ? OR remoteAddress = '::ffff:' || ?)
+                ORDER BY id DESC
+                """),
+            arguments: [flow.proto == .tcp ? "tcp" : "udp", flow.localPort, flow.remotePort, flow.remote.text, flow.remote.text])
+        guard let id = rows.first(where: {
+            isConnection(of: flow, firstSeen: $0.firstSeen, isOpen: $0.ended == nil, openedAt: openedAt)
+        })?.id else { return }
+        try db.cachedStatement(sql: "UPDATE connection SET name = ?, nameSource = ? WHERE id = ?")
+            .execute(arguments: [name, source, id])
     }
 
     /// Puts on the open row for the record's key its owner, read after the connection opened.

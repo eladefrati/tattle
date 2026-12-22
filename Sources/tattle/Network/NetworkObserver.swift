@@ -216,11 +216,18 @@ final class NetworkObserver {
 
     private func handle(_ events: [FlowEvent]) {
         let now = Date()
-        for (flow, outcome, openedAt) in names.apply(events, at: now, kind: { kind(of: $0, source: $1) }) {
+        let outcomes = names.apply(events, at: now, kind: { kind(of: $0, source: $1) })
+        for (flow, outcome, openedAt) in outcomes {
             if let reason = outcome.reason {
                 Log.sniffer.debug("no name for \(flow.text, privacy: .public): \(String(describing: reason), privacy: .public)")
             }
             attach(outcome, to: flow, openedAt: openedAt)
+        }
+        // On their history records too, which may already be closed: one write for them all.
+        do {
+            try store.record(outcomes)
+        } catch {
+            Log.app.error("connection name write failed: \(error, privacy: .public)")
         }
         for event in events where event.kind == .opened { confirmOutbound(event.key, openedAt: now) }
         if events.contains(where: { $0.kind == .opened }) { schedulePromptPoll() }
@@ -268,18 +275,12 @@ final class NetworkObserver {
         return kind
     }
 
-    /// Puts the outcome on the live row, if the socket table has shown the connection
-    /// yet, and on its history record, which may already be closed.
+    /// Puts the outcome on the live row, if the socket table has shown the connection yet.
     private func attach(_ outcome: NameOutcome, to flow: FlowKey, openedAt: Date) {
         if var snapshot, snapshot.attach(outcome, to: flow, openedAt: openedAt) {
             self.snapshot = snapshot
         } else {
             Log.sniffer.debug("outcome for \(flow.text, privacy: .public) arrived with no live connection")
-        }
-        do {
-            try store.record(outcome, flow: flow, openedAt: openedAt)
-        } catch {
-            Log.app.error("connection name write failed: \(error, privacy: .public)")
         }
     }
 

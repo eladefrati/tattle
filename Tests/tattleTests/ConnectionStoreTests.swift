@@ -156,26 +156,25 @@ final class ConnectionStoreTests: XCTestCase {
         let first = try store.open(ConnectionRecord(connection(100, "17.1.1.1"), processName: "Safari"))
         try store.close(key: first.key, lastSeen: t0 + 1, ended: t0 + 2)
         try store.open(ConnectionRecord(connection(200, "17.1.1.1", at: t0 + 20), processName: "curl"))
-        try store.record(.named(ConnectionName(name: "www.apple.com", source: .sni, kind: .destination)), flow: flow, openedAt: t0 + 20)
+        try store.record([(flow, .named(ConnectionName(name: "www.apple.com", source: .sni, kind: .destination)), t0 + 20)])
         let rows = try store.history(remoteAddress: "17.1.1.1")
         XCTAssertEqual(rows.map(\.name), ["www.apple.com", nil], "the reused port names the newest row only, whatever its pid")
         XCTAssertEqual(rows[0].nameSource, "sni")
 
         try store.close(key: rows[0].key, lastSeen: t0 + 21, ended: t0 + 22)
-        try store.record(.named(ConnectionName(name: "cdn.apple.com", source: .dns, kind: .destination)), flow: flow, openedAt: t0 + 20)
+        try store.record([(flow, .named(ConnectionName(name: "cdn.apple.com", source: .dns, kind: .destination)), t0 + 20)])
         XCTAssertEqual(try store.history(remoteAddress: "17.1.1.1")[0].name, "cdn.apple.com", "a DNS fallback can land after the connection closed")
 
         var mapped = connection(300, "::ffff:17.1.1.1", at: t0 + 30)
         mapped.isIPv6 = true
         try store.open(ConnectionRecord(mapped, processName: "node"))
-        try store.record(.named(ConnectionName(name: "v6.apple.com", source: .quic, kind: .destination)), flow: flow, openedAt: t0 + 30)
+        try store.record([(flow, .named(ConnectionName(name: "v6.apple.com", source: .quic, kind: .destination)), t0 + 30)])
         XCTAssertEqual(try store.history(remoteAddress: "::ffff:17.1.1.1")[0].name, "v6.apple.com", "an IPv6 socket talking IPv4")
-        try store.record(.named(ConnectionName(name: "nowhere", source: .sni, kind: .destination)),
-                         flow: FlowKey(proto: .udp, localPort: 1, remote: IPAddress(bytes: [2, 2, 2, 2]), remotePort: 443), openedAt: t0)
+        try store.record([(FlowKey(proto: .udp, localPort: 1, remote: IPAddress(bytes: [2, 2, 2, 2]), remotePort: 443), .named(ConnectionName(name: "nowhere", source: .sni, kind: .destination)), t0)])
         XCTAssertFalse(try (store.history(remoteAddress: "17.1.1.1") + store.history(remoteAddress: "::ffff:17.1.1.1")).contains { $0.name == "nowhere" },
                        "a flow with no row names none")
 
-        try store.record(.unnamed(.timeout), flow: flow, openedAt: t0 + 30)
+        try store.record([(flow, .unnamed(.timeout), t0 + 30)])
         let silent = try store.history(remoteAddress: "::ffff:17.1.1.1")[0]
         XCTAssertNil(silent.name)
         XCTAssertEqual(silent.nameSource, "none:timeout", "why there is no name, where a source would be")
@@ -192,15 +191,31 @@ final class ConnectionStoreTests: XCTestCase {
         old = try store.open(old)
         try store.close(key: old.key, lastSeen: t0 + 1, ended: t0 + 2)
 
-        try store.record(.named(ConnectionName(name: "new.example.com", source: .quic, kind: .destination)), flow: flow, openedAt: t0 + 60)
+        try store.record([(flow, .named(ConnectionName(name: "new.example.com", source: .quic, kind: .destination)), t0 + 60)])
         let rows = try store.history(remoteAddress: "17.1.1.1")
         XCTAssertEqual(rows.map(\.name), ["old.example.com"])
         XCTAssertEqual(rows.map(\.nameSource), ["sni"])
 
         // A poll already under way when the flow opened records it a moment earlier.
         try store.open(ConnectionRecord(connection(200, "17.1.1.1", at: t0 + 59.5), processName: "curl"))
-        try store.record(.named(ConnectionName(name: "new.example.com", source: .quic, kind: .destination)), flow: flow, openedAt: t0 + 60)
+        try store.record([(flow, .named(ConnectionName(name: "new.example.com", source: .quic, kind: .destination)), t0 + 60)])
         XCTAssertEqual(try store.history(remoteAddress: "17.1.1.1").map(\.name), ["new.example.com", "old.example.com"])
+    }
+
+    /// The outcomes of a batch share a transaction and not their failures: one whose row
+    /// cannot be read is reported, and the others are recorded.
+    func testAnOutcomeThatCannotBeRecordedLeavesTheRestOfItsBatch() throws {
+        let flows = (1...3).map { FlowKey(proto: .tcp, localPort: 50000, remote: IPAddress(bytes: [17, 1, 1, UInt8($0)]), remotePort: 443) }
+        for flow in flows { try store.open(ConnectionRecord(connection(100, flow.remote.text), processName: "Safari")) }
+        try store.database.writer.write { db in
+            try db.execute(sql: "UPDATE connection SET scope = 'nowhere' WHERE remoteAddress = ?", arguments: [flows[1].remote.text])
+        }
+        let named = NameOutcome.named(ConnectionName(name: "www.apple.com", source: .sni, kind: .destination))
+        XCTAssertThrowsError(try store.record(flows.map { ($0, named, t0) }))
+        let names = try store.database.writer.read { db in
+            try flows.map { try String.fetchOne(db, sql: "SELECT name FROM connection WHERE remoteAddress = ?", arguments: [$0.remote.text]) }
+        }
+        XCTAssertEqual(names, ["www.apple.com", nil, "www.apple.com"])
     }
 
     /// The query plan of the first statement containing `text` that `body` runs on a new store.
@@ -223,7 +238,7 @@ final class ConnectionStoreTests: XCTestCase {
     func testNamingAFlowSearchesByTheWholeFlow() throws {
         let flow = FlowKey(proto: .tcp, localPort: 50000, remote: IPAddress(bytes: [17, 1, 1, 1]), remotePort: 443)
         let plan = try plan(ofStatementContaining: "SELECT * FROM connection") {
-            try $0.record(.unnamed(.timeout), flow: flow, openedAt: t0)
+            try $0.record([(flow, .unnamed(.timeout), t0)])
         }
         let search = try XCTUnwrap(plan.first { $0.hasPrefix("SEARCH connection") }, "plan: \(plan)")
         for column in ["remoteAddress=?", "localPort=?", "remotePort=?", "proto=?"] {

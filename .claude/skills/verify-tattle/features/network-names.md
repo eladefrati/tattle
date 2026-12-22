@@ -467,6 +467,12 @@ Preconditions:
     a second for 30 s held 4,063 outcomes and openings and 3,848 kinds, 11 MB, `lag` up to
     38 ms, `timer` 24 ms, 484,016 of the 600,000 events dropped, so about 1,900 flows a second
     handled; 1,000 a second for 30 s dropped none, with `lag` up to 19 ms.
+  - A batch's outcomes written to history in one transaction, against one each in the commit
+    before, one run each on an Apple M4 Max under macOS 26.7.2: 40,000 a second for 10 s
+    dropped 416,464 of the 800,000 events before and 331,516 after, so about 19,000 and 23,000
+    flows a second handled. Before, 3,000 and 12,000 a second dropped none there. The
+    simulation's socket table is empty, so no outcome has a row to change. That one
+    transaction is what a batch makes rests on `testABatchOfOutcomesIsOneWriteToHistory`.
 - A process's own name for itself proven 2026-11-09 at `d92575d`, run `2026-11-09T192510`:
   `exec -a` with `.`, `..` and `~` read as that text in the row and in `processName`, with no
   dependence on the app's working directory or home. A home folder (`~`, `~user`) or a relative

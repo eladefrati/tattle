@@ -2,9 +2,9 @@ import os
 
 /// Flow events on their way from the sniffer's thread to the main actor, at most `capacity`
 /// of them. What the sniffer reports is bounded by the packets on the wire, and what the main
-/// actor handles by a database write for each outcome, so events can arrive faster than they
-/// are handled; what arrives while the mailbox is full is dropped and counted. One drain
-/// empties it at a time.
+/// actor handles by a database write for each batch it takes, so events can arrive faster
+/// than they are handled; what arrives while the mailbox is full is dropped and counted. One
+/// drain empties it at a time.
 final class FlowEventMailbox: Sendable {
     static let capacity = 4096
 

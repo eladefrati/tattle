@@ -1,3 +1,5 @@
+import GRDB
+import os
 import XCTest
 @testable import tattle
 
@@ -179,7 +181,7 @@ final class ConnectionNameTests: XCTestCase {
             let packet = Packet(src: me, dst: peer, srcPort: 50000, dstPort: 443, proto: .udp, tcpFlags: 0, tcpSeq: 0, payload: datagram[...])
             for (flow, outcome, openedAt) in names.apply(namer.observe(packet, at: date.timeIntervalSince1970), at: date, kind: { _, _ in .destination }) {
                 _ = snapshot.attach(outcome, to: flow, openedAt: openedAt)
-                try store.record(outcome, flow: flow, openedAt: openedAt)
+                try store.record([(flow, outcome, openedAt)])
             }
         }
         func initial(sni: String, dcid: [UInt8]) -> [UInt8] {
@@ -224,7 +226,7 @@ final class ConnectionNameTests: XCTestCase {
             let packet = Packet(src: me, dst: peer, srcPort: 50000, dstPort: 443, proto: .tcp, tcpFlags: flags, tcpSeq: seq, payload: payload[...])
             for (flow, outcome, openedAt) in names.apply(namer.observe(packet, at: date.timeIntervalSince1970), at: date, kind: { _, _ in .destination }) {
                 _ = snapshot.attach(outcome, to: flow, openedAt: openedAt)
-                try store.record(outcome, flow: flow, openedAt: openedAt)
+                try store.record([(flow, outcome, openedAt)])
             }
         }
         let hello = SnifferParserTests.rfcClientHello
@@ -252,7 +254,7 @@ final class ConnectionNameTests: XCTestCase {
         let events = [FlowEvent(key: key, kind: .opened, start: (t0 + 60).timeIntervalSince1970), FlowEvent(key: key, kind: .named("new.example.com", .sni), start: (t0 + 60).timeIntervalSince1970)]
         for (flow, outcome, openedAt) in names.apply(events, at: t0 + 60, kind: { _, _ in .destination }) {
             XCTAssertFalse(snapshot.attach(outcome, to: flow, openedAt: openedAt), "the new connection waits for its own row")
-            try store.record(outcome, flow: flow, openedAt: openedAt)
+            try store.record([(flow, outcome, openedAt)])
         }
         XCTAssertEqual(snapshot.connections[0].name?.name, "old.example.com")
         XCTAssertEqual(try store.history(remoteAddress: key.remote.text).map(\.name), ["old.example.com"])
@@ -280,7 +282,7 @@ final class ConnectionNameTests: XCTestCase {
             let arrived = droppingOpenings ? events.filter { $0.kind != .opened } : events
             for (flow, outcome, openedAt) in names.apply(arrived, at: date, kind: { _, _ in .destination }) {
                 _ = snapshot.attach(outcome, to: flow, openedAt: openedAt)
-                try store.record(outcome, flow: flow, openedAt: openedAt)
+                try store.record([(flow, outcome, openedAt)])
             }
         }
 
@@ -441,6 +443,63 @@ final class ConnectionNameTests: XCTestCase {
         XCTAssertEqual(smallestStep, NetworkObserver.eventBatch, "a batch a turn, with turns for others in between")
         XCTAssertEqual(observer.held.openings, FlowEventMailbox.capacity, "all the mailbox held")
         XCTAssertEqual(observer.eventsDropped, 300, "and none of what it had no room for")
+    }
+
+    /// The transactions that changed the database and were committed.
+    private final class Commits: TransactionObserver, @unchecked Sendable {
+        private let state = OSAllocatedUnfairLock(initialState: (changed: false, count: 0))
+        var count: Int { state.withLock { $0.count } }
+
+        func observes(eventsOfKind eventKind: DatabaseEventKind) -> Bool { true }
+        func databaseDidChange(with event: DatabaseEvent) { state.withLock { $0.changed = true } }
+        func databaseDidRollback(_ db: Database) { state.withLock { $0.changed = false } }
+        func databaseDidCommit(_ db: Database) {
+            state.withLock { state in
+                if state.changed { state.count += 1 }
+                state.changed = false
+            }
+        }
+    }
+
+    /// Each outcome was written to history in a transaction of its own, the larger part of
+    /// what an event costs the main actor. The outcomes handled in one turn are one write.
+    @MainActor
+    func testABatchOfOutcomesIsOneWriteToHistory() async throws {
+        let database = try AppDatabase.inMemory()
+        let store = ConnectionStore(database: database)
+        var deliver: (@Sendable ([FlowEvent]) -> Void)?
+        let observer = NetworkObserver(store: store, rules: try RuleStore(database: database),
+                                       settings: try AppSettings(store: SettingsStore(database: database)),
+                                       socketTable: { [] }, processRecords: { nil },
+                                       sniffer: { onEvents, onStatus in
+                                           deliver = onEvents
+                                           return Sniffer(open: { _ in throw CaptureError.open(errno: EACCES) }, onEvents: onEvents, onStatus: onStatus)
+                                       })
+        let opened = Date()
+        let flows = (0..<NetworkObserver.eventBatch).map {
+            FlowKey(proto: .tcp, localPort: 50000, remote: IPAddress(bytes: [11, 0, 0, UInt8($0)]), remotePort: 443)
+        }
+        for flow in flows {
+            var row = connection(flow.remote.text)
+            row.firstSeen = opened
+            row.lastSeen = opened
+            try store.open(ConnectionRecord(row, processName: "Safari"))
+        }
+        observer.start(every: .seconds(3600))
+        defer { observer.stop() }
+        // The launch's own writes first: it ends the rows a previous run left and prunes.
+        await observer.poll()
+        let commits = Commits()
+        database.writer.add(transactionObserver: commits)
+
+        try XCTUnwrap(deliver)(flows.enumerated().map { number, flow in
+            FlowEvent(key: flow, kind: .named("h\(number).example", .sni), start: opened.timeIntervalSince1970)
+        })
+        let deadline = Date().addingTimeInterval(10)
+        while observer.held.outcomes < flows.count, Date() < deadline { await Task.yield() }
+        let names = try flows.map { try store.history(remoteAddress: $0.remote.text).first?.name }
+        XCTAssertEqual(names, flows.indices.map { "h\($0).example" }, "every outcome is in history")
+        XCTAssertEqual(commits.count, 1)
     }
 
     @MainActor
