@@ -233,10 +233,10 @@ final class CaptureBrokerTests: XCTestCase {
         return Caller(url: url, requirement: "cdhash H\"\(cdhash.map { String(format: "%02x", $0) }.joined())\"")
     }
 
-    private func start(_ caller: Caller, service: CaptureBroker.Service, interface: String = "en0", delay: Int? = nil) throws -> (Process, Pipe) {
+    private func start(_ caller: Caller, service: CaptureBroker.Service, interface: String = "en0", delay: Int? = nil, fifo: Bool = false) throws -> (Process, Pipe) {
         let process = Process()
         process.executableURL = caller.url
-        process.arguments = [service.name, interface] + (delay.map { ["--delay", String($0)] } ?? [])
+        process.arguments = [service.name, interface] + (delay.map { ["--delay", String($0)] } ?? []) + (fifo ? ["--fifo"] : [])
         let output = Pipe()
         process.standardOutput = output
         try process.run()
@@ -440,6 +440,31 @@ final class CaptureBrokerTests: XCTestCase {
         let started = try start(impostor, service: broker.service, delay: 1)
         XCTAssertEqual(rename(genuine.url.path, impostor.url.path), 0)
         XCTAssertEqual(answer(started), "refused")
+    }
+
+    /// A caller can rename a FIFO over the file it was started from before it asks. Opening a
+    /// FIFO for reading waits for a writer, so a broker that waits there answers no one; the
+    /// next caller must still get its answer inside its own deadline.
+    func testACallerWhoseFileBecameAFIFODoesNotKeepTheNextCallerWaiting() throws {
+        let genuine = try caller(.hardened)
+        let blocker = try caller(.hardened)
+        let broker = try runBroker(requirement: genuine.requirement)
+        // Ends an open still waiting on the FIFO, before the broker is booted out: a writer
+        // that opens and closes it.
+        let path = blocker.url.path
+        addTeardownBlock {
+            let writer = open(path, O_WRONLY | O_NONBLOCK)
+            if writer >= 0 { close(writer) }
+        }
+        let blocked = try start(blocker, service: broker.service, fifo: true)
+        // The blocker's request starts the broker; the genuine caller asks once it is being judged.
+        wait(5) { broker.pid != nil }
+        XCTAssertNotNil(broker.pid, "the blocker's request started the broker")
+        usleep(500_000)
+
+        let answer = try ask(genuine, service: broker.service)
+        XCTAssertTrue(Self.accepted.contains(answer), "the probe printed \(answer.debugDescription); broker log:\n\(broker.log)")
+        XCTAssertEqual(self.answer(blocked), "refused", "the broker gave up reading the FIFO and refused its caller")
     }
 
     func testBrokerRefusesOtherCallersAndBadInterfaces() throws {

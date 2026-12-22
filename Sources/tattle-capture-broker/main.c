@@ -23,6 +23,8 @@
 #include <fcntl.h>
 #include <net/bpf.h>
 #include <net/if.h>
+#include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,6 +46,11 @@ static const int idle_seconds = 60;
 // own deadline for an answer (TATTLE_BROKER_TIMEOUT_MS in packet_capture.h), which starts
 // before it sends, so a caller still waiting by then has already given up.
 static const int close_seconds = 5;
+
+// How long checking one caller's code may take before it is interrupted (sender_is_allowed):
+// far longer than a check needs, and short enough that a caller waiting behind one interrupted
+// check is still answered inside its own deadline.
+static const int check_seconds = 2;
 
 // At most this many answered connections stay open waiting for their callers to close them, in
 // each of two lists; past it the oldest of that list is closed at once. Without a cap a caller
@@ -141,18 +148,11 @@ static void forget(struct lingering *l) {
     free(l);
 }
 
-// Whether `request`'s sender runs as `uid`, satisfies `requirement`, and cannot be steered by
-// another process of its user (code_policy.h). The code is the request's own sender: Security
-// resolves the message's audit token, whose pid version changes at exec, so a request sent before
-// an exec does not resolve to the program exec'd. The uid is the connection's, from when it was
-// made; only code that passes the code check can receive a descriptor, and that code sends only
-// on connections it opened itself.
-static bool sender_is_allowed(xpc_connection_t peer, xpc_object_t request, uid_t uid, SecRequirementRef requirement) {
-    uid_t euid = xpc_connection_get_euid(peer);
-    if (euid != uid) {
-        syslog(LOG_NOTICE, "refused a caller running as user %u", euid);
-        return false;
-    }
+// Whether `request`'s sender satisfies `requirement` and cannot be steered by another process
+// of its user (code_policy.h). The code is the request's own sender: Security resolves the
+// message's audit token, whose pid version changes at exec, so a request sent before an exec
+// does not resolve to the program exec'd.
+static bool code_is_allowed(xpc_object_t request, SecRequirementRef requirement) {
     SecCodeRef code = NULL;
     OSStatus status = SecCodeCreateWithXPCMessage(request, kSecCSDefaultFlags, &code);
     if (status != errSecSuccess) {
@@ -171,6 +171,63 @@ static bool sender_is_allowed(xpc_connection_t peer, xpc_object_t request, uid_t
         return false;
     }
     return true;
+}
+
+// One caller's code check, run on a thread of its own so that it can be interrupted.
+struct code_check {
+    xpc_object_t request;
+    SecRequirementRef requirement;
+    bool allowed;
+    dispatch_semaphore_t done;
+};
+
+static void interrupt(int signal) {
+    (void)signal;
+}
+
+static void *check_code(void *context) {
+    struct code_check *check = context;
+    // A new thread inherits the signal mask of the thread that made it, and a dispatch queue's
+    // threads block this signal.
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGUSR1);
+    pthread_sigmask(SIG_UNBLOCK, &set, NULL);
+    check->allowed = code_is_allowed(check->request, check->requirement);
+    dispatch_semaphore_signal(check->done);
+    return NULL;
+}
+
+// Whether `request`'s sender runs as `uid` and its code is allowed (code_is_allowed). The uid is
+// the connection's, from when it was made; only code that passes the code check can receive a
+// descriptor, and that code sends only on connections it opened itself.
+//
+// Security reads the sender's executable by its path, and the sender chooses what is there: a
+// FIFO, whose open waits for a writer that need never come. So the code check runs on a thread
+// of its own while this queue waits, and one still running after check_seconds is interrupted
+// until it ends: the open fails, and with it the check.
+static bool sender_is_allowed(xpc_connection_t peer, xpc_object_t request, uid_t uid, SecRequirementRef requirement) {
+    uid_t euid = xpc_connection_get_euid(peer);
+    if (euid != uid) {
+        syslog(LOG_NOTICE, "refused a caller running as user %u", euid);
+        return false;
+    }
+    struct code_check check = { request, requirement, false, dispatch_semaphore_create(0) };
+    pthread_t thread;
+    if (check.done == NULL || pthread_create(&thread, NULL, check_code, &check) != 0) {
+        syslog(LOG_NOTICE, "refused a caller: no thread to check its code on");
+        if (check.done != NULL) dispatch_release(check.done);
+        return false;
+    }
+    if (dispatch_semaphore_wait(check.done, dispatch_time(DISPATCH_TIME_NOW, check_seconds * NSEC_PER_SEC)) != 0) {
+        syslog(LOG_NOTICE, "checking a caller's code took over %d seconds: interrupting it", check_seconds);
+        do {
+            pthread_kill(thread, SIGUSR1);
+        } while (dispatch_semaphore_wait(check.done, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 10)) != 0);
+    }
+    pthread_join(thread, NULL);
+    dispatch_release(check.done);
+    return check.allowed;
 }
 
 // 1 to IFNAMSIZ-1 letters and digits.
@@ -276,6 +333,12 @@ int main(int argc, char **argv) {
 
     // LOG_PERROR: a test's agent reads the same lines from stderr; a daemon's stderr goes nowhere.
     openlog("tattle-capture-broker", LOG_PID | LOG_PERROR, LOG_DAEMON);
+    // The handler does nothing: the signal is sent only to end a system call that waits.
+    struct sigaction action;
+    memset(&action, 0, sizeof action);
+    action.sa_handler = interrupt;
+    sigemptyset(&action.sa_mask);
+    sigaction(SIGUSR1, &action, NULL);
     CFStringRef requirement_string = CFStringCreateWithCString(NULL, requirement_text, kCFStringEncodingUTF8);
     SecRequirementRef requirement = NULL;
     if (requirement_string == NULL
