@@ -543,6 +543,8 @@ final class NetworkSnapshotTests: XCTestCase {
         }
     }
 
+    /// The observer's sniffer has no interface to capture on, so one that is started opens
+    /// nothing.
     @MainActor
     private func observer(in world: World, database: AppDatabase? = nil, signature: @escaping @Sendable (String) -> CodeSignature? = { _ in nil }) throws -> NetworkObserver {
         let database = try database ?? AppDatabase.inMemory()
@@ -550,7 +552,11 @@ final class NetworkSnapshotTests: XCTestCase {
                                settings: try AppSettings(store: SettingsStore(database: database)),
                                socketTable: { world.readTable() },
                                processRecords: { world.records() },
-                               running: world.running, signature: signature)
+                               running: world.running, signature: signature,
+                               sniffer: { onEvents, onStatus in
+                                   Sniffer(open: { _ in throw CocoaError(.fileNoSuchFile) }, host: Sniffer.Host(primaryInterface: { nil }),
+                                           onEvents: onEvents, onStatus: onStatus)
+                               })
     }
 
     private func socket(_ pid: Int32, localPort: UInt16, remote: String = "17.1.1.1") -> SocketEntry {
@@ -824,6 +830,53 @@ final class NetworkSnapshotTests: XCTestCase {
         world.table = []
         await observer.poll()
         XCTAssertNil(observer.error, "a reading whose writes all succeed says nothing")
+    }
+
+    /// History is read off the main actor: starting returns at once however long the database
+    /// takes, as it does with a long history or while another write holds it.
+    @MainActor
+    func testStartingDoesNotWaitForTheDatabase() throws {
+        let database = try AppDatabase.inMemory()
+        let observer = try observer(in: World([]), database: database)
+        defer { observer.stop() }
+        let held = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            try? database.writer.write { _ in
+                held.signal()
+                Thread.sleep(forTimeInterval: 1)
+            }
+        }
+        held.wait()
+        let began = Date()
+        observer.start()
+        XCTAssertLessThan(Date().timeIntervalSince(began), 0.5, "the database is held for a second")
+    }
+
+    /// The first reading still comes after history is read: the rows a previous run left open
+    /// are closed before it adds its own, and it knows the addresses reached before.
+    @MainActor
+    func testTheFirstReadingAfterStartingKnowsWhatHistoryHolds() async throws {
+        let database = try AppDatabase.inMemory()
+        let store = ConnectionStore(database: database)
+        var left = connection(9_000_131, "17.1.1.1")
+        (left.firstSeen, left.lastSeen) = (Date() - 60, Date() - 60)
+        try store.open(ConnectionRecord(left, processName: "earlier"))
+        let world = World([entry(9_000_132, 1, "/x/tool")])
+        world.table = [socket(9_000_132, localPort: 50001, remote: "17.1.1.5"), socket(9_000_132, localPort: 50002, remote: "17.1.1.2")]
+        let observer = try observer(in: world, database: database)
+        defer { observer.stop() }
+        // The first reading takes every socket as already open; the second opens these.
+        observer.start(every: .milliseconds(5))
+        let deadline = Date().addingTimeInterval(10)
+        while world.tableReadings.count < 1, Date() < deadline { try await Task.sleep(for: .milliseconds(1)) }
+        world.table += [socket(9_000_132, localPort: 50003), socket(9_000_132, localPort: 50004, remote: "17.1.1.3")]
+        while observer.snapshot?.connections.count != 4, Date() < deadline { try await Task.sleep(for: .milliseconds(1)) }
+        let isNew = Dictionary((observer.snapshot?.connections ?? []).map { ($0.connection.localPort, $0.isNew) }, uniquingKeysWith: { a, _ in a })
+        XCTAssertEqual(isNew[50003], false, "an address only history holds is no first contact")
+        XCTAssertEqual(isNew[50004], true)
+        let earlier = try XCTUnwrap(store.history(remoteAddress: "17.1.1.1").first { $0.pid == 9_000_131 })
+        XCTAssertNotNil(earlier.ended, "the previous run's open row is closed")
+        XCTAssertEqual(try store.history(remoteAddress: "17.1.1.5").map { $0.ended == nil }, [true], "and the first reading's are not")
     }
 
     @MainActor

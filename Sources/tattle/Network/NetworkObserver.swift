@@ -42,6 +42,8 @@ final class NetworkObserver {
     private var lastTouch = Date.distantPast
     private var lastPrune = Date.distantPast
     private var task: Task<Void, Never>?
+    /// The reading of history that `start` began.
+    private var history: Task<Void, Never>?
     private var sniffer: Sniffer?
     private var isPolling = false
     private var pollRequested = false
@@ -90,16 +92,11 @@ final class NetworkObserver {
         self.executable = executable ?? { signatures.reading(of: $0, at: $1) }
     }
 
+    /// Returns at once: history is read off the main actor, since a long one takes long
+    /// enough to hold up the launch. Every reading waits for it (`poll`).
     func start(every interval: Duration = .seconds(2)) {
         guard task == nil else { return }
-        do {
-            let stale = try store.closeStale()
-            if stale > 0 { Log.app.info("closed \(stale) connections left open by the previous run") }
-            known = try store.knownAddresses()
-        } catch {
-            self.error = String(describing: error)
-            Log.app.error("connection history unavailable: \(error, privacy: .public)")
-        }
+        history = Task { [weak self] in await self?.readHistory() }
         task = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.poll()
@@ -114,6 +111,19 @@ final class NetworkObserver {
             { [weak self] status in Task { @MainActor in self?.captureStatus = status } })
         sniffer.start()
         self.sniffer = sniffer
+    }
+
+    /// Ends the rows the previous run left open and takes in the addresses reached before.
+    private func readHistory() async {
+        let store = store
+        do {
+            let (stale, reached) = try await Task.detached(priority: .utility) { (try store.closeStale(), try store.knownAddresses()) }.value
+            if stale > 0 { Log.app.info("closed \(stale) connections left open by the previous run") }
+            known.formUnion(reached)
+        } catch {
+            self.error = String(describing: error)
+            Log.app.error("connection history unavailable: \(error, privacy: .public)")
+        }
     }
 
     func stop() {
@@ -287,8 +297,11 @@ final class NetworkObserver {
     /// One reading of the socket table. Readings never overlap: a reading that would
     /// have, runs after the current one, so an older table is never folded in after a
     /// newer one and closes connections that are still there. Tests take their readings here,
-    /// under the same rule.
+    /// under the same rule. A reading waits for the history `start` reads, so that none adds
+    /// rows before the previous run's are closed, or marks a first contact without the
+    /// addresses reached before.
     func poll() async {
+        await history?.value
         guard !isPolling else {
             pollRequested = true
             return
