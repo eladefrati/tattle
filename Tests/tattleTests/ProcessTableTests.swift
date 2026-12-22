@@ -185,6 +185,54 @@ final class ProcessTableTests: XCTestCase {
         XCTAssertEqual(reads.sorted(), [20, 30, 40, 50], "each process once")
     }
 
+    /// The app a process belongs to is the same read over its line as over the whole table: the
+    /// line holds every process `ProcessSnapshot.app` passes through. The tables hold what a
+    /// kernel's may, and what a corrupt one could: parents that are gone, processes that are
+    /// their own parent, cycles, and responsible processes that are gone.
+    func testALineGivesTheAppTheWholeTableGives() {
+        /// SplitMix64, so that every run makes the same tables.
+        struct Seeded: RandomNumberGenerator {
+            var state: UInt64
+            mutating func next() -> UInt64 {
+                state &+= 0x9E37_79B9_7F4A_7C15
+                var z = state
+                z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+                z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+                return z ^ (z >> 31)
+            }
+        }
+        var found = 0, throughAnOwner = 0
+        for seed in 0..<2000 as Range<UInt64> {
+            var random = Seeded(state: seed)
+            let pids = Array(2...Int32.random(in: 4...16, using: &random))
+            var table: [Int32: ProcessEntry] = [:]
+            var opened: [Int32: String] = [:]
+            var responsible: [Int32: Int32] = [:]
+            for pid in pids where Int.random(in: 0..<8, using: &random) > 0 {
+                let parent = Int.random(in: 0..<3, using: &random) == 0 ? 1 : pids.randomElement(using: &random)!
+                let isInApp = Int.random(in: 0..<5, using: &random) == 0
+                table[pid] = ProcessEntry(
+                    pid: pid, parentPid: parent, uid: 501, name: "p\(pid)", path: isInApp ? "/Applications/A\(pid).app/Contents/MacOS/p" : "/x/p\(pid)",
+                    interpreter: Int.random(in: 0..<4, using: &random) == 0 ? "sh" : nil, started: .distantPast)
+                if Int.random(in: 0..<10, using: &random) == 0 { opened[pid] = "/Applications/B\(pid).app" }
+                if Bool.random(using: &random) { responsible[pid] = pids.randomElement(using: &random)! }
+            }
+            func app(of pid: Int32, in entries: [Int32: ProcessEntry], responsible: [Int32: Int32]) -> AppBundle? {
+                var memo: [Int32: AppBundle?] = [:]
+                return ProcessSnapshot.app(of: pid, in: { entries[$0] }, runningApp: { opened[$0] }, responsible: { responsible[$0] }, memo: &memo)
+            }
+            for pid in pids {
+                let lines = ProcessTable.lines(of: [pid], in: table, parent: \.parentPid, entry: { $0 }, responsible: { responsible[$0] })
+                let whole = app(of: pid, in: table, responsible: responsible)
+                XCTAssertEqual(app(of: pid, in: lines.entries, responsible: lines.responsible), whole, "seed \(seed), pid \(pid)")
+                if whole != nil { found += 1 }
+                if whole != nil, app(of: pid, in: table, responsible: [:]) == nil { throughAnOwner += 1 }
+            }
+        }
+        XCTAssertGreaterThan(found, 1000, "the tables hold apps to find")
+        XCTAssertGreaterThan(throughAnOwner, 100, "and some that only a responsible process leads to")
+    }
+
     func testAZombieReadsAsExited() throws {
         var pid: pid_t = 0
         var argv: [UnsafeMutablePointer<CChar>?] = [strdup("/usr/bin/true"), nil]
