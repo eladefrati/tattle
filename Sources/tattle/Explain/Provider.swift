@@ -213,7 +213,7 @@ struct ShellProvider: ExplainProvider {
         posix_spawn_file_actions_adddup2(&actions, stdin.fileHandleForReading.fileDescriptor, 0)
         posix_spawn_file_actions_adddup2(&actions, stdout.fileHandleForWriting.fileDescriptor, 1)
         posix_spawn_file_actions_adddup2(&actions, stderr.fileHandleForWriting.fileDescriptor, 2)
-        posix_spawn_file_actions_addchdir_np(&actions, directory)
+        posix_spawn_file_actions_addchdir(&actions, directory)
 
         // Every other descriptor closed, and signals as a fresh process has them, as
         // Process does.
