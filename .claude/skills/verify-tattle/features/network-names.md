@@ -36,11 +36,11 @@ there is no name. History keeps the outcome: `name` and `nameSource` (`sni`, `qu
   `signer` and `appSigner`. A row whose connections have different signers names none. A
   process that replaces itself with another program is read again for its next connections,
   even when that program then deletes its file, or runs from the same path: another script
-  under the same interpreter, told by the command line (the user's own processes only; a
-  program that only sets or changes its title is not read again, but an interpreter that ran
-  a script and then shows a title is, once), or another file put at the path, told by the
-  kernel's hash of the code (signed code only). So is a pid given to another process, told by
-  when it started.
+  under the same interpreter, told by the kernel's number for the program a process runs,
+  which changes when it starts one (the user's own processes only; a process that sets or
+  changes its title keeps the number and is not read again, so a script that sets its title
+  keeps its name), or another file put at the path, told by the kernel's hash of the code
+  (signed code only). So is a pid given to another process, told by when it started.
 - `net-foreign`: a file in an app's bundle that the app's signer did not sign keeps the row
   from naming that signer and from holding any answer given for the app; what the app only
   launches does not. A row whose reading names no signer (`ad hoc signed`, `unsigned`) keeps

@@ -194,16 +194,16 @@ struct RunningProcesses: Sendable {
     var commandName: @Sendable (Int32) -> String?
     /// When the pid's process started (`ProcessTable.started`). Nil when it has exited.
     var started: @Sendable (Int32) -> Date?
-    /// The process's command line, readable for the user's own processes only, with the
-    /// buffer the caller keeps from one call to the next (`ProcessTable.arguments`).
-    var arguments: @Sendable (Int32, inout [UInt8]) -> [String]?
+    /// The kernel's number for the program the pid's process runs
+    /// (`ProcessTable.programVersion`), readable for the user's own processes only.
+    var programVersion: @Sendable (Int32) -> Int32?
     /// The hash of the code the kernel holds for the process (`RunningCode.State.hash`). Nil
     /// for unsigned code, and for a process the kernel will not describe.
     var codeHash: @Sendable (Int32) -> Data?
 
     static let kernel = RunningProcesses(
         executable: { ProcessTable.pidPath($0) }, commandName: { ProcessTable.commandName($0) }, started: { ProcessTable.started($0) },
-        arguments: { ProcessTable.arguments(pid: $0, scratch: &$1) }, codeHash: { RunningCode.state(of: $0)?.hash })
+        programVersion: { ProcessTable.programVersion($0) }, codeHash: { RunningCode.state(of: $0)?.hash })
 }
 
 /// Reads every process without privileges. The list, parent, user and start time come
@@ -414,6 +414,24 @@ enum ProcessTable {
     /// is given again once its process is gone; with its start time it names one process. Nil
     /// when it has exited.
     static func started(_ pid: Int32) -> Date? { record(of: pid).map(started(of:)) }
+
+    /// The kernel's number for the program `pid` runs. A process gets a new one when it
+    /// starts and each time it replaces itself with a program, the same file included; one
+    /// that rewrites its command line, as a program that sets its title does, keeps its own.
+    /// It is the version in the process's audit token, read through its task's name, which
+    /// the kernel gives for the user's own processes only: nil for another's, and when it
+    /// has exited.
+    static func programVersion(_ pid: Int32) -> Int32? {
+        var task = mach_port_name_t(MACH_PORT_NULL)
+        guard task_name_for_pid(mach_task_self_, pid, &task) == KERN_SUCCESS else { return nil }
+        defer { mach_port_deallocate(mach_task_self_, task) }
+        var token = audit_token_t()
+        var count = mach_msg_type_number_t(MemoryLayout<audit_token_t>.size / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &token) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(task, task_flavor_t(TASK_AUDIT_TOKEN), $0, &count) }
+        }
+        return result == KERN_SUCCESS ? audit_token_to_pidversion(token) : nil
+    }
 
     private static func started(of info: kinfo_proc) -> Date {
         let started = info.kp_proc.p_starttime

@@ -266,7 +266,7 @@ final class NetworkSnapshotTests: XCTestCase {
     /// What a pid runs now, by the answers given; the rest cannot be read.
     private func running(executable: @escaping @Sendable (Int32) -> String? = { _ in nil },
                          commandName: @escaping @Sendable (Int32) -> String? = { _ in nil }) -> RunningProcesses {
-        RunningProcesses(executable: executable, commandName: commandName, started: { _ in nil }, arguments: { _, _ in nil }, codeHash: { _ in nil })
+        RunningProcesses(executable: executable, commandName: commandName, started: { _ in nil }, programVersion: { _ in nil }, codeHash: { _ in nil })
     }
 
     /// A process that replaces itself with another program keeps its pid: the connections it
@@ -469,6 +469,7 @@ final class NetworkSnapshotTests: XCTestCase {
         private var tablesBeingRead = 0
         private var mostTablesAtOnce = 0
         private var codeHashes: [Int32: Data] = [:]
+        private var programVersions: [Int32: Int32] = [:]
 
         init(_ processes: [ProcessEntry], unreadable: Bool = false) {
             self.processes = Dictionary(processes.map { ($0.pid, $0) }, uniquingKeysWith: { a, _ in a })
@@ -476,6 +477,14 @@ final class NetworkSnapshotTests: XCTestCase {
         }
 
         func start(_ entries: [ProcessEntry]) { lock.withLock { entries.forEach { processes[$0.pid] = $0 } } }
+
+        /// A process replaces itself with the program of `entry`, which the kernel numbers anew.
+        func replaceItself(_ entry: ProcessEntry) {
+            lock.withLock {
+                processes[entry.pid] = entry
+                programVersions[entry.pid, default: 1] += 1
+            }
+        }
 
         /// The process table can be read from now on.
         func becomeReadable() { lock.withLock { unreadable = false } }
@@ -551,7 +560,7 @@ final class NetworkSnapshotTests: XCTestCase {
             RunningProcesses(executable: { pid in self.lock.withLock { self.processes[pid]?.path } },
                              commandName: { pid in self.lock.withLock { self.processes[pid]?.name } },
                              started: { pid in self.lock.withLock { self.processes[pid]?.started } },
-                             arguments: { pid, _ in self.lock.withLock { self.processes[pid]?.arguments } },
+                             programVersion: { pid in self.lock.withLock { self.processes[pid] == nil ? nil : self.programVersions[pid, default: 1] } },
                              codeHash: { pid in self.codeHash(of: pid) })
         }
     }
@@ -727,7 +736,7 @@ final class NetworkSnapshotTests: XCTestCase {
     }
 
     /// A process that replaces itself can keep its executable, as a shell that goes on to run
-    /// another script does: its command line tells what it runs now.
+    /// another script does: the kernel's number for its program tells that it started again.
     @MainActor
     func testAnOwnerIsReadAgainWhenItsPidRunsAnotherScriptWithTheSameExecutable() async throws {
         let world = World([listed(9_000_091, 1, "/bin/bash", ["/bin/bash", "/x/a.sh"])])
@@ -736,14 +745,14 @@ final class NetworkSnapshotTests: XCTestCase {
         await observer.poll()
         XCTAssertEqual(ownersByLocalPort(observer)[40000]?.processName, "a.sh")
 
-        world.start([listed(9_000_091, 1, "/bin/bash", ["/bin/bash", "/x/b.sh"])])
+        world.replaceItself(listed(9_000_091, 1, "/bin/bash", ["/bin/bash", "/x/b.sh"]))
         world.table = [socket(9_000_091, localPort: 40000), socket(9_000_091, localPort: 40001)]
         await observer.poll()
         XCTAssertEqual(ownersByLocalPort(observer)[40001]?.processName, "b.sh", "the connection it opens next is the new script's")
         XCTAssertEqual(ownersByLocalPort(observer)[40000]?.processName, "a.sh")
     }
 
-    /// A process that sets its own title changes its command line and runs what it ran: its
+    /// A process that sets its own title rewrites its command line and runs what it ran: its
     /// connections stay its row's, under the name they were first read with.
     @MainActor
     func testAnOwnerWhoseProcessOnlyChangedItsTitleIsNotReadAgain() async throws {
@@ -761,24 +770,34 @@ final class NetworkSnapshotTests: XCTestCase {
         XCTAssertEqual(world.readPids, [pid], "read once")
     }
 
-    /// An interpreter's title could be another script's, so one that ran a script and then
-    /// shows a title is read again, and its later connections go by the title.
+    /// A script that sets its own title rewrites its command line and goes on running. The
+    /// line then names no script, or names as one the first of the process's environment,
+    /// which the kernel gives after a title cut to the line's length. Its connections stay
+    /// its row's, under the script's name and identity, and so does what history keeps.
     @MainActor
-    func testAnOwnerThatRanAScriptAndNowShowsATitleIsReadAgain() async throws {
+    func testAScriptThatSetsItsTitleKeepsItsNameAndIdentity() async throws {
         let pid: Int32 = 9_000_151
-        let world = World([listed(pid, 1, "/opt/bin/node", ["/opt/bin/node", "/x/app.js"])])
-        let observer = try observer(in: world)
-        world.table = [socket(pid, localPort: 40000)]
-        await observer.poll()
-        world.start([listed(pid, 1, "/opt/bin/node", ["app worker", ""])])
-        world.table.append(socket(pid, localPort: 40001))
-        await observer.poll()
-        XCTAssertEqual(ownersByLocalPort(observer)[40000]?.processName, "app.js")
-        XCTAssertEqual(ownersByLocalPort(observer)[40001]?.processName, "app worker")
+        for titled in [["app worker", ""], ["my-server", ""], ["my-upload-s", "AAA_TOKEN=s3cret"]] {
+            let database = try AppDatabase.inMemory()
+            let world = World([listed(pid, 1, "/opt/bin/node", ["/opt/bin/node", "/x/app.js"])])
+            let observer = try observer(in: world, database: database)
+            world.table = [socket(pid, localPort: 40000)]
+            await observer.poll()
+            world.start([listed(pid, 1, "/opt/bin/node", titled)])
+            world.table.append(socket(pid, localPort: 40001))
+            await observer.poll()
+            let owners = ownersByLocalPort(observer)
+            XCTAssertEqual(owners[40000]?.processName, "app.js")
+            XCTAssertEqual(owners[40000]?.identity?.text, "script:/x/app.js")
+            XCTAssertEqual(owners[40001], owners[40000], "\(titled)")
+            XCTAssertEqual(world.readPids, [pid], "read once: \(titled)")
+            XCTAssertEqual(try ConnectionStore(database: database).history(remoteAddress: "17.1.1.1").map(\.processName), ["app.js", "app.js"], "\(titled)")
+        }
     }
 
     /// What the kernel says of a process that goes on running its program is the same from
-    /// one reading to the next: its start time, its command line and the hash of its code.
+    /// one reading to the next: its start time, the number of its program and the hash of its
+    /// code.
     @MainActor
     func testTheKernelsAnswersForAProcessStillRunningItsProgramDoNotReadItAgain() async throws {
         let me = getpid()
@@ -798,12 +817,53 @@ final class NetworkSnapshotTests: XCTestCase {
         let first = reads.withLock { $0 }
         XCTAssertGreaterThan(first, 0, "this process's own file is read for its owner")
         XCTAssertNotNil(observer.snapshot?.connections.first?.owner.started)
-        XCTAssertNotNil(observer.snapshot?.connections.first?.owner.arguments)
+        XCTAssertNotNil(observer.snapshot?.connections.first?.owner.programVersion)
 
         world.table.append(socket(me, localPort: 40001))
         await observer.poll()
         XCTAssertEqual(observer.snapshot?.connections.count, 2)
         XCTAssertEqual(reads.withLock { $0 }, first, "and not again for its next connection")
+    }
+
+    /// On this machine: a script under Apple's perl sets its title, then replaces itself with
+    /// perl running another script. The kernel keeps its number for the program through the
+    /// first and changes it at the second, so the script keeps its name until it is another.
+    @MainActor
+    func testARunningScriptKeepsItsNameThroughATitleAndIsReadAgainWhenItStartsAnother() async throws {
+        let perl = "/usr/bin/perl"
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: perl), "no perl here")
+        let folder = FileManager.default.temporaryDirectory.appending(path: "tattle-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let first = folder.appending(path: "first.pl"), second = folder.appending(path: "second.pl")
+        try Data("$| = 1; print \"1\\n\"; <STDIN>; $0 = 'backup-agent'; print \"2\\n\"; <STDIN>; exec $^X, '\(second.path)';\n".utf8).write(to: first)
+        try Data("$| = 1; print \"3\\n\"; <STDIN>;\n".utf8).write(to: second)
+        let process = Process(), input = Pipe(), output = Pipe()
+        process.executableURL = URL(fileURLWithPath: perl)
+        process.arguments = [first.path]
+        process.standardInput = input
+        process.standardOutput = output
+        try process.run()
+        defer { process.terminate() }
+        let pid = process.processIdentifier
+
+        let world = World([])
+        let database = try AppDatabase.inMemory()
+        let observer = NetworkObserver(store: ConnectionStore(database: database), rules: try RuleStore(database: database),
+                                       settings: try AppSettings(store: SettingsStore(database: database)), socketTable: { world.readTable() })
+        // Each step waits for the script's next line, then shows a connection of its process.
+        for (step, port) in [UInt16(40000), 40001, 40002].enumerated() {
+            if step > 0 { input.fileHandleForWriting.write(Data("go\n".utf8)) }
+            XCTAssertEqual(String(decoding: output.fileHandleForReading.availableData, as: UTF8.self), "\(step + 1)\n")
+            world.table.append(socket(pid, localPort: port))
+            await observer.poll()
+        }
+        let owners = ownersByLocalPort(observer)
+        XCTAssertEqual(owners[40000]?.processName, "first.pl")
+        XCTAssertEqual(owners[40000]?.identity?.text, "script:" + first.resolvingSymlinksInPath().path)
+        XCTAssertEqual(owners[40001], owners[40000], "the title it set is no name of its row's")
+        XCTAssertEqual(owners[40002]?.processName, "second.pl", "the connection it opens next is the new script's")
+        XCTAssertNotEqual(owners[40002]?.programVersion, owners[40000]?.programVersion)
     }
 
     /// A file replaced at its path and started again by the process that ran it keeps the pid,

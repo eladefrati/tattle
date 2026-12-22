@@ -29,7 +29,9 @@ let package = Package(
                 "CPacketCapture",
                 "CCodePolicy",
             ],
-            path: "Sources/tattle"
+            path: "Sources/tattle",
+            // libbsm reads the fields of an audit token (`ProcessTable.programVersion`).
+            linkerSettings: [.linkedLibrary("bsm")]
         ),
         .executableTarget(
             name: "tattle-capture-broker",

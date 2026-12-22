@@ -355,10 +355,11 @@ final class NetworkObserver {
 
     /// Reads the socket table and, in the same moment, the lines of the owners to resolve: a
     /// process can exit within milliseconds of opening a connection, so its line is read before
-    /// the main actor or any signature read can hold it up. The kernel's hash of each one's
-    /// code is read before its line: a process that replaces itself in between then keeps a
-    /// hash that is not its owner's, and is read again at its next connection. The owners are
-    /// resolved in the same task, so the reading comes back whole.
+    /// the main actor or any signature read can hold it up. The kernel's number for each
+    /// one's program and its hash of the code are read before its line: a process that
+    /// replaces itself in between then keeps a number that is not its owner's, and is read
+    /// again at its next connection. The owners are resolved in the same task, so the reading
+    /// comes back whole.
     private func read() async {
         let now = Date()
         // Readings never overlap, so the tracker and the owners are as the fold will find them.
@@ -376,11 +377,15 @@ final class NetworkObserver {
                 guard !opened.isEmpty else { return (entries, [:], readAgain) }
                 let records = processRecords()
                 let unresolved = ConnectionOwner.unresolved(opened: opened, known: owners, running: running)
+                var programVersions: [Int32: Int32] = [:]
                 var codeHashes: [Int32: Data] = [:]
-                for pid in unresolved { codeHashes[pid] = running.codeHash(pid) }
+                for pid in unresolved {
+                    programVersions[pid] = running.programVersion(pid)
+                    codeHashes[pid] = running.codeHash(pid)
+                }
                 let lines = records?.lines(unresolved)
-                let resolved = Self.resolve(unresolved, lines: lines, codeHashes: codeHashes, readAgain: readAgain, readings: readings,
-                                            signature: signature, executable: executable)
+                let resolved = Self.resolve(unresolved, lines: lines, programVersions: programVersions, codeHashes: codeHashes,
+                                            readAgain: readAgain, readings: readings, signature: signature, executable: executable)
                 return (entries, resolved.owners, resolved.readAgain)
             }.value
         } catch {
@@ -397,7 +402,8 @@ final class NetworkObserver {
     /// owner of the connections opening now, and is read again for the next, a few times at
     /// most. One the process table could not be read for is among `unresolved` until it is read.
     private nonisolated static func resolve(
-        _ unresolved: Set<Int32>, lines: ProcessLines?, codeHashes: [Int32: Data], readAgain: [Int32: Int], readings: Int,
+        _ unresolved: Set<Int32>, lines: ProcessLines?, programVersions: [Int32: Int32], codeHashes: [Int32: Data],
+        readAgain: [Int32: Int], readings: Int,
         signature: (String) -> CodeSignature?, executable: (Int32, String) -> SignatureCache.ProcessReading
     ) -> (owners: [Int32: ConnectionOwner], readAgain: [Int32: Int]) {
         var result: [Int32: ConnectionOwner] = [:]
@@ -417,7 +423,7 @@ final class NetworkObserver {
             result[pid] = ConnectionOwner.resolve(
                 pid: pid, in: lines.entries,
                 runningApp: { NSRunningApplication(processIdentifier: $0)?.bundleURL?.path },
-                responsible: { lines.responsible[$0] }, codeHash: codeHashes[pid],
+                responsible: { lines.responsible[$0] }, programVersion: programVersions[pid], codeHash: codeHashes[pid],
                 executable: { process, path in
                     let reading = executable(process, path)
                     if !reading.isSettled { isSettled = false }
