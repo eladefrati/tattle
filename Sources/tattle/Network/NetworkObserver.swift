@@ -47,6 +47,7 @@ final class NetworkObserver {
     private var pollRequested = false
     private var promptPollScheduled = false
     private let processRecords: @Sendable () -> ProcessRecords?
+    private let running: RunningProcesses
     private let makeSniffer: SnifferFactory
 
     /// Builds the sniffer from where its events and its status go; a test gives one a capture
@@ -69,10 +70,11 @@ final class NetworkObserver {
     static let ownerReadings = 3
 
     /// `signature` reads a file's signature and `executable` a process's, for its pid and its
-    /// executable's path.
+    /// executable's path. `running` says what a pid runs now.
     init(store: ConnectionStore, rules: RuleStore, settings: AppSettings,
          socketTable: @escaping @Sendable () throws -> [SocketEntry] = { try SocketTable.read() },
          processRecords: @escaping @Sendable () -> ProcessRecords? = { ProcessTable.records() },
+         running: RunningProcesses = .kernel,
          signature: (@Sendable (String) -> CodeSignature?)? = nil,
          executable: (@Sendable (Int32, String) -> SignatureCache.ProcessReading)? = nil,
          sniffer: @escaping SnifferFactory = { Sniffer(onEvents: $0, onStatus: $1) }) {
@@ -82,6 +84,7 @@ final class NetworkObserver {
         self.settings = settings
         self.socketTable = socketTable
         self.processRecords = processRecords
+        self.running = running
         let signatures = SignatureCache()
         self.signature = signature ?? { signatures.signature(at: $0) }
         self.executable = executable ?? { signatures.reading(of: $0, at: $1) }
@@ -305,7 +308,7 @@ final class NetworkObserver {
     private func read() async {
         let now = Date()
         // Readings never overlap, so the tracker and the owners are as the fold will find them.
-        let (socketTable, processRecords, tracker) = (socketTable, processRecords, tracker)
+        let (socketTable, processRecords, running, tracker) = (socketTable, processRecords, running, tracker)
         let owners = owners.filter { ownersToReadAgain[$0.key] == nil }
         let reading: (entries: [SocketEntry], unresolved: Set<Int32>, lines: ProcessLines?)
         do {
@@ -314,7 +317,7 @@ final class NetworkObserver {
                 let opened = tracker.openingPids(entries)
                 guard !opened.isEmpty else { return (entries, [], ProcessLines()) }
                 let records = processRecords()
-                let unresolved = ConnectionOwner.unresolved(opened: opened, known: owners, executable: ProcessTable.pidPath, commandName: ProcessTable.commandName)
+                let unresolved = ConnectionOwner.unresolved(opened: opened, known: owners, executable: running.executable, commandName: running.commandName)
                 return (entries, unresolved, records?.lines(unresolved))
             }.value
         } catch {

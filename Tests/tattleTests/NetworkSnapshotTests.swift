@@ -501,16 +501,24 @@ final class NetworkSnapshotTests: XCTestCase {
         }
 
         func end(_ pids: [Int32]) { lock.withLock { pids.forEach { processes[$0] = nil } } }
+
+        /// What each pid runs now, by this world's processes: one with no path is a program
+        /// whose file is gone, named as the kernel names it.
+        var running: RunningProcesses {
+            RunningProcesses(executable: { pid in self.lock.withLock { self.processes[pid]?.path } },
+                             commandName: { pid in self.lock.withLock { self.processes[pid]?.name } })
+        }
     }
 
     @MainActor
-    private func observer(in world: World, database: AppDatabase? = nil, signature: @escaping @Sendable (String) -> CodeSignature? = { _ in nil }) throws -> NetworkObserver {
+    private func observer(in world: World, database: AppDatabase? = nil, running: RunningProcesses = .kernel,
+                          signature: @escaping @Sendable (String) -> CodeSignature? = { _ in nil }) throws -> NetworkObserver {
         let database = try database ?? AppDatabase.inMemory()
         return NetworkObserver(store: ConnectionStore(database: database), rules: try RuleStore(database: database),
                                settings: try AppSettings(store: SettingsStore(database: database)),
                                socketTable: { world.readTable() },
                                processRecords: { world.records() },
-                               signature: signature)
+                               running: running, signature: signature)
     }
 
     private func socket(_ pid: Int32, localPort: UInt16) -> SocketEntry {
@@ -583,6 +591,24 @@ final class NetworkSnapshotTests: XCTestCase {
         world.table = [socket(me, localPort: 40000), socket(me, localPort: 40001), socket(9_000_051, localPort: 40002)]
         await observer.poll()
         XCTAssertEqual(observer.snapshot?.connections.first { $0.connection.localPort == 40001 }?.owner.path, path)
+    }
+
+    /// A program whose file is gone has no path: the kernel's name for the process says it is
+    /// not the program its owner was read as.
+    @MainActor
+    func testAnOwnerThatStartedAProgramWhoseFileIsGoneIsReadAgain() async throws {
+        let world = World([entry(9_000_071, 1, "/bin/bash")])
+        let observer = try observer(in: world, running: world.running)
+        world.table = [socket(9_000_071, localPort: 40000)]
+        await observer.poll()
+        XCTAssertEqual(observer.snapshot?.connections.first?.owner.processName, "bash")
+
+        world.start([ProcessEntry(pid: 9_000_071, parentPid: 1, uid: 501, name: "dropper", path: nil, started: t0)])
+        world.table = [socket(9_000_071, localPort: 40000), socket(9_000_071, localPort: 40001)]
+        await observer.poll()
+        let owners = Dictionary((observer.snapshot?.connections ?? []).map { ($0.connection.localPort, $0.owner) }, uniquingKeysWith: { a, _ in a })
+        XCTAssertEqual(owners[40001]?.processName, "dropper", "the connection it opens next is the new program's")
+        XCTAssertEqual(owners[40000]?.processName, "bash", "the one it had keeps who opened it")
     }
 
     @MainActor

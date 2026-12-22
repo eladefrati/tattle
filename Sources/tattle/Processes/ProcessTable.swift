@@ -185,6 +185,17 @@ struct ProcessRecords {
     let lines: (Set<Int32>) -> ProcessLines
 }
 
+/// What the kernel says of a pid now, which tells whether it still runs the program it was
+/// last read as running.
+struct RunningProcesses: Sendable {
+    /// The path of the pid's executable. Nil when its file is gone, or the process has exited.
+    var executable: @Sendable (Int32) -> String?
+    /// The kernel's name for the pid's process. Nil when it has exited.
+    var commandName: @Sendable (Int32) -> String?
+
+    static let kernel = RunningProcesses(executable: { ProcessTable.pidPath($0) }, commandName: { ProcessTable.commandName($0) })
+}
+
 /// Reads every process without privileges. The list, parent, user and start time come
 /// from the kinfo_proc sysctl; memory and CPU time come from libproc for the user's own
 /// processes, which is all libproc will give an unprivileged caller, and from one run of

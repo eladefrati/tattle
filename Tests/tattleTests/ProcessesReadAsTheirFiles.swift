@@ -64,9 +64,10 @@ extension NetworkObserver {
         store: ConnectionStore, rules: RuleStore, settings: AppSettings,
         socketTable: @escaping @Sendable () throws -> [SocketEntry] = { try SocketTable.read() },
         processRecords: @escaping @Sendable () -> ProcessRecords? = { ProcessTable.records() },
+        running: RunningProcesses = .kernel,
         signature: @escaping @Sendable (String) -> CodeSignature?
     ) {
         self.init(store: store, rules: rules, settings: settings, socketTable: socketTable, processRecords: processRecords,
-                  signature: signature, executable: { SignatureCache.ProcessReading(signature: signature($1)) })
+                  running: running, signature: signature, executable: { SignatureCache.ProcessReading(signature: signature($1)) })
     }
 }
