@@ -75,7 +75,7 @@ final class SnifferTests: XCTestCase {
         let ethernet = FakeCapture(linkType: PacketCapture.linkEthernet)
         let wifi = Sniffer(open: { _ in ethernet },
                            host: Sniffer.Host(primaryInterface: { "en0" }, hardwareAddress: { _ in mac.withLock { $0 } }, gatewayHardwareAddresses: { _ in [] },
-                                              addresses: { _ in [] }, resolvers: { [] }, interfaceCheckEvery: 0.05),
+                                              addresses: { _ in [] }, interfaceCheckEvery: 0.05),
                            onEvents: { _ in }, onStatus: { _ in })
         wifi.start()
         XCTAssertTrue(eventually { ethernet.installed.count == 1 })
@@ -90,7 +90,7 @@ final class SnifferTests: XCTestCase {
         let tunnel = FakeCapture(linkType: PacketCapture.linkNull)
         let vpn = Sniffer(open: { _ in tunnel },
                           host: Sniffer.Host(primaryInterface: { "utun4" }, hardwareAddress: { _ in nil },
-                                             addresses: { _ in [address.withLock { $0 }] }, resolvers: { [] }, interfaceCheckEvery: 0.05),
+                                             addresses: { _ in [address.withLock { $0 }] }, interfaceCheckEvery: 0.05),
                           onEvents: { _ in }, onStatus: { _ in })
         defer { vpn.stop() }
         vpn.start()
@@ -112,7 +112,7 @@ final class SnifferTests: XCTestCase {
         func sniffer(on capture: FakeCapture) -> Sniffer {
             Sniffer(open: { _ in capture },
                     host: Sniffer.Host(primaryInterface: { "en0" }, hardwareAddress: { _ in mac.withLock { $0 } }, gatewayHardwareAddresses: { _ in [] },
-                                       addresses: { _ in [] }, resolvers: { [] }, interfaceCheckEvery: 0.05),
+                                       addresses: { _ in [] }, interfaceCheckEvery: 0.05),
                     onEvents: { _ in }, onStatus: { _ in })
         }
         let rebuilt = FakeCapture(linkType: PacketCapture.linkEthernet, refusing: [2])
@@ -145,7 +145,7 @@ final class SnifferTests: XCTestCase {
         let tunnel = FakeCapture(linkType: PacketCapture.linkNull)
         let vpn = Sniffer(open: { _ in tunnel },
                           host: Sniffer.Host(primaryInterface: { "utun4" }, hardwareAddress: { _ in nil },
-                                             addresses: { _ in addresses.withLock { $0 } }, resolvers: { [] }, interfaceCheckEvery: 0.05),
+                                             addresses: { _ in addresses.withLock { $0 } }, interfaceCheckEvery: 0.05),
                           onEvents: { _ in }, onStatus: { _ in })
         defer { vpn.stop() }
         vpn.start()
@@ -380,20 +380,17 @@ final class SnifferTests: XCTestCase {
     private final class Fed: CaptureSource, @unchecked Sendable {
         let dataLinkType: UInt32
         private let filtering: Bool
-        private let state = OSAllocatedUnfairLock<(packets: [(at: Double, bytes: [UInt8])], filter: CaptureFilter?, copied: [[UInt8]])>(initialState: ([], nil, []))
+        private let state = OSAllocatedUnfairLock<(packets: [(at: Double, bytes: [UInt8])], filter: CaptureFilter?)>(initialState: ([], nil))
         init(linkType: UInt32, filtering: Bool = false) {
             dataLinkType = linkType
             self.filtering = filtering
         }
-        /// Every frame fed that was delivered.
-        var copied: [[UInt8]] { state.withLock { $0.copied } }
         /// `secondsAgo` dates the frames' capture that long before now.
         func feed(_ frames: [[UInt8]], secondsAgo: Double = 0) {
             let at = Date().timeIntervalSince1970 - secondsAgo
             state.withLock { state in
                 let passed = frames.filter { frame in state.filter.map { CaptureFilterTests.Interpreter.run($0, on: frame) != 0 } ?? true }
                 state.packets += passed.map { (at, $0) }
-                state.copied += passed
             }
         }
         func install(_ filter: CaptureFilter) throws {
@@ -598,7 +595,7 @@ final class SnifferTests: XCTestCase {
                               onEvents: { new in events.withLock { $0 += new.undated } }, onStatus: { _ in })
         defer { sniffer.stop() }
         sniffer.start()
-        // From port 53 a kernel filter given no resolvers passes the first as a DNS reply.
+        // From port 53 the kernel filter passes the first as a DNS reply.
         capture.feed([datagram(from: Self.me, port: 53), datagram(from: tunnel, port: 50000)])
         XCTAssertTrue(eventually { events.withLock { $0 }.count >= 2 })
         let key = FlowKey(proto: .udp, localPort: 50000, remote: Self.remote, remotePort: 443)
@@ -779,7 +776,7 @@ final class SnifferTests: XCTestCase {
                                                      r.lacking -= 1
                                                      return [v6]
                                                  }
-                                             }, resolvers: { [] }, interfaceCheckEvery: 0.05),
+                                             }, interfaceCheckEvery: 0.05),
                           onEvents: { _ in }, onStatus: { _ in })
         defer { vpn.stop() }
         vpn.start()
@@ -794,19 +791,22 @@ final class SnifferTests: XCTestCase {
         XCTAssertEqual(tunnel.installed.count, 1, "and none was built without it")
     }
 
-    /// The namer reads a query only when it goes to one of this Mac's resolvers, and a reply
-    /// only when it comes from one (ADR-0006), so the kernel filter copies no others: what a
-    /// program sends to port 53 of some other server stays in the kernel. When the resolvers
-    /// change the filter is rebuilt for the new ones, and their replies name connections.
-    func testTheKernelFilterCopiesOnlyTheResolversQueriesAndReplies() {
-        let resolver = IPAddress(bytes: [192, 168, 1, 1]), newResolver = IPAddress(bytes: [192, 168, 1, 2]), stranger = IPAddress(bytes: [9, 9, 9, 9])
-        let resolvers = OSAllocatedUnfairLock<Set<IPAddress>>(initialState: [resolver])
+    /// On a network this Mac has just joined, its first lookup can leave before the sniffer
+    /// has read the new address and the new resolver. The query is then a packet between two
+    /// addresses it does not know, which has both read again, and the reply names the
+    /// connection that follows. So the kernel filter copies the port-53 traffic of any
+    /// server: built for the resolvers read before, it would drop that query and its reply.
+    func testTheFirstLookupOnANewNetworkNamesItsConnection() {
+        let joined = IPAddress(bytes: [172, 20, 10, 2]), itsResolver = IPAddress(bytes: [9, 9, 9, 9])
+        let network = OSAllocatedUnfairLock(initialState: (address: Self.me, resolver: IPAddress(bytes: [192, 168, 1, 1])))
         let capture = Fed(linkType: PacketCapture.linkEthernet, filtering: true)
         let events = OSAllocatedUnfairLock<[FlowEvent]>(initialState: [])
+        // The interface is not checked while the test runs: only a packet has it read again.
         let sniffer = Sniffer(open: { _ in capture },
                               host: Sniffer.Host(primaryInterface: { "en0" }, hardwareAddress: { _ in Self.first }, gatewayHardwareAddresses: { _ in [] },
-                                                 addresses: { _ in [Self.me] }, resolvers: { resolvers.withLock { $0 } }, interfaceCheckEvery: 0.05),
-                              onEvents: { new in events.withLock { $0 += new.undated } }, onStatus: { _ in })
+                                                 addresses: { _ in [network.withLock { $0.address }] }, resolvers: { [network.withLock { $0.resolver }] },
+                                                 interfaceCheckEvery: 3600, addressCheckEvery: 3600),
+                              onEvents: { new in events.withLock { $0 += new } }, onStatus: { _ in })
         defer { sniffer.stop() }
         sniffer.start()
         // Fed until the filter is in and one opens a flow: a frame fed before is not filtered.
@@ -816,53 +816,15 @@ final class SnifferTests: XCTestCase {
             capture.feed([Self.syn(from: Self.first, port: port)])
             usleep(50_000)
         }
-        capture.feed([Self.syn(from: Self.other, port: 50050), Self.syn(from: Self.first, port: 50051)])
-        XCTAssertTrue(eventually { events.withLock { $0 }.contains(Self.opened(50051)) })
-        XCTAssertFalse(capture.copied.contains(Self.syn(from: Self.other, port: 50050)), "the filter is in front")
+        XCTAssertFalse(events.withLock { $0 }.isEmpty)
+        // A packet has the addresses read again once a second at most, counted from the capture's start.
+        usleep(1_100_000)
 
-        let asked = Self.query(from: Self.me, to: resolver), answered = Self.reply(from: resolver, to: Self.me)
-        let elsewhere = Self.query(from: Self.me, to: stranger), fromElsewhere = Self.reply(from: stranger, to: Self.me)
-        capture.feed([elsewhere, fromElsewhere, asked, answered])
-        XCTAssertTrue(capture.copied.contains(asked), "a query to the resolver is copied")
-        XCTAssertTrue(capture.copied.contains(answered), "and its reply")
-        XCTAssertFalse(capture.copied.contains(elsewhere), "a query to a server that is not a resolver of this Mac's stays in the kernel")
-        XCTAssertFalse(capture.copied.contains(fromElsewhere), "and so does a datagram from port 53 of one")
-
-        // The filter follows the resolvers: fed until a query to the new one is copied.
-        resolvers.withLock { $0 = [newResolver] }
-        let askedAnew = Self.query(from: Self.me, to: newResolver)
-        let deadline = Date().addingTimeInterval(3)
-        while !capture.copied.contains(askedAnew), Date() < deadline {
-            capture.feed([askedAnew])
-            usleep(50_000)
-        }
-        XCTAssertTrue(capture.copied.contains(askedAnew), "a query to the new resolver is copied")
-        let before = capture.copied.count
-        capture.feed([asked, answered])
-        XCTAssertEqual(capture.copied.count, before, "and the old resolver's are no longer")
-        capture.feed([askedAnew, Self.reply(from: newResolver, to: Self.me)])
+        network.withLock { $0 = (joined, itsResolver) }
+        capture.feed([Self.query(from: joined, to: itsResolver), Self.reply(from: itsResolver, to: joined)])
         // Opened long enough ago for the DNS fallback to be due at the next pass.
-        capture.feed([Self.syn(from: Self.first, port: 50060)], secondsAgo: FlowNamer.dnsFallbackAfter + 1)
-        XCTAssertTrue(eventually { events.withLock { $0 }.contains { $0.kind == .named("cdn.example.net", .dns) } }, "the new resolver's reply names a connection")
-    }
-
-    /// A tunnel with many addresses can leave no room in the program for the resolvers. The
-    /// filter then keeps any server's port-53 traffic, as one given no resolvers does, and
-    /// still drops the rest: it does not fall back to copying every packet.
-    func testAProgramTooLongWithTheResolversIsBuiltWithoutThem() {
-        let addresses = (1...50).map { [0xfd, 0] + [UInt8](repeating: 0, count: 13) + [UInt8($0)] }
-        let resolver: [UInt8] = [0xfd, 0] + [UInt8](repeating: 0, count: 13) + [0xfe]
-        XCTAssertNil(CaptureFilter.program(linkType: PacketCapture.linkNull, direction: .sourceAddresses(addresses), resolvers: [resolver]), "too long with the resolver")
-        let tunnel = FakeCapture(linkType: PacketCapture.linkNull)
-        let vpn = Sniffer(open: { _ in tunnel },
-                          host: Sniffer.Host(primaryInterface: { "utun4" }, hardwareAddress: { _ in nil },
-                                             addresses: { _ in Set(addresses.map(IPAddress.init(bytes:))) }, resolvers: { [IPAddress(bytes: resolver)] }),
-                          onEvents: { _ in }, onStatus: { _ in })
-        defer { vpn.stop() }
-        vpn.start()
-        XCTAssertTrue(eventually { tunnel.installed.count == 1 })
-        XCTAssertTrue(tunnel.installed.first == CaptureFilter.program(linkType: PacketCapture.linkNull, direction: .sourceAddresses(addresses)),
-                      "the program for the addresses alone")
+        capture.feed([Self.syn(from: Self.first, address: joined, port: 50060)], secondsAgo: FlowNamer.dnsFallbackAfter + 1)
+        XCTAssertTrue(eventually { events.withLock { $0 }.contains { $0.kind == .named("cdn.example.net", .dns) } })
     }
 
     /// An opener that does not return until the test lets it, as a broker request that is slow

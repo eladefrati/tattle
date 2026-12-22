@@ -9,8 +9,7 @@ import Foundation
 ///   payload, first byte a long header with the fixed bit;
 /// - outbound UDP to port 53 that starts as a standard DNS query with one question (this
 ///   Mac's DNS queries, as `DNS.parseQuery` reads them) and inbound UDP from port 53 (the
-///   replies, which are taken only when they answer one of those queries); of both, where
-///   the program is given this Mac's resolvers, only those to and from one of them.
+///   replies, which are taken only when they answer one of those queries).
 ///
 /// Outbound is told from the interface's own hardware address on Ethernet, and from the
 /// interface's addresses on links without one. A frame from that hardware address which is
@@ -68,9 +67,9 @@ struct CaptureFilter: Equatable, Sendable {
     static let copyingEverything = CaptureFilter(instructions: [Instruction(code: Op.ret | Op.k, jt: 0, jf: 0, k: snapLength)])
 
     /// The program for a link type, or nil for one this filter has no layout for, or when
-    /// so many addresses make it longer than the kernel takes. `resolvers` (4 or 16 bytes
-    /// each) are the servers whose port-53 traffic is kept; with none, any server's is.
-    static func program(linkType: UInt32, direction: Direction, resolvers: [[UInt8]] = []) -> CaptureFilter? {
+    /// so many source addresses make it longer than the kernel takes, in which case
+    /// everything is copied and the parsers do all the dropping.
+    static func program(linkType: UInt32, direction: Direction) -> CaptureFilter? {
         guard let linkLength = linkHeaderLength(linkType) else { return nil }
         if case .hardwareAddress(let mac, _) = direction, mac.count != 6 || linkType != PacketCapture.linkEthernet { return nil }
 
@@ -111,23 +110,13 @@ struct CaptureFilter: Equatable, Sendable {
         a.loadHalfIndexed(at: L + 4)  // UDP length
         emitInitialCheck(&a, firstByte: { $0.loadByteIndexed(at: L + 8) }, accept: accept, drop: drop)
         a.mark(v4query)
-        if !resolvers.isEmpty {
-            let toResolver = a.label()
-            emitAddressMatch(&a, resolvers, family: .v4, at: L + 16, hit: toResolver, miss: drop)
-            a.mark(toResolver)
-        }
         emitQueryCheck(&a, flags: { $0.loadByteIndexed(at: L + 8 + 2) }, questions: { $0.loadHalfIndexed(at: L + 8 + 4) }, accept: accept, drop: drop)
         a.mark(v4in)
         a.loadByte(at: L + 9)
         a.jumpIfEqual(17, nil, else: drop)
         a.loadXHeaderLength(at: L)
         a.loadHalfIndexed(at: L)  // UDP source port
-        if resolvers.isEmpty {
-            a.jumpIfEqual(53, accept, else: drop)
-        } else {
-            a.jumpIfEqual(53, nil, else: drop)
-            emitAddressMatch(&a, resolvers, family: .v4, at: L + 12, hit: accept, miss: drop)
-        }
+        a.jumpIfEqual(53, accept, else: drop)
 
         a.mark(v6)
         let v6out = a.label(), v6in = a.label()
@@ -151,22 +140,12 @@ struct CaptureFilter: Equatable, Sendable {
         a.loadHalf(at: L + 40 + 4)
         emitInitialCheck(&a, firstByte: { $0.loadByte(at: L + 40 + 8) }, accept: accept, drop: drop)
         a.mark(v6query)
-        if !resolvers.isEmpty {
-            let toResolver = a.label()
-            emitAddressMatch(&a, resolvers, family: .v6, at: L + 24, hit: toResolver, miss: drop)
-            a.mark(toResolver)
-        }
         emitQueryCheck(&a, flags: { $0.loadByte(at: L + 40 + 8 + 2) }, questions: { $0.loadHalf(at: L + 40 + 8 + 4) }, accept: accept, drop: drop)
         a.mark(v6in)
         a.loadByte(at: L + 6)
         a.jumpIfEqual(17, nil, else: drop)
         a.loadHalf(at: L + 40)
-        if resolvers.isEmpty {
-            a.jumpIfEqual(53, accept, else: drop)
-        } else {
-            a.jumpIfEqual(53, nil, else: drop)
-            emitAddressMatch(&a, resolvers, family: .v6, at: L + 8, hit: accept, miss: drop)
-        }
+        a.jumpIfEqual(53, accept, else: drop)
 
         a.mark(accept)
         a.ret(snapLength)
@@ -199,26 +178,22 @@ struct CaptureFilter: Equatable, Sendable {
             a.loadHalf(at: 4)
             a.jumpIfEqual(low, drop, else: outbound)
         case .sourceAddresses(let addresses):
-            emitAddressMatch(&a, addresses, family: family, at: family == .v4 ? L + 12 : L + 8, hit: outbound, miss: inbound)
-        }
-    }
-
-    /// Goes to `hit` when the address at `offset` is one of those of `addresses` that are of
-    /// the family, and to `miss` when it is none of them.
-    private static func emitAddressMatch(_ a: inout Assembler, _ addresses: [[UInt8]], family: Family, at offset: UInt32, hit: Assembler.Label, miss: Assembler.Label) {
-        let wanted = family == .v4 ? 4 : 16
-        for address in addresses where address.count == wanted {
-            let next = a.label()
-            for word in 0..<(wanted / 4) {
-                let value = UInt32(address[word * 4]) << 24 | UInt32(address[word * 4 + 1]) << 16
-                    | UInt32(address[word * 4 + 2]) << 8 | UInt32(address[word * 4 + 3])
-                a.loadWord(at: offset + UInt32(word * 4))
-                let last = word == wanted / 4 - 1
-                a.jumpIfEqual(value, last ? hit : nil, else: next)
+            let wanted = family == .v4 ? 4 : 16
+            let offset = family == .v4 ? L + 12 : L + 8
+            let matching = addresses.filter { $0.count == wanted }
+            for address in matching {
+                let miss = a.label()
+                for word in 0..<(wanted / 4) {
+                    let value = UInt32(address[word * 4]) << 24 | UInt32(address[word * 4 + 1]) << 16
+                        | UInt32(address[word * 4 + 2]) << 8 | UInt32(address[word * 4 + 3])
+                    a.loadWord(at: offset + UInt32(word * 4))
+                    let last = word == wanted / 4 - 1
+                    a.jumpIfEqual(value, last ? outbound : nil, else: miss)
+                }
+                a.mark(miss)
             }
-            a.mark(next)
+            a.jump(inbound)
         }
-        a.jump(miss)
     }
 
     /// A holds the UDP length; accepts a datagram that can be a QUIC client Initial.
