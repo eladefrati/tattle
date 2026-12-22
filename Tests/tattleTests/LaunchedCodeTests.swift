@@ -321,6 +321,35 @@ final class LaunchedCodeTests: XCTestCase {
                      "arch under another name runs what its settings name")
     }
 
+    func testAWrapperGivenNoCommandRunsOnlyItsOwnCode() {
+        let commands: [(String, [String])] = [
+            ("/usr/bin/caffeinate", ["-s"]),
+            ("/usr/bin/caffeinate", ["-i", "-t", "60"]),
+            ("/usr/bin/env", []),
+            ("/usr/bin/env", ["-i", "A=1"]),
+            ("/usr/bin/nice", ["-n", "5"]),
+            ("/usr/bin/time", ["-o", "/x/out"]),
+            // arch prints the architecture, or its usage when it is given only options.
+            ("/usr/bin/arch", []),
+            ("/usr/bin/arch", ["-arm64"]),
+            ("/usr/bin/nohup", ["/usr/bin/caffeinate", "-s"]),
+        ]
+        for (program, arguments) in commands {
+            let name = URL(fileURLWithPath: arguments.first { $0.hasPrefix("/usr/bin/") } ?? program).lastPathComponent
+            XCTAssertEqual(signer(program, arguments), .launchItem(applesProgram: name), "\(program) \(arguments)")
+        }
+        let kept = CodeSignature.started(program: "/usr/bin/caffeinate", arguments: ["-s"]) { self.reading($0) }
+        XCTAssertEqual(kept.version, .line, "the line says all there is of what runs")
+        // A command that is named and not located is still not known.
+        XCTAssertNil(signer("/usr/bin/caffeinate", ["-s", "no-such-program-anywhere"]))
+        XCTAssertNil(signer("/usr/bin/env", ["A=1", "bin/agent"]))
+        // script and login start the user's shell, and screen the one in SHELL.
+        XCTAssertNil(signer("/usr/bin/script", ["-q", "/dev/null"]))
+        XCTAssertNil(signer("/usr/bin/login", ["-f", "someone"]))
+        XCTAssertNil(signer("/usr/bin/screen", ["-dmS", "name"]))
+        XCTAssertNil(signer("/x/agent", [], identifiers: ["/x/agent": "com.apple.arch"]), "arch under another name runs what its settings name")
+    }
+
     func testAWrapperChainIsFollowedOnlySoDeep() {
         // The command line's first program counts.
         let chain = { (count: Int) in Array(repeating: "/usr/bin/nohup", count: count) + ["/x/agent"] }

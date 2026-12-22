@@ -197,15 +197,16 @@ enum LaunchedCode: Equatable, Sendable {
         // and whenever it runs under another file name, the architectures and the file that
         // runs come from ARCHPREFERENCE or an archSettings plist, which may name another file
         // than the operand, or none.
-        if identity.name == "arch",
-           URL(fileURLWithPath: program).lastPathComponent != "arch" || !archRunsItsOperand(arguments) {
-            return .undetermined
-        }
+        let isArch = identity.name == "arch"
+        if isArch, URL(fileURLWithPath: program).lastPathComponent != "arch" { return .undetermined }
         guard let grammar = grammar(of: identity.name, in: wrappers) else {
             return running(executable: program, arguments: arguments, identity: identity)
         }
+        // Given no command, some wrappers run only their own code.
+        let alone = grammar.runsItselfWithoutCommand ? LaunchedCode.program(program) : .undetermined
         switch scan(arguments, grammar) {
         case .operand(var index):
+            if isArch, !archRunsItsOperand(arguments) { return .undetermined }
             var search = search
             if grammar.operandsBeforeCommand == .one { index += 1 }
             if grammar.operandsBeforeCommand == .assignments {
@@ -214,9 +215,11 @@ enum LaunchedCode: Equatable, Sendable {
                     index += 1
                 }
             }
-            guard index < arguments.count, let command = located(arguments[index], on: search) else { return .undetermined }
+            guard index < arguments.count else { return alone }
+            guard let command = located(arguments[index], on: search) else { return .undetermined }
             return started(command, Array(arguments[(index + 1)...]), identify, search: search, depth: depth + 1)
-        case .code, .named, .file, .standardInput, .nothing: return .undetermined
+        case .nothing: return alone
+        case .code, .named, .file, .standardInput: return .undetermined
         }
     }
 
@@ -417,6 +420,10 @@ enum LaunchedCode: Equatable, Sendable {
         /// What comes before the command a wrapper runs: `script`'s transcript file, `login`'s
         /// user, `env`'s assignments.
         var operandsBeforeCommand = OperandsBeforeCommand.none
+        /// A wrapper that, given no command, runs only its own code: it holds an assertion,
+        /// prints the environment or the architecture, or its usage. The others start a shell
+        /// the command line does not name (`script`, `login`, `screen`).
+        var runsItselfWithoutCommand = false
     }
 
     private enum Found {
@@ -548,13 +555,15 @@ enum LaunchedCode: Equatable, Sendable {
     /// starting it as a child.
     private static let wrappers: [String: Grammar] = [
         "nohup": Grammar(options: [:]),
-        "nice": Grammar(options: ["-n": .value]),
-        "time": Grammar(options: ["-o": .value]),
-        "caffeinate": Grammar(options: ["-t": .value, "-w": .value]),
+        "nice": Grammar(options: ["-n": .value], runsItselfWithoutCommand: true),
+        "time": Grammar(options: ["-o": .value], runsItselfWithoutCommand: true),
+        "caffeinate": Grammar(options: ["-t": .value, "-w": .value], runsItselfWithoutCommand: true),
         "sandbox-exec": Grammar(options: ["-f": .value, "-n": .value, "-p": .value, "-D": .value]),
-        "arch": Grammar(options: ["-arch": .value, "-d": .value, "-e": .value], grouped: false),
+        "arch": Grammar(options: ["-arch": .value, "-d": .value, "-e": .value], grouped: false, runsItselfWithoutCommand: true),
         // env's -P names where to look for the program, a search that is not followed.
-        "env": Grammar(options: ["-u": .value, "-P": .code, "-C": .value, "-S": .code], operandsBeforeCommand: .assignments),
+        "env": Grammar(
+            options: ["-u": .value, "-P": .code, "-C": .value, "-S": .code], operandsBeforeCommand: .assignments,
+            runsItselfWithoutCommand: true),
         "script": Grammar(options: ["-t": .value, "-T": .value], operandsBeforeCommand: .one),
         "login": Grammar(options: ["-h": .value], operandsBeforeCommand: .one),
         "xcrun": Grammar(options: ["-sdk": .value, "--sdk": .value, "-toolchain": .value, "--toolchain": .value], grouped: false),
