@@ -72,7 +72,9 @@ extension ConnectionRecord: FetchableRecord, MutablePersistableRecord {
     }
 }
 
-/// Connection history: what talked to what, kept for the retention period.
+/// Connection history: what talked to what, kept for the retention period. A write made for one
+/// connection takes its statements from the database's cache, since compiling their SQL can
+/// take as long as running them.
 struct ConnectionStore: Sendable {
     let database: AppDatabase
 
@@ -89,9 +91,8 @@ struct ConnectionStore: Sendable {
     /// it was last seen, so `ended` is the poll that noticed, and `lastSeen` the one before.
     func close(key: String, lastSeen: Date, ended: Date) throws {
         try database.writer.write { db in
-            try db.execute(
-                sql: "UPDATE connection SET lastSeen = ?, ended = ? WHERE key = ? AND ended IS NULL",
-                arguments: [lastSeen, ended, key])
+            try db.cachedStatement(sql: "UPDATE connection SET lastSeen = ?, ended = ? WHERE key = ? AND ended IS NULL")
+                .execute(arguments: [lastSeen, ended, key])
         }
     }
 
@@ -132,18 +133,18 @@ struct ConnectionStore: Sendable {
         }
         try database.writer.write { db in
             let rows = try ConnectionRecord.fetchAll(
-                db,
-                sql: """
+                db.cachedStatement(sql: """
                     SELECT * FROM connection
                     WHERE proto = ? AND localPort = ? AND remotePort = ?
                       AND (remoteAddress = ? OR remoteAddress = '::ffff:' || ?)
                     ORDER BY id DESC
-                    """,
+                    """),
                 arguments: [flow.proto == .tcp ? "tcp" : "udp", flow.localPort, flow.remotePort, flow.remote.text, flow.remote.text])
             guard let id = rows.first(where: {
                 Self.isConnection(of: flow, firstSeen: $0.firstSeen, isOpen: $0.ended == nil, openedAt: openedAt)
             })?.id else { return }
-            try db.execute(sql: "UPDATE connection SET name = ?, nameSource = ? WHERE id = ?", arguments: [name, source, id])
+            try db.cachedStatement(sql: "UPDATE connection SET name = ?, nameSource = ? WHERE id = ?")
+                .execute(arguments: [name, source, id])
         }
     }
 
@@ -159,7 +160,8 @@ struct ConnectionStore: Sendable {
     /// Marks the open row for `key` as this Mac reaching out, once its opening is seen.
     func setOutbound(key: String) throws {
         try database.writer.write { db in
-            try db.execute(sql: "UPDATE connection SET direction = 'outbound' WHERE key = ? AND ended IS NULL", arguments: [key])
+            try db.cachedStatement(sql: "UPDATE connection SET direction = 'outbound' WHERE key = ? AND ended IS NULL")
+                .execute(arguments: [key])
         }
     }
 
@@ -168,8 +170,9 @@ struct ConnectionStore: Sendable {
     func touch(keys: [String], at date: Date) throws {
         guard !keys.isEmpty else { return }
         try database.writer.write { db in
+            let statement = try db.cachedStatement(sql: "UPDATE connection SET lastSeen = ? WHERE key = ? AND ended IS NULL")
             for key in keys {
-                try db.execute(sql: "UPDATE connection SET lastSeen = ? WHERE key = ? AND ended IS NULL", arguments: [date, key])
+                try statement.execute(arguments: [date, key])
             }
         }
     }
