@@ -31,7 +31,7 @@ final class ConnectionStoreTests: XCTestCase {
         XCTAssertEqual(try store.history(processName: "tool").first?.direction, .unknown)
         XCTAssertEqual(try store.history(processName: "Safari").first?.direction, .outbound)
 
-        try store.setOutbound(key: unproven.id)
+        try store.setDirection(.outbound, key: unproven.id)
         XCTAssertEqual(try store.history(processName: "tool").first?.direction, .outbound)
         XCTAssertEqual(try store.knownAddresses(), ["17.1.1.1", "203.0.113.6"])
 

@@ -24,8 +24,8 @@ enum NameSource: String, Sendable {
     }
 }
 
-/// An outbound flow as the socket table also sees it: protocol, local port and peer.
-/// The pid is the socket table's to add.
+/// A flow as the socket table also sees it: protocol, local port and peer. The pid is the
+/// socket table's to add.
 struct FlowKey: Hashable, Sendable {
     let proto: Packet.Proto
     let localPort: UInt16
@@ -40,6 +40,8 @@ struct FlowEvent: Equatable, Sendable {
     enum Kind: Equatable, Sendable {
         /// A connection just started: the moment to read the socket table for its owner.
         case opened
+        /// This Mac answered a peer's SYN with its SYN-ACK: the peer opened the connection.
+        case accepted
         case named(String, NameSource)
         /// Nothing more can name this flow, and why: what the spike could not tell apart.
         case unnamed(Reason)
@@ -99,14 +101,16 @@ struct FlowEvent: Equatable, Sendable {
 
     var key: FlowKey
     var kind: Kind
-    /// When the flow's opening was captured, in seconds since 1970. An outcome carries it as
-    /// its opened event does, so it is the flow's whether or not that event arrives.
+    /// When the flow's opening was captured, or this Mac's answer to a peer's, in seconds
+    /// since 1970. An outcome carries it as its opened event does, so it is the flow's
+    /// whether or not that event arrives.
     var start: Double
 }
 
-/// Turns captured packets into names for connections. Keeps, per flow, only the handshake
-/// bytes until a name is found or ruled out, and of this Mac's DNS queries what their
-/// replies are matched by, until the reply or ten seconds; keeps no packet contents otherwise.
+/// Turns captured packets into names for connections, and says which connections a peer
+/// opened. Keeps, per flow, only the handshake bytes until a name is found or ruled out, and
+/// of this Mac's DNS queries what their replies are matched by, until the reply or ten
+/// seconds; keeps no packet contents otherwise.
 struct FlowNamer: Sendable {
     /// A wire name must arrive within this long, or the DNS map is consulted.
     static let dnsFallbackAfter = 3.0
@@ -130,6 +134,11 @@ struct FlowNamer: Sendable {
     static let queryAwaited = 10.0
     /// The most queries held; the oldest goes first.
     static let queryCapacity = 1024
+    /// The most accepted connections reported in a second. A peer decides how many there are,
+    /// and can open them faster than their events are handled, at the cost of this Mac's own
+    /// flows' events; one past these goes unreported, and the socket table alone says which
+    /// side opened it.
+    static let acceptedPerSecond = 64
 
     private struct Flow {
         var start: Double
@@ -176,6 +185,9 @@ struct FlowNamer: Sendable {
     private var queries = AwaitedQueries()
     private var flows: [FlowKey: Flow] = [:]
     private var flowOrder = ArrivalOrder<FlowKey>()
+    /// The second in which accepted connections are being counted, and how many it has had.
+    private var acceptedSince = 0.0
+    private var acceptedCount = 0
 
     init(localAddresses: Set<IPAddress>, resolvers: Set<IPAddress>, hardwareAddress: [UInt8]? = nil, gatewayAtGroupAddress: Bool = false) {
         local = localAddresses
@@ -301,6 +313,18 @@ struct FlowNamer: Sendable {
                 queries.insert(query.question, for: AwaitedQueries.Key(resolver: p.dst, port: p.srcPort, id: query.id), at: ts)
             }
             return []
+        }
+        // This Mac's SYN-ACK: a peer opened the connection. Read before the peer's scope is,
+        // since a peer that connects in is on this network as often as not. It is no flow of
+        // this Mac's: nothing is kept of it, and nothing will name it.
+        if outbound, p.proto == .tcp, p.tcpFlags & 0x12 == 0x12, !local.contains(p.dst) {
+            if !(acceptedSince...acceptedSince + 1).contains(ts) {
+                acceptedSince = ts
+                acceptedCount = 0
+            }
+            guard acceptedCount < Self.acceptedPerSecond else { return [] }
+            acceptedCount += 1
+            return [FlowEvent(key: FlowKey(proto: .tcp, localPort: p.srcPort, remote: p.dst, remotePort: p.dstPort), kind: .accepted, start: ts)]
         }
         guard outbound, !p.dst.isLocalScope, !local.contains(p.dst) else { return [] }
 

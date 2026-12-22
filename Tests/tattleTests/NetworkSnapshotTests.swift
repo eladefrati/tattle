@@ -939,6 +939,120 @@ final class NetworkSnapshotTests: XCTestCase {
         XCTAssertEqual(try store.history(remoteAddress: "17.1.1.1").first?.direction, .outbound)
     }
 
+    /// A raw-IP capture that hands over the packets it was fed.
+    private final class FedCapture: CaptureSource, @unchecked Sendable {
+        let dataLinkType = PacketCapture.linkRaw
+        private let packets = OSAllocatedUnfairLock<[[UInt8]]>(initialState: [])
+
+        func feed(_ fed: [[UInt8]]) { packets.withLock { $0 += fed } }
+        func install(_ filter: CaptureFilter) throws {}
+        func readPackets(_ handle: (Double, [UInt8]) -> Void) throws {
+            for bytes in packets.withLock({ held in defer { held = [] }; return held }) { handle(Date().timeIntervalSince1970, bytes) }
+            usleep(2_000)
+        }
+    }
+
+    /// A Mac at 192.168.1.5 whose socket table and captured packets the test sets: an
+    /// observer that reads both as the app's does, with a sniffer of its own on the capture.
+    @MainActor
+    private final class Wire {
+        nonisolated static let me: [UInt8] = [192, 168, 1, 5]
+        let capture = FedCapture()
+        let table = OSAllocatedUnfairLock<[SocketEntry]>(initialState: [])
+        let store: ConnectionStore
+        let observer: NetworkObserver
+
+        init() throws {
+            let database = try AppDatabase.inMemory()
+            store = ConnectionStore(database: database)
+            observer = NetworkObserver(
+                store: store, rules: try RuleStore(database: database), settings: try AppSettings(store: SettingsStore(database: database)),
+                socketTable: { [table] in table.withLock { $0 } }, processRecords: { nil },
+                sniffer: { [capture] onEvents, onStatus in
+                    Sniffer(open: { _ in capture },
+                            host: Sniffer.Host(primaryInterface: { "en0" }, hardwareAddress: { _ in nil }, addresses: { _ in [IPAddress(bytes: Wire.me)] }, resolvers: { [] }),
+                            onEvents: onEvents, onStatus: onStatus)
+                })
+        }
+
+        /// A TCP segment this Mac sends, with no payload.
+        nonisolated static func segment(from port: UInt16, to peer: [UInt8], _ peerPort: UInt16, flags: UInt8) -> [UInt8] {
+            [0x45, 0, 0, 40, 0, 0, 0, 0, 64, 6, 0, 0] + me + peer
+                + [UInt8(port >> 8), UInt8(port & 0xff), UInt8(peerPort >> 8), UInt8(peerPort & 0xff), 0, 0, 0, 1, 0, 0, 0, 0, 0x50, flags, 0xff, 0xff, 0, 0, 0, 0]
+        }
+
+        nonisolated static func socket(localPort: UInt16, remote: String, _ remotePort: UInt16) -> SocketEntry {
+            SocketEntry(proto: .tcp, isIPv6: false, localAddress: "192.168.1.5", localPort: localPort, remoteAddress: remote, remotePort: remotePort,
+                        tcpState: SocketEntry.tcpEstablished, pid: 9_000_071, effectivePid: 0, uid: 501)
+        }
+
+        /// Feeds the packets, and after them a SYN to a public address, and waits until that
+        /// SYN's opening has been taken in: what the packets before it said has been, by then.
+        func capture(_ packets: [[UInt8]]) async throws {
+            let before = observer.held.openings
+            capture.feed(packets + [Self.segment(from: UInt16(40000 + before), to: [17, 1, 1, 1], 443, flags: 0x02)])
+            let deadline = Date().addingTimeInterval(10)
+            while observer.held.openings == before, Date() < deadline { try await Task.sleep(for: .milliseconds(1)) }
+            XCTAssertEqual(observer.held.openings, before + 1, "the capture was not read")
+        }
+
+        /// A reading of the table as it is now, folded in: one asked for while another runs
+        /// is made after it, and not waited for.
+        func read() async throws {
+            let asked = Date()
+            while (observer.snapshot?.takenAt ?? .distantPast) < asked, Date() < asked.addingTimeInterval(10) {
+                await observer.poll()
+                try await Task.sleep(for: .milliseconds(1))
+            }
+        }
+
+        func row(localPort: UInt16) throws -> LiveConnection {
+            try XCTUnwrap(observer.snapshot?.connections.first { $0.connection.localPort == localPort })
+        }
+    }
+
+    /// A program that listens on a port of its own choosing for one connection, then closes
+    /// the listener, leaves a socket on a port from the ephemeral range with no listener on
+    /// it: it read as this Mac connecting out, and its peer as an address this Mac reached.
+    /// The SYN-ACK this Mac sent for it says the peer connected in.
+    @MainActor
+    func testASocketThisMacAnsweredASYNForCameIn() async throws {
+        let wire = try Wire()
+        wire.observer.start(every: .seconds(86400))
+        defer { wire.observer.stop() }
+        try await wire.read()
+        try await wire.capture([Wire.segment(from: 50000, to: [192, 168, 1, 20], 51000, flags: 0x12)])
+
+        wire.table.withLock { $0 = [Wire.socket(localPort: 50000, remote: "192.168.1.20", 51000)] }
+        try await wire.read()
+        let row = try wire.row(localPort: 50000)
+        XCTAssertEqual(row.connection.direction, .inbound)
+        XCTAssertFalse(row.isNew, "a peer that connected in is not an address this Mac reached")
+        XCTAssertEqual(try wire.store.history(remoteAddress: "192.168.1.20").map(\.direction), [.inbound])
+    }
+
+    /// The same, where the socket table showed the socket before the SYN-ACK's word arrived:
+    /// the row, its history and what counts as reached are put right.
+    @MainActor
+    func testASYNAnsweredSettlesARowAlreadyShown() async throws {
+        let wire = try Wire()
+        wire.table.withLock { $0 = [Wire.socket(localPort: 50000, remote: "192.168.1.20", 51000)] }
+        wire.observer.start(every: .seconds(86400))
+        defer { wire.observer.stop() }
+        try await wire.read()
+        XCTAssertEqual(try wire.row(localPort: 50000).connection.direction, .outbound, "the local port is all there is to go by")
+
+        try await wire.capture([Wire.segment(from: 50000, to: [192, 168, 1, 20], 51000, flags: 0x12)])
+        let row = try wire.row(localPort: 50000)
+        XCTAssertEqual(row.connection.direction, .inbound)
+        XCTAssertFalse(row.isNew)
+        XCTAssertEqual(try wire.store.history(remoteAddress: "192.168.1.20").map(\.direction), [.inbound])
+
+        wire.table.withLock { $0.append(Wire.socket(localPort: 50001, remote: "192.168.1.20", 443)) }
+        try await wire.read()
+        XCTAssertTrue(try wire.row(localPort: 50001).isNew, "this Mac connecting to that peer is still a first contact")
+    }
+
     /// A first-contact row says what the knowledge base holds of its destination, and stays
     /// alive under the detail where an answer is kept, confirmed or forgotten. Each of those
     /// must make it look again: otherwise it goes on showing a forgotten answer.

@@ -395,6 +395,17 @@ struct NetworkSnapshot: Equatable, Sendable {
         connections[index].isNew = isNew
         return true
     }
+
+    /// Settles a row as a peer connecting in, once this Mac's SYN-ACK for it is seen: no
+    /// first contact, whatever its local port made of it. Returns false when no row is that
+    /// connection.
+    mutating func confirmInbound(id: String) -> Bool {
+        guard let index = connections.firstIndex(where: { $0.id == id }) else { return false }
+        connections[index].connection.direction = .inbound
+        connections[index].isNew = false
+        return true
+    }
+
     func group(id: String) -> ConnectionGroup? { groups.first { $0.id == id } }
 
     /// Puts the sniffer's outcome on the flow's row. Returns false when no row is the flow's

@@ -230,6 +230,7 @@ final class NetworkObserver {
             Log.app.error("connection name write failed: \(error, privacy: .public)")
         }
         for event in events where event.kind == .opened { confirmOutbound(event.key, openedAt: now) }
+        for event in events where event.kind == .accepted { confirmInbound(event.key, acceptedAt: Date(timeIntervalSince1970: event.start)) }
         if events.contains(where: { $0.kind == .opened }) { schedulePromptPoll() }
     }
 
@@ -242,7 +243,24 @@ final class NetworkObserver {
             let isNew = LiveConnection.isFirstContact(connection, known: &known)
             if var snapshot, snapshot.confirmOutbound(id: connection.id, isNew: isNew) { self.snapshot = snapshot }
             do {
-                try store.setOutbound(key: connection.id)
+                try store.setDirection(.outbound, key: connection.id)
+            } catch {
+                Log.app.error("connection direction write failed: \(error, privacy: .public)")
+            }
+        }
+    }
+
+    /// A seen SYN-ACK of this Mac's settles as inbound a connection the socket table already
+    /// showed, which its local port alone may have read as this Mac reaching out. A row that
+    /// was a first contact for that gives the mark up, and its address is no longer one this
+    /// Mac reached. One a reading has yet to publish is left to that reading.
+    func confirmInbound(_ flow: FlowKey, acceptedAt: Date) {
+        for connection in tracker.confirmInbound(flow: flow, acceptedAt: acceptedAt) {
+            guard var snapshot, let row = snapshot.connection(id: connection.id), snapshot.confirmInbound(id: connection.id) else { continue }
+            self.snapshot = snapshot
+            if row.isNew { known.remove(connection.wireAddress) }
+            do {
+                try store.setDirection(.inbound, key: connection.id)
             } catch {
                 Log.app.error("connection direction write failed: \(error, privacy: .public)")
             }
@@ -408,10 +426,11 @@ final class NetworkObserver {
 
     /// Takes one reading of the table, with the owners resolved for it, into the tracker, the
     /// history and the snapshot. An opening seen while the reading was made settles its
-    /// connection here, as one seen before it does (`PendingNames.openingSeen`). A pid whose
-    /// connections all closed is forgotten.
+    /// connection here, as one seen before it does (`PendingNames.openingSeen`), and so does
+    /// this Mac's answer to a peer's. A pid whose connections all closed is forgotten.
     private func fold(entries: [SocketEntry], resolved: [Int32: ConnectionOwner], readAgain: [Int32: Int], now: Date) {
-        let changes = tracker.update(entries: entries, at: now, outboundSeen: { names.openingSeen($0, at: now) })
+        let changes = tracker.update(entries: entries, at: now, outboundSeen: { names.openingSeen($0, at: now) },
+                                     inboundSeen: { names.acceptedSeen($0, at: now) })
         owners.merge(resolved) { _, new in new }
         ownersToReadAgain = readAgain
 

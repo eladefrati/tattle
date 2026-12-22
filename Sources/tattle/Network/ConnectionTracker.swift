@@ -7,7 +7,8 @@ struct Connection: Equatable, Sendable, Identifiable {
         /// This Mac's SYN or QUIC Initial was seen leaving, or no listener claims a socket on
         /// an ephemeral local port.
         case outbound
-        /// The socket sits on a listener's endpoint: it was accepted.
+        /// This Mac's SYN-ACK was seen leaving, or the socket sits on a listener's endpoint:
+        /// it was accepted.
         case inbound
         /// None of those: nothing is claimed about which side connected.
         case unknown
@@ -178,8 +179,10 @@ struct ConnectionTracker: Sendable {
     /// Folds one reading of the table in. On the first reading every connection is
     /// pre-existing: it was there before Tattle looked. `outboundSeen` says whether this Mac
     /// was just seen opening a flow, which settles a new connection's direction over any
-    /// listener on its port.
-    mutating func update(entries: [SocketEntry], at now: Date = Date(), outboundSeen: (String) -> Bool = { _ in false }) -> Changes {
+    /// listener on its port. `inboundSeen` says whether it was just seen answering a peer
+    /// that opened one, which settles it over the port's range.
+    mutating func update(entries: [SocketEntry], at now: Date = Date(), outboundSeen: (String) -> Bool = { _ in false },
+                         inboundSeen: (String) -> Bool = { _ in false }) -> Changes {
         var changes = Changes()
         var seen = Set<String>()
         let listeners = TCPListeners(entries)
@@ -205,9 +208,10 @@ struct ConnectionTracker: Sendable {
                     firstSeen: now, lastSeen: now, ended: nil, preExisting: !hasPolled)
                 // macOS gives a connecting socket a port from the ephemeral range, so with no
                 // listener on it the port stands in for a SYN Tattle did not see. An accepted
-                // socket whose listener on such a port has closed reads wrongly here.
+                // socket whose listener on such a port has closed reads wrongly here, unless
+                // this Mac's SYN-ACK for it was seen.
                 connection.direction = outboundSeen(connection.flowKey) ? .outbound
-                    : listeners.accepted(entry) ? .inbound
+                    : inboundSeen(connection.flowKey) || listeners.accepted(entry) ? .inbound
                     : entry.localPort >= PortItem.ephemeralStart ? .outbound
                     : .unknown
                 live[key] = connection
@@ -227,10 +231,20 @@ struct ConnectionTracker: Sendable {
     /// on its port said: the event can arrive after the poll that first showed the socket.
     /// Returns the connections it changed.
     mutating func confirmOutbound(flow: FlowKey, openedAt: Date) -> [Connection] {
+        settle(.outbound, flow: flow, openedAt: openedAt)
+    }
+
+    /// Settles as inbound the live connection a seen SYN-ACK belongs to, whatever its local
+    /// port said, for the same reason. Returns the connections it changed.
+    mutating func confirmInbound(flow: FlowKey, acceptedAt: Date) -> [Connection] {
+        settle(.inbound, flow: flow, openedAt: acceptedAt)
+    }
+
+    private mutating func settle(_ direction: Connection.Direction, flow: FlowKey, openedAt: Date) -> [Connection] {
         var changed: [Connection] = []
-        for (key, var connection) in live where connection.flowKey == flow.text && connection.direction != .outbound
+        for (key, var connection) in live where connection.flowKey == flow.text && connection.direction != direction
             && ConnectionStore.isConnection(of: flow, firstSeen: connection.firstSeen, isOpen: connection.isOpen, openedAt: openedAt) {
-            connection.direction = .outbound
+            connection.direction = direction
             live[key] = connection
             changed.append(connection)
         }

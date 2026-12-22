@@ -170,11 +170,13 @@ struct ConnectionStore: Sendable {
         }
     }
 
-    /// Marks the open row for `key` as this Mac reaching out, once its opening is seen.
-    func setOutbound(key: String) throws {
+    /// Puts on the open row for `key` the direction a packet settled after the row was
+    /// written: this Mac reaching out, once its opening is seen, or a peer connecting in,
+    /// once this Mac's answer is.
+    func setDirection(_ direction: Connection.Direction, key: String) throws {
         try database.writer.write { db in
-            try db.cachedStatement(sql: "UPDATE connection SET direction = 'outbound' WHERE key = ? AND ended IS NULL")
-                .execute(arguments: [key])
+            try db.cachedStatement(sql: "UPDATE connection SET direction = ? WHERE key = ? AND ended IS NULL")
+                .execute(arguments: [direction.rawValue, key])
         }
     }
 

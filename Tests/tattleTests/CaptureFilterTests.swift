@@ -78,6 +78,8 @@ final class CaptureFilterTests: XCTestCase {
         XCTAssertEqual(run(ethernet(from: mac, ipv6(from: myV6, to: peerV6, proto: 6, tcp(flags: 0x02, payload: 0)))), snap)
         XCTAssertEqual(run(ethernet(from: mac, ipv6(from: myV6, to: peerV6, proto: 6, tcp(flags: 0x10, payload: 0)))), 0)
         XCTAssertEqual(run(ethernet(from: mac, ipv6(from: myV6, to: peerV6, proto: 6, tcp(flags: 0x18, payload: 1)))), snap)
+        XCTAssertEqual(run(ethernet(from: mac, ipv4(from: myV4, to: peerV4, proto: 6, tcp(flags: 0x12, payload: 0)))), snap, "this Mac's SYN-ACK, which says a peer connected in")
+        XCTAssertEqual(run(ethernet(from: mac, ipv6(from: myV6, to: peerV6, proto: 6, tcp(flags: 0x12, payload: 0)))), snap)
 
         // Inbound TCP, the download case: dropped whatever it carries.
         XCTAssertEqual(run(ethernet(from: otherMac, ipv4(from: peerV4, to: myV4, proto: 6, tcp(flags: 0x18, payload: 1400)))), 0)

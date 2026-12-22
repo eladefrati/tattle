@@ -3,8 +3,8 @@ import Foundation
 /// A kernel packet filter (classic BPF, net/bpf.h) that keeps only what the parsers
 /// read, so a download is dropped in the kernel instead of copied into the app:
 ///
-/// - outbound TCP SYNs and outbound TCP segments carrying payload (the ClientHello,
-///   the HTTP request line);
+/// - outbound TCP SYNs, this Mac's answers to a peer's among them (a SYN-ACK), and outbound
+///   TCP segments carrying payload (the ClientHello, the HTTP request line);
 /// - outbound UDP datagrams that can be a QUIC client Initial: at least 1200 bytes of
 ///   payload, first byte a long header with the fixed bit;
 /// - outbound UDP to port 53 that starts as a standard DNS query with one question (this

@@ -17,6 +17,29 @@ final class FlowNamerTests: XCTestCase {
         Packet(src: src ?? me, dst: dst ?? peer, srcPort: srcPort, dstPort: dstPort, proto: .udp, tcpFlags: 0, tcpSeq: 0, payload: payload[...])
     }
 
+    /// This Mac's SYN-ACK says a peer opened the connection, wherever the peer is. It is no
+    /// flow of this Mac's. A peer decides how many there are, so a second tells of no more
+    /// than `acceptedPerSecond`.
+    func testThisMacsSYNACKSaysAPeerOpenedTheConnection() {
+        var n = namer()
+        let lan = IPAddress(bytes: [192, 168, 1, 20])
+        func accepted(_ remote: IPAddress, _ port: UInt16, at start: Double) -> FlowEvent {
+            FlowEvent(key: FlowKey(proto: .tcp, localPort: 50000, remote: remote, remotePort: port), kind: .accepted, start: start)
+        }
+        XCTAssertEqual(n.observe(tcp(to: lan, port: 51000, flags: 0x12, seq: 1), at: t0), [accepted(lan, 51000, at: t0)], "a peer on this network")
+        XCTAssertEqual(n.observe(tcp(to: peer, port: 51000, flags: 0x12, seq: 1), at: t0), [accepted(peer, 51000, at: t0)], "a peer on the internet")
+        XCTAssertEqual(n.observe(tcp(to: lan, port: 51000, flags: 0x12, seq: 1), at: t0 + 1), [accepted(lan, 51000, at: t0 + 1)], "sent again")
+        XCTAssertEqual(n.flowCount, 0)
+        XCTAssertEqual(n.observe(tcp(from: lan, to: me, port: 50000, flags: 0x12, seq: 1), at: t0), [], "a peer's SYN-ACK answers this Mac")
+        XCTAssertEqual(n.observe(tcp(to: me, port: 51000, flags: 0x12, seq: 1), at: t0), [], "to this Mac's own address")
+
+        var told = 0
+        for port in 0..<UInt16(2 * FlowNamer.acceptedPerSecond) { told += n.observe(tcp(to: lan, port: 52000 + port, flags: 0x12, seq: 1), at: t0 + 10).count }
+        XCTAssertEqual(told, FlowNamer.acceptedPerSecond, "no more in one second")
+        XCTAssertEqual(n.observe(tcp(flags: 0x02, seq: 1000), at: t0 + 10), [FlowEvent(key: tcpKey, kind: .opened, start: t0 + 10)], "this Mac's own flows are told as before")
+        XCTAssertEqual(n.observe(tcp(to: lan, port: 60000, flags: 0x12, seq: 1), at: t0 + 11.5), [accepted(lan, 60000, at: t0 + 11.5)], "the next second's are told")
+    }
+
     private var tcpKey: FlowKey { FlowKey(proto: .tcp, localPort: 50000, remote: peer, remotePort: 443) }
     private var udpKey: FlowKey { FlowKey(proto: .udp, localPort: 50000, remote: peer, remotePort: 443) }
 

@@ -197,6 +197,33 @@ final class ConnectionTrackerTests: XCTestCase {
         XCTAssertEqual(tracker.live["500:tcp/22>17.1.1.1:443"]?.direction, .outbound, "a later reading keeps it")
     }
 
+    /// A listener on a port it was given from the ephemeral range, closed once it has accepted
+    /// one connection, is gone by the time the accepted socket is read: the port alone would
+    /// say this Mac connected. Its SYN-ACK says the peer did.
+    func testASeenSYNACKMakesAConnectionInboundOverAnEphemeralLocalPort() throws {
+        var tracker = ConnectionTracker()
+        let opened = tracker.update(entries: [tcp(500, 50000, "192.168.1.20", 51000), tcp(600, 22, "192.168.1.21", 51000)], at: t0,
+                                    inboundSeen: { $0 == "tcp/50000>192.168.1.20:51000" || $0 == "tcp/22>192.168.1.21:51000" }).opened
+        XCTAssertEqual(opened.map(\.direction), [.inbound, .inbound], "and where a port below the range said nothing")
+        var known = Set<String>()
+        XCTAssertFalse(LiveConnection.isFirstContact(try XCTUnwrap(opened.first), known: &known), "a peer that connected in is not an address reached")
+    }
+
+    /// The SYN-ACK's event can arrive after the poll that first showed the socket.
+    func testASeenSYNACKSettlesARowAlreadyShown() {
+        var tracker = ConnectionTracker()
+        let entries = [tcp(500, 50000, "192.168.1.20", 51000), tcp(600, 50001, "192.168.1.21", 51000)]
+        _ = tracker.update(entries: entries, at: t0)
+        func flow(_ port: UInt16, _ last: UInt8) -> FlowKey { FlowKey(proto: .tcp, localPort: port, remote: IPAddress(bytes: [192, 168, 1, last]), remotePort: 51000) }
+        XCTAssertEqual(tracker.live["500:tcp/50000>192.168.1.20:51000"]?.direction, .outbound, "the port's range, until then")
+        XCTAssertEqual(tracker.confirmInbound(flow: flow(50000, 20), acceptedAt: t0 + 1).map(\.id), ["500:tcp/50000>192.168.1.20:51000"])
+        XCTAssertEqual(tracker.live["500:tcp/50000>192.168.1.20:51000"]?.direction, .inbound)
+        XCTAssertTrue(tracker.confirmInbound(flow: flow(50000, 20), acceptedAt: t0 + 1).isEmpty, "already settled")
+        XCTAssertTrue(tracker.confirmInbound(flow: flow(50001, 21), acceptedAt: t0 + 60).isEmpty, "an older connection on the four-tuple")
+        _ = tracker.update(entries: entries, at: t0 + 2)
+        XCTAssertEqual(tracker.live["500:tcp/50000>192.168.1.20:51000"]?.direction, .inbound, "a later reading keeps it")
+    }
+
     func testDuplicateRecordsCountOnce() {
         var tracker = ConnectionTracker()
         let entry = tcp(100, 50000, "17.1.1.1")

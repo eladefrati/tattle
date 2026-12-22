@@ -23,6 +23,36 @@ final class ConnectionNameTests: XCTestCase {
         XCTAssertFalse(table.openingSeen(key.text, at: t0 + 10))
     }
 
+    /// A four-tuple's latest word is the connection on it now: an accepted connection ends
+    /// what was held of one this Mac opened there, and the other way round.
+    func testPendingNamesSaysWhetherAPeerWasJustSeenConnecting() {
+        var table = PendingNames()
+        let key = FlowKey(proto: .tcp, localPort: 50000, remote: IPAddress(bytes: [192, 168, 1, 20]), remotePort: 51000)
+        func take(_ kind: FlowEvent.Kind, at date: Date) {
+            _ = table.apply([FlowEvent(key: key, kind: kind, start: date.timeIntervalSince1970)], at: date, kind: { _, _ in .destination })
+        }
+        XCTAssertFalse(table.acceptedSeen(key.text, at: t0))
+        take(.opened, at: t0 - 60)
+        take(.named("earlier.example", .sni), at: t0 - 60)
+        take(.accepted, at: t0)
+        XCTAssertTrue(table.acceptedSeen(key.text, at: t0 + 2))
+        XCTAssertFalse(table.acceptedSeen(key.text, at: t0 + 10))
+        XCTAssertNil(table.outcome(for: key.text), "the name of the connection this Mac opened there is not the peer's")
+        take(.opened, at: t0 + 1)
+        XCTAssertFalse(table.acceptedSeen(key.text, at: t0 + 2))
+        XCTAssertTrue(table.openingSeen(key.text, at: t0 + 2))
+        take(.accepted, at: t0 + 2)
+        XCTAssertFalse(table.openingSeen(key.text, at: t0 + 2))
+
+        for number in 0..<(2 * PendingNames.capacity) {
+            let other = FlowKey(proto: .tcp, localPort: 50000, remote: IPAddress(bytes: [192, 168, UInt8(number >> 8), UInt8(number & 0xff)]), remotePort: 51000)
+            _ = table.apply([FlowEvent(key: other, kind: .accepted, start: t0.timeIntervalSince1970)], at: t0 + 3 + Double(number) / 1000, kind: { _, _ in .destination })
+            XCTAssertLessThanOrEqual(table.acceptedCount, PendingNames.capacity)
+        }
+        table.prune(now: t0 + 3 + PendingNames.keepFor + 60, keeping: [])
+        XCTAssertEqual(table.acceptedCount, 0)
+    }
+
     func testFlowKeyMatchesWhatTheSnifferSees() {
         XCTAssertEqual(connection("17.253.144.10").flowKey, "tcp/50000>17.253.144.10:443")
         XCTAssertEqual(connection("2606:4700::1111", v6: true, proto: .udp).flowKey, "udp/50000>2606:4700::1111:443")

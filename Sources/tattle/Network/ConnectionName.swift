@@ -46,15 +46,18 @@ enum NameOutcome: Equatable, Sendable {
 /// `capacity` newer ones have arrived.
 struct PendingNames: Equatable, Sendable {
     static let keepFor: TimeInterval = 300
-    /// The most outcomes held, and the most openings. Every flow the sniffer reports adds one
-    /// of each, whether or not a connection ever claims it; past this many the oldest quarter
-    /// goes, an open connection's among them.
+    /// The most outcomes held, the most openings, and the most accepted connections. Every
+    /// flow the sniffer reports adds one of each of the first two, whether or not a connection
+    /// ever claims it; past this many the oldest quarter goes, an open connection's among them.
     static let capacity = 4096
 
     /// Each flow's outcome, when it arrived, and when the flow opened.
     private var names: [String: (outcome: NameOutcome, at: Date, openedAt: Date)] = [:]
     /// When each flow's opened event arrived.
     private var opened: [String: Date] = [:]
+    /// When each flow's accepted event arrived. A flow is in one of the two at most: the
+    /// later event is the connection now on its four-tuple.
+    private var accepted: [String: Date] = [:]
 
     init() {}
 
@@ -91,12 +94,17 @@ struct PendingNames: Equatable, Sendable {
         opened[flowKey].map { now.timeIntervalSince($0) < ConnectionStore.openedSlack } ?? false
     }
 
+    /// Whether this Mac was just seen answering a peer that opened the flow, its SYN-ACK.
+    func acceptedSeen(_ flowKey: String, at now: Date) -> Bool {
+        accepted[flowKey].map { now.timeIntervalSince($0) < ConnectionStore.openedSlack } ?? false
+    }
+
     /// Takes in the sniffer's events and returns the outcomes among them, in order, with when
     /// their flow opened, for the caller to put on rows and history. That is the start the
     /// outcome carries, not when an opened event arrived here: one may never arrive, and the
     /// one held may be an earlier connection's. `kind` says what a name from a given source
-    /// is. An opened flow drops what its key held: that was an earlier connection on a reused
-    /// local port.
+    /// is. An opened flow, or one a peer opened, drops what its key held: that was an earlier
+    /// connection on a reused local port.
     mutating func apply(_ events: [FlowEvent], at date: Date, kind: (String, NameSource) -> ConnectionName.Kind) -> [(flow: FlowKey, outcome: NameOutcome, openedAt: Date)] {
         var outcomes: [(flow: FlowKey, outcome: NameOutcome, openedAt: Date)] = []
         for event in events {
@@ -104,8 +112,15 @@ struct PendingNames: Equatable, Sendable {
             switch event.kind {
             case .opened:
                 names[event.key.text] = nil
+                accepted[event.key.text] = nil
                 opened[event.key.text] = date
                 if opened.count > Self.capacity { opened = Self.newest(opened) { $0 } }
+                continue
+            case .accepted:
+                names[event.key.text] = nil
+                opened[event.key.text] = nil
+                accepted[event.key.text] = date
+                if accepted.count > Self.capacity { accepted = Self.newest(accepted) { $0 } }
                 continue
             case .named(let text, let source):
                 outcome = .named(ConnectionName(name: text, source: source, kind: kind(text, source)))
@@ -122,8 +137,10 @@ struct PendingNames: Equatable, Sendable {
     mutating func prune(now: Date, keeping open: Set<String>) {
         names = names.filter { open.contains($0.key) || now.timeIntervalSince($0.value.at) < Self.keepFor }
         opened = opened.filter { open.contains($0.key) || now.timeIntervalSince($0.value) < Self.keepFor }
+        accepted = accepted.filter { open.contains($0.key) || now.timeIntervalSince($0.value) < Self.keepFor }
     }
 
     var count: Int { names.count }
     var openingCount: Int { opened.count }
+    var acceptedCount: Int { accepted.count }
 }

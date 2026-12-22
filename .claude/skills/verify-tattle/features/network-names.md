@@ -47,7 +47,8 @@ there is no name. History keeps the outcome: `name` and `nameSource` (`sni`, `qu
 - `net-direction`: a connection states a direction on the first of these that holds. Outbound:
   this Mac's SYN or QUIC Initial was seen leaving, which needs packet access and a destination
   the sniffer follows; the detail is headed `<app> to <name>`, with `Destination` and `First
-  contact`. Inbound: the socket sits on a listener's endpoint of its own family; a grey
+  contact`. Inbound: this Mac's SYN-ACK was seen leaving, which needs packet access, or the
+  socket sits on a listener's endpoint of its own family; a grey
   `incoming` tag, `<app> from <peer>`, `From` and `To port`. Outbound again: a local port of
   49152 or above, macOS's ephemeral range, which needs no packet access. Otherwise neither is
   claimed: `<app> with <peer>`, `Peer` and `Local port`, no `new`, no `First contact`, and the
@@ -186,6 +187,10 @@ Preconditions:
   nc` is headed `<terminal> from $IP:<port>`, with `From`, `To port 18091`, `Reach this
   network` and no `First contact`. An `ssh` held from another Mac over Tailscale reads the
   same in the row `sshd-session: <login>@notty`: `incoming`, `To port 22`, `Reach this network`.
+  With packet access the SYN-ACK tells it too, for a listener that is gone: `nc -l 50123`
+  (no `-k`, a port of 49152 or above) on the Mac running Tattle, and `nc <its address> 50123`
+  from another machine, since a connection from the Mac itself is not on the capture's
+  interface. The row reads `incoming` with no `new`, and `direction` is `inbound`.
 
 ## Gotchas
 
@@ -228,6 +233,11 @@ Preconditions:
   `rapportd from 192.168.x.y:55421`, on a high port, among 128 sockets its listener claims.
   Listeners by family and a seen opening arriving after the row rest on unit tests. The `nc`
   pair over Tailscale does not connect on the development Mac.
+- This Mac's SYN-ACK settling a connection as inbound has not been read in the app: it rests
+  on the unit tests, a SYN-ACK packet through a sniffer to the row and its history, seen before
+  the socket (`testASocketThisMacAnsweredASYNForCameIn`) and after the row was shown
+  (`testASYNAnsweredSettlesARowAlreadyShown`), and on `CaptureFilterTests` for the kernel
+  filter keeping the packet.
 - A host's prompt with no direction proven 2026-11-08 on the test Mac, run `2026-11-08T232714`
   (commit `ace1ec6`): `Ghostty to 100.x.y.z:18091` shows `Destination` and `First contact`,
   and the recorded prompt's `facts` are `Protocol`, `Reach` and `Since`. Copy in the development
