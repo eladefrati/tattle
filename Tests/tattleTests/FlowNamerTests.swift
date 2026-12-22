@@ -153,10 +153,10 @@ final class FlowNamerTests: XCTestCase {
         longer.uncaptured = record.count - 40
         XCTAssertEqual(overlap.observe(longer, at: t0 + 0.1), [FlowEvent(key: tcpKey, kind: .unnamed(.gap))])
 
-        // A SYN sent again without its data starts over, and the data comes after it.
+        // A SYN sent again without its data opens nothing, and the data comes after it.
         var again = namer()
         XCTAssertEqual(again.observe(tcp(flags: 0x02, seq: 1000, Array(record.prefix(40))), at: t0), [opened])
-        XCTAssertEqual(again.observe(tcp(flags: 0x02, seq: 1000), at: t0 + 1), [opened])
+        XCTAssertEqual(again.observe(tcp(flags: 0x02, seq: 1000), at: t0 + 1), [])
         XCTAssertEqual(again.observe(tcp(flags: 0x18, seq: 1001, record), at: t0 + 1.1), [named])
 
         // A SYN cut by the snap length before the name says so, as any segment does.
@@ -169,6 +169,35 @@ final class FlowNamerTests: XCTestCase {
         let key = FlowKey(proto: .tcp, localPort: 50000, remote: peer, remotePort: 80)
         XCTAssertEqual(http.observe(tcp(port: 80, flags: 0x02, seq: 1, Array("GET / HTTP/1.1\r\nHost: example.org\r\n\r\n".utf8)), at: t0),
                        [FlowEvent(key: key, kind: .opened), FlowEvent(key: key, kind: .named("example.org", .http))])
+    }
+
+    /// A SYN that gets no answer is sent again under its sequence number. That is the same
+    /// connection: it opens nothing, what the flow has read stands, and the flow's time
+    /// still counts from the first one. A SYN under another number is a new connection.
+    func testASYNSentAgainIsTheSameConnection() {
+        let record = clientHelloRecord
+        let opened = FlowEvent(key: tcpKey, kind: .opened)
+        let named = FlowEvent(key: tcpKey, kind: .named("example.com", .sni))
+
+        var whole = namer()
+        XCTAssertEqual(whole.observe(tcp(flags: 0x02, seq: 1000, record), at: t0), [opened, named])
+        XCTAssertEqual(whole.observe(tcp(flags: 0x02, seq: 1000), at: t0 + 1), [], "sent again without its data")
+        XCTAssertEqual(whole.observe(tcp(flags: 0x18, seq: 1001 + UInt32(record.count), [0x17, 3, 3, 0, 1, 0]), at: t0 + 1.1), [], "what follows is no gap")
+
+        var part = namer()
+        XCTAssertEqual(part.observe(tcp(flags: 0x02, seq: 1000, Array(record.prefix(40))), at: t0), [opened])
+        XCTAssertEqual(part.observe(tcp(flags: 0x02, seq: 1000), at: t0 + 1), [])
+        XCTAssertEqual(part.observe(tcp(flags: 0x18, seq: 1041, Array(record.dropFirst(40))), at: t0 + 1.1), [named], "the bytes read from the first one are kept")
+
+        var unanswered = namer()
+        XCTAssertEqual(unanswered.observe(tcp(flags: 0x02, seq: 1000), at: t0), [opened])
+        for second in [1.0, 3, 7, 15] { XCTAssertEqual(unanswered.observe(tcp(flags: 0x02, seq: 1000), at: t0 + second), []) }
+        XCTAssertEqual(unanswered.expire(now: t0 + FlowNamer.finalizeAfter), [FlowEvent(key: tcpKey, kind: .unnamed(.timeout))], "counted from the first SYN")
+
+        var reused = namer()
+        XCTAssertEqual(reused.observe(tcp(flags: 0x02, seq: 1000, record), at: t0), [opened, named])
+        XCTAssertEqual(reused.observe(tcp(flags: 0x02, seq: 9000), at: t0 + 1), [opened], "another number: a new connection on the port")
+        XCTAssertEqual(reused.observe(tcp(flags: 0x18, seq: 9001, record), at: t0 + 1.1), [named])
     }
 
     func testNotAHandshakeAndTimeoutAreReported() {
@@ -636,16 +665,16 @@ final class FlowNamerTests: XCTestCase {
         let total = FlowNamer.flowCapacity + 10
         for i in 0..<total {
             _ = n.observe(packet(i, flags: 0x02, seq: 1), at: t0 + Double(i) / 10_000)
-            if i == FlowNamer.flowCapacity / 2 { _ = n.observe(packet(0, flags: 0x02, seq: 1), at: t0 + Double(i) / 10_000) }
+            if i == FlowNamer.flowCapacity / 2 { _ = n.observe(packet(0, flags: 0x02, seq: 101), at: t0 + Double(i) / 10_000) }
         }
         XCTAssertEqual(n.flowCount, FlowNamer.flowCapacity)
         let named = FlowEvent.Kind.named("example.com", .sni)
-        XCTAssertEqual(n.observe(packet(0, flags: 0x18, seq: 2, clientHelloRecord), at: t0 + 1).first?.kind, named, "restarted halfway, so not among the oldest")
+        XCTAssertEqual(n.observe(packet(0, flags: 0x18, seq: 102, clientHelloRecord), at: t0 + 1).first?.kind, named, "restarted halfway, so not among the oldest")
         XCTAssertEqual(n.observe(packet(1, flags: 0x18, seq: 2, clientHelloRecord), at: t0 + 1), [], "among the oldest, evicted")
         XCTAssertEqual(n.observe(packet(total - 1, flags: 0x18, seq: 2, clientHelloRecord), at: t0 + 1).first?.kind, named, "the newest is kept")
 
         var restarted = namer()
-        for i in 0..<(3 * FlowNamer.flowCapacity) { _ = restarted.observe(packet(0, flags: 0x02, seq: 1), at: t0 + Double(i) / 10_000) }
+        for i in 0..<(3 * FlowNamer.flowCapacity) { _ = restarted.observe(packet(0, flags: 0x02, seq: UInt32(i)), at: t0 + Double(i) / 10_000) }
         XCTAssertEqual(restarted.flowCount, 1)
     }
 

@@ -135,6 +135,8 @@ struct FlowNamer: Sendable {
         /// replaces it, a later failure does not.
         var dnsNamed = false
         var tlsBuffer: [UInt8]? = []  // nil once the stream is known not to be TLS or HTTP
+        /// The sequence number of the SYN that opened a TCP flow.
+        var synSeq: UInt32 = 0
         var nextSeq: UInt32 = 0
         var quicAssembly = QUICAssembly()
         var quicDone = false
@@ -280,8 +282,11 @@ struct FlowNamer: Sendable {
         case .tcp:
             let syn = p.tcpFlags & 0x02 != 0 && p.tcpFlags & 0x10 == 0
             var events: [FlowEvent] = []
-            if syn {
-                events = start(Flow(start: ts, lastSeen: ts, nextSeq: p.tcpSeq &+ 1, quicDone: true), for: key)
+            // A SYN under the number of the one that opened the flow is that SYN sent again,
+            // not a new connection: it opens nothing, the flow keeps its start and what it
+            // has read, and any data it carries is placed below as any segment's is.
+            if syn, flows[key]?.synSeq != p.tcpSeq {
+                events = start(Flow(start: ts, lastSeen: ts, synSeq: p.tcpSeq, nextSeq: p.tcpSeq &+ 1, quicDone: true), for: key)
                 events.append(FlowEvent(key: key, kind: .opened))
             }
             guard var flow = flows[key] else { return events }

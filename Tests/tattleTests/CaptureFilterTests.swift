@@ -356,8 +356,8 @@ final class CaptureFilterTests: XCTestCase {
             let syn = tcp(flags: 0x02, payload: 0)
             let packet = family == 4 ? ipv4(from: me, to: peer, proto: 6, syn) : ipv6(from: me, to: peer, proto: 6, syn)
             let key = FlowKey(proto: .tcp, localPort: 0xd431, remote: IPAddress(bytes: peer), remotePort: 443)
-            var namer = FlowNamer(localAddresses: [IPAddress(bytes: me)], resolvers: [])
             for (what, destination) in destinations {
+                var namer = FlowNamer(localAddresses: [IPAddress(bytes: me)], resolvers: [])
                 let frame = ethernet(from: mac, to: destination, packet)
                 XCTAssertEqual(Interpreter.run(filter, on: frame), CaptureFilter.snapLength, "IPv\(family): the filter passes a SYN to \(what)")
                 XCTAssertEqual(namer.observe(try XCTUnwrap(Packet.parse(frame, dlt: PacketCapture.linkEthernet)), at: 1_700_000_000),
