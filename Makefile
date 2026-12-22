@@ -135,8 +135,12 @@ endif
 	done
 	@# macOS draws an app's windows by the SDK recorded in its binary, so a binary that records an
 	@# SDK below the one it was built with gets the windows of the SDK it records (see SDK above).
+	@# The oldest macOS the app is for is named twice, in Info.plist and in every slice, which has
+	@# it from Package.swift: the two must be the same.
 	@want=$$(xcrun --sdk "$(SDK)" --show-sdk-version) && [ -n "$$want" ] \
 	  || { echo "error: cannot read the version of the SDK $(SDK)" >&2; exit 1; }; \
+	floor=$$(plutil -extract LSMinimumSystemVersion raw $(APPDIR)/Contents/Info.plist) && [ -n "$$floor" ] \
+	  || { echo "error: cannot read LSMinimumSystemVersion in $(APPDIR)/Contents/Info.plist" >&2; exit 1; }; \
 	for f in $(APPDIR)/Contents/MacOS/$(APP) $(APPDIR)/Contents/MacOS/$(BROKER); do \
 	  archs=$$(lipo -archs $$f) && [ -n "$$archs" ] \
 	    || { echo "error: cannot read the architectures of $$f" >&2; exit 1; }; \
@@ -144,6 +148,9 @@ endif
 	    got=$$(otool -arch $$a -l $$f | awk '/cmd LC_BUILD_VERSION/ { b = 1 } b && $$1 == "sdk" { print $$2; exit }'); \
 	    [ -n "$$got" ] && [ "$$(printf '%s\n%s\n' "$$want" "$$got" | sort -V | head -n 1)" = "$$want" ] \
 	      || { echo "error: $$f ($$a) records SDK $${got:-none}, older than the SDK $$want it was built with" >&2; exit 1; }; \
+	    minos=$$(otool -arch $$a -l $$f | awk '/cmd LC_BUILD_VERSION/ { b = 1 } b && $$1 == "minos" { print $$2; exit }'); \
+	    [ "$$minos" = "$$floor" ] \
+	      || { echo "error: $$f ($$a) is built for macOS $${minos:-none} or later, not $$floor as Info.plist says" >&2; exit 1; }; \
 	  done; \
 	done
 	@codesign -dv $(APPDIR) 2>&1 | grep -E '^(Authority|TeamIdentifier)' || true

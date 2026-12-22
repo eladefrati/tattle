@@ -132,6 +132,51 @@ final class BuildTests: XCTestCase {
         }
     }
 
+    /// The step that reads what each binary records about its build, run as make prints it over
+    /// small programs standing in for the app's: a slice built for another macOS than the one
+    /// Info.plist names as the oldest is refused, whichever binary holds it.
+    func testABinaryBuiltForAnotherMacOSThanInfoPlistNamesIsRefused() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "floor-\(getpid())")
+        let contents = directory.appending(path: "Tattle.app/Contents")
+        try FileManager.default.createDirectory(at: contents.appending(path: "MacOS"), withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let lines = try recipe(["SIGN_IDENTITY=-", "APPDIR=\(directory.path)/Tattle.app"])
+        let step = command(lines, from: try XCTUnwrap(lines.firstIndex { $0.contains("--show-sdk-version") }))
+        try FileManager.default.copyItem(at: repository.appending(path: "Resources/Info.plist"), to: contents.appending(path: "Info.plist"))
+        let info = try PropertyListSerialization.propertyList(from: Data(contentsOf: contents.appending(path: "Info.plist")), format: nil)
+        let floor = try XCTUnwrap((info as? [String: Any])?["LSMinimumSystemVersion"] as? String)
+
+        let source = directory.appending(path: "main.c")
+        try "int main(void) { return 0; }\n".write(to: source, atomically: true, encoding: .utf8)
+        func program(_ name: String, arm64: String, x86_64: String) throws -> URL {
+            let slices = try [("arm64", arm64), ("x86_64", x86_64)].map { architecture, version in
+                let slice = directory.appending(path: "\(name)-\(architecture)")
+                try run("/usr/bin/clang", ["-arch", architecture, "-mmacosx-version-min=\(version)", source.path, "-o", slice.path])
+                return slice
+            }
+            let program = directory.appending(path: name)
+            try run("/usr/bin/lipo", ["-create"] + slices.map(\.path) + ["-output", program.path])
+            return program
+        }
+        let right = try program("right", arm64: floor, x86_64: floor)
+        let older = try program("older", arm64: floor, x86_64: "15.0"), newer = try program("newer", arm64: "\(floor).1", x86_64: floor)
+        let cases: [(app: URL, broker: URL, refused: String?)] = [
+            (right, right, nil),
+            (older, right, "tattle (x86_64) is built for macOS 15.0 or later, not \(floor)"),
+            (right, newer, "tattle-capture-broker (arm64) is built for macOS \(floor).1 or later, not \(floor)"),
+        ]
+        for (app, broker, refused) in cases {
+            for (name, program) in [("tattle", app), ("tattle-capture-broker", broker)] {
+                let copy = contents.appending(path: "MacOS/\(name)")
+                try? FileManager.default.removeItem(at: copy)
+                try FileManager.default.copyItem(at: program, to: copy)
+            }
+            let result = try sh(step)
+            XCTAssertEqual(result.status, refused == nil ? 0 : 1, "\(refused ?? "the floor in every slice"): \(result.errors)")
+            if let refused { XCTAssertTrue(result.errors.contains(refused), result.errors) }
+        }
+    }
+
     /// What the release's check for an account's path does, run as make prints it, over a
     /// folder standing in for the built app. A program stores a short string inside its
     /// instructions, in pieces; read as text, the instruction after the first piece of
