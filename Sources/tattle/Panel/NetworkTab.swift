@@ -282,6 +282,7 @@ struct ConnectionDetail: View {
                 HStack(spacing: 8) {
                     Text(live.title).font(PanelFont.title).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                     if live.isNew { Pill(text: "new", kind: .new) }
+                    if live.isFromDNS { Pill(text: "from DNS") }
                     if current == nil { Pill(text: "Closed") }
                 }
                 Text(Self.opened(live, now: now))

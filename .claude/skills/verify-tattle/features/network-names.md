@@ -16,7 +16,8 @@ there is no name. History keeps the outcome: `name` and `nameSource` (`sni`, `qu
   address>`; the rest are grouped by app under `Seen before`. `named`
   counts names from the connection's own packets; DNS names are counted apart.
 - `net-dns`: a name that came only from a DNS reply carries a grey `from DNS` tag after it
-  in the row, and the detail says `Name from a DNS reply for the address`.
+  in the row and in the detail's title, and the detail says `Name from a DNS reply for the
+  address`.
 - `net-group`: a group row per app, opening a detail with facts and its connections.
 - `net-named`: a connection detail with `Destination`, `Address`, and `Name from` (for
   example `what the program asked for in its HTTP request`): a name off the wire is the
@@ -99,8 +100,10 @@ Preconditions:
 - **From DNS.** Look github.com up over UDP from the gateway, `dig +short github.com A
   @<gateway>`, then `$V connect garbage` and the same lookup once more, in case the answer
   moved. The group's row reads `github.com, from DNS, <ip>:22 · TCP · connected · nc, ...`;
-  its detail has `Destination github.com` and `Name from a DNS reply for the address`, and
-  history `github.com | dns`. The sniffer saw this Mac's query and took the reply to it.
+  its detail has `from DNS` after the title, `Destination github.com` and `Name from a DNS
+  reply for the address`, and history `github.com | dns`. The sniffer saw this Mac's query
+  and took the reply to it. The tag in the title has not been read in the app; it rests on
+  the unit test (`testANameFromDNSIsMarkedBesideTheTitle`).
 - **History.** `$V db "select localPort, pid, processName, remoteAddress, remotePort,
   name, nameSource from connection where localPort in (<three ports>)"`: `example.com |
   http`, `| none:not-handshake`, `| none:timeout`.
