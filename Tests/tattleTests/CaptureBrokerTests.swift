@@ -143,6 +143,23 @@ final class CaptureBrokerTests: XCTestCase {
         XCTAssertEqual(CaptureBroker.InstallError.failed("the script's own sentence").text, "the script's own sentence")
     }
 
+    /// osascript writes where in its script the error arose before the message, and the error's
+    /// number after it. The panel shows the message alone, and a cancelled dialog, which also
+    /// arrives as a message, as Tattle's own sentence.
+    func testTheAdministratorDialogsErrorIsShownWithoutOsascriptsWrapper() {
+        let cancelled = CaptureBroker.InstallError.failed("").text
+        let cases: [(message: String, shown: String)] = [
+            ("0:55: execution error: Sentence one. Two. (3)", "Sentence one. Two."),
+            ("0:17: execution error: User canceled. (-128)", cancelled),
+            ("0:56: execution error: a (b)\rline two (1)", "a (b)\rline two"),
+            ("0:24: execution error: The command exited with a non-zero status. (5)", "The command exited with a non-zero status."),
+            ("A sentence with a number (3)", "A sentence with a number (3)"),
+        ]
+        for (message, shown) in cases {
+            XCTAssertEqual(CaptureBroker.InstallError.failed(message).text, shown, message)
+        }
+    }
+
     /// Tattle's environment is the user's to set (launchctl setenv reaches every app launched
     /// after it), and /bin/sh runs code from SHELLOPTS, PS4 and exported functions before the
     /// script's first line. The root shell must not inherit it.

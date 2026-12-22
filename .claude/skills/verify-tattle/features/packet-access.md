@@ -52,8 +52,8 @@ Preconditions:
   broker installed|capturing on"` shows the install line, its path `<private>`, and a new capture line; the
   plist exists, root-owned, with `--uid 501`; the link reads `Packet access on`; `$V save
   pa-installed`.
-- **Cancel.** Pressing Cancel in the dialog leaves the broker as it was and shows the error
-  in the view in red; history and the plist are unchanged.
+- **Cancel.** Pressing Cancel in the dialog leaves the broker as it was and shows `The
+  administrator dialog was cancelled.` in the view in red; history and the plist are unchanged.
 
 ## Gotchas
 
