@@ -250,9 +250,10 @@ private struct QuitBar: View {
                             armed = false
                             perform { try ProcessControl.forceQuit(pid: item.pid, uid: item.uid, started: item.started) }
                         }
-                        .buttonStyle(.panelDanger)
+                        .buttonStyle(PanelButtonStyle(kind: .danger, cutsLabel: true))
                     } else {
                         Button("Quit \(name)") { perform { try ProcessControl.quit(pid: item.pid, uid: item.uid, started: item.started) } }
+                            .buttonStyle(PanelButtonStyle(cutsLabel: true))
                         Button("Force Quit\u{2026}") { armed = true }
                     }
                 }

@@ -289,13 +289,18 @@ struct PanelButtonStyle: ButtonStyle {
     enum Kind { case plain, primary, danger }
 
     var kind = Kind.plain
+    /// The label holds a name of any length ("Quit <name>"): the button takes the width that
+    /// is left and cuts the label in the middle, as a page's title is cut. Any other button
+    /// keeps the width of its words.
+    var cutsLabel = false
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 12, weight: .medium))
             .lineLimit(1)
-            .fixedSize()
+            .truncationMode(.middle)
+            .fixedSize(horizontal: !cutsLabel, vertical: true)
             .padding(.horizontal, 12)
             .frame(height: 26)
             .foregroundStyle(foreground)

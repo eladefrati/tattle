@@ -117,6 +117,7 @@ struct PortDetail: View {
                 } right: {
                     if !isGone, canQuit {
                         Button("Quit \(item.processName)") { quit() }
+                            .buttonStyle(PanelButtonStyle(cutsLabel: true))
                     }
                 }
             }
