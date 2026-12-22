@@ -396,6 +396,35 @@ final class StartupSnapshotTests: XCTestCase {
                        "Load and Unload act where the job is, or where it would load")
     }
 
+    /// An agent loads where its session types are the user's: `Aqua` in `gui/<uid>` and
+    /// `Background` in `user/<uid>`. One limited to other sessions, the login window's, loads in
+    /// neither, so Load is not offered.
+    func testAnAgentLimitedToTheLoginWindowOffersNoLoad() throws {
+        func row(_ sessions: [String], state: LaunchctlState = LaunchctlState()) throws -> StartupItem {
+            var item = job("com.acme.agent")
+            item.sessionTypes = sessions
+            return try XCTUnwrap(StartupSnapshot.build(launchd: .init(items: [item], appleCount: 0, unreadable: []), loginItems: [], state: state,
+                                                       signature: { _ in nil }).items.first)
+        }
+        let cases: [(sessions: [String], load: LaunchDomain?)] = [
+            (["LoginWindow"], nil), (["LoginWindow", "StandardIO"], nil),
+            ([], .gui), (["Aqua"], .gui), (["Background"], .user), (["Aqua", "Background"], .gui),
+            (["LoginWindow", "Aqua"], .gui), (["LoginWindow", "Background"], .user),
+        ]
+        for (sessions, load) in cases {
+            let row = try row(sessions)
+            XCTAssertEqual(row.state, .notLoaded, "\(sessions)")
+            XCTAssertEqual(row.offersLoad, load != nil, "\(sessions)")
+            if let load { XCTAssertEqual(row.launchDomain, load, "\(sessions)") }
+        }
+
+        var state = LaunchctlState()
+        state.gui.services = ["com.acme.agent": .init(pid: 5, lastExitStatus: nil)]
+        XCTAssertEqual(try row(["LoginWindow", "Background"], state: state).state, .notLoaded, "not its domain")
+        XCTAssertEqual(try row(["LoginWindow"], state: state).state, .running(pid: 5), "what launchd has loaded is shown")
+        XCTAssertFalse(try row([], state: state).offersLoad, "loaded already")
+    }
+
     func testAnOverrideIsReadFromTheJobsOwnDomain() {
         var item = job("background")
         item.sessionTypes = ["Background"]

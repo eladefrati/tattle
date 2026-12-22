@@ -22,14 +22,16 @@ it. A detail adds facts, an explanation, and controls.
   (`Folder` for a folder that could not be listed), and `Label held by` (`st-shared`);
   `Explain`, `Reveal Plist`, `Login Items Settings`.
 - `st-control`: `Load` / `Unload` for agents, in the domain the agent loads in. `Load` only
-  on a row `not loaded` whose label no other plist's job holds. `Unload` acts only when
+  on a row `not loaded` whose label no other plist's job holds and whose plist does not limit
+  it to sessions other than `Aqua` and `Background` (`LoginWindow`). `Unload` acts only when
   `launchctl print` says the label's job came from the row's plist; otherwise it says
   `launchd's job for this label was not loaded from this plist but from <path>; nothing was
   unloaded` and the job stays. `Loading or unloading a daemon needs root` for daemons,
   `Remove` only on Tattle's broker.
 - `st-state`: what launchd has loaded reads as running or not running, whatever the plist's
   `Disabled` or an override says. Each job reads its own domain's state: a daemon the system
-  domain, an agent `gui/<uid>`, or `user/<uid>` when its plist limits it to `Background`.
+  domain, an agent `gui/<uid>`, or `user/<uid>` when its plist's session types have
+  `Background` and not `Aqua`; with both, or neither, both are read.
 - `st-shared`: a row is identified by its plist's path, or, for a login item not joined to a
   plist, by the identifier of macOS's record, so two plists carrying one label are two rows.
   Where more than one plist in a domain carries a label (an empty plist does not count),

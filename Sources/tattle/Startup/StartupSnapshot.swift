@@ -106,6 +106,11 @@ struct StartupItem: Equatable, Sendable, Identifiable {
     /// another plist's path, or what submitted a job that has none. launchd refuses to load
     /// this plist while that job holds the label.
     var labelHeldBy: String?
+    /// Whether launchd loads this plist's job in one of the user's domains.
+    var loadsForUser = false
+
+    /// Whether launchd would load this plist in the user's domains now.
+    var offersLoad: Bool { state == .notLoaded && labelHeldBy == nil && loadsForUser }
 
     var runs: String? { program.map { ([$0] + arguments).joined(separator: " ") } }
 
@@ -262,7 +267,8 @@ struct StartupSnapshot: Equatable, Sendable {
                 isLoginItem: registered != nil,
                 launchdScope: job.scope,
                 launchDomain: job.domains.first { state[$0].services[job.label] != nil } ?? job.domains[0],
-                labelHeldBy: heldBy))
+                labelHeldBy: heldBy,
+                loadsForUser: job.loadsForUser))
         }
 
         for plist in launchd.unreadable {

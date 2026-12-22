@@ -198,7 +198,7 @@ struct StartupDetail: View {
                 .disabled(state.network.accessBusy)
             } else if Launchctl.canControl(scope) {
                 switch item.state {
-                case .notLoaded where item.labelHeldBy == nil:
+                case .notLoaded where item.offersLoad:
                     Button("Load") { perform { try Launchctl.load(plist: plist, in: item.launchDomain) } }
                 case .running, .idle:
                     Button("Unload") { perform { try Launchctl.unload(label: item.label, in: item.launchDomain, from: plist) } }

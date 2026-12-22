@@ -50,13 +50,23 @@ struct LaunchdItem: Equatable, Sendable {
     var isPlaceholder: Bool = false
 
     /// Where launchd loads this job: a daemon in the system domain, an agent in the GUI
-    /// session unless its plist limits it. `Background` agents load in `user/<uid>`, as all
-    /// of Apple's do; any other mix of session types is looked for in both.
+    /// session unless its plist limits it. `Aqua` agents load in `gui/<uid>` and `Background`
+    /// ones in `user/<uid>`, as Apple's do; one with both is looked for in both, and so is one
+    /// that belongs to neither (`loadsForUser`).
     var domains: [LaunchDomain] {
         if scope == .daemon { return [.system] }
-        if sessionTypes.isEmpty || sessionTypes == ["Aqua"] { return [.gui] }
-        if sessionTypes == ["Background"] { return [.user] }
-        return [.gui, .user]
+        let domains = sessionDomains
+        return domains.isEmpty ? [.gui, .user] : domains
+    }
+
+    /// Whether an agent loads in the user's domains at all: one limited to other sessions, the
+    /// login window's (`LoginWindow`), does not.
+    var loadsForUser: Bool { scope != .daemon && !sessionDomains.isEmpty }
+
+    /// The user's domains the session types name.
+    private var sessionDomains: [LaunchDomain] {
+        if sessionTypes.isEmpty { return [.gui] }
+        return (sessionTypes.contains("Aqua") ? [.gui] : []) + (sessionTypes.contains("Background") ? [.user] : [])
     }
 
     enum ParseError: Error, Equatable {
