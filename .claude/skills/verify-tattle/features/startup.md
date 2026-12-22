@@ -52,7 +52,9 @@ it. A detail adds facts, an explanation, and controls.
 - `st-fda`: without Full Disk Access, `Login items need Full Disk Access: ...` and `Open
   Full Disk Access Settings`.
 - `st-gone`: the list is read again each time the panel opens on it. An item that left it
-  while its detail was open reads `No longer installed` there, with no controls.
+  while its detail was open reads `No longer installed` there, with no controls. macOS keeps its
+  record of a deleted plist for about a minute: the record is no row unless launchd still has
+  the job.
 
 ## How to get to it (user POV)
 

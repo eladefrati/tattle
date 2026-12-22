@@ -694,6 +694,40 @@ final class StartupSnapshotTests: XCTestCase {
         XCTAssertEqual(key(login("2.com.acme.app", name: "Acme", kind: .app, bundle: "com.acme.app")), "com.acme.app")
     }
 
+    /// macOS keeps its record of a plist for a while after the plist is deleted: nothing is left
+    /// to start, so there is no row. The row stays while launchd still has the job, or when
+    /// whether it has it or whether the plist is there is not known.
+    func testTheRecordOfADeletedPlistIsNoRow() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let locked = folder.appending(path: "locked")
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        func rows(_ plist: URL, _ kind: LoginItem.Kind = .agent, legacy: Bool = true, state: LaunchctlState = LaunchctlState()) -> Int {
+            let record = login("8.com.acme.agent", name: "Acme", kind: kind, url: plist.absoluteString, legacy: legacy)
+            return StartupSnapshot.build(launchd: .init(items: [], appleCount: 0, unreadable: []), loginItems: [record], state: state,
+                                         signature: { _ in nil }).items.count
+        }
+        let deleted = folder.appending(path: "com.acme.agent.plist")
+        XCTAssertEqual(rows(deleted), 0)
+        XCTAssertEqual(rows(deleted, .daemon), 0)
+        XCTAssertEqual(rows(deleted, legacy: false), 1, "its app registered it: the record is the item")
+
+        let job = ["com.acme.agent": LaunchctlState.Service(pid: 5, lastExitStatus: nil)]
+        XCTAssertEqual(rows(deleted, state: LaunchctlState(gui: .init(services: job))), 1)
+        XCTAssertEqual(rows(deleted, state: LaunchctlState(user: .init(services: job))), 1)
+        XCTAssertEqual(rows(deleted, state: LaunchctlState(system: .init(services: job))), 0, "a daemon's job is not the agent's")
+        XCTAssertEqual(rows(deleted, .daemon, state: LaunchctlState(system: .init(services: job))), 1)
+        XCTAssertEqual(rows(deleted, state: LaunchctlState(gui: .init(unread: "x"))), 1)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: locked.path)
+        XCTAssertEqual(rows(locked.appending(path: "com.acme.agent.plist")), 1, "refused, not gone")
+        try Data().write(to: deleted)
+        XCTAssertEqual(rows(deleted), 1)
+    }
+
     /// A legacy record of a kind Tattle does not list gives no row of its own.
     func testARecordOfAnUnknownKindDoesNotHideAnUnreadablePlist() {
         let url = URL(fileURLWithPath: "/Library/LaunchAgents/com.acme.agent.plist")

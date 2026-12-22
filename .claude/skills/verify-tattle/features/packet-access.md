@@ -66,9 +66,10 @@ Preconditions:
   every rebuild.
 - With this build's broker installed and running, the view has only `Remove`: to prove
   Install, remove first.
-- After `pa-startup-remove` the broker's row under "Allowed in the background" stays until
-  the Startup tab's `Refresh`: macOS rewrites its background-items file about a minute
-  after the removal, later than the tab's own refresh.
+- After `pa-startup-remove` macOS keeps its record of the broker's plist until it rewrites its
+  background-items file, about a minute later than the tab's own refresh. The record of a
+  deleted plist is no row, so none is left under "Allowed in the background" (unit-tested
+  only: `testTheRecordOfADeletedPlistIsNoRow`).
 - The broker probe reaches the installed daemon with its own service name: a lookup from
   the user's session falls through to the system domain when no agent of that name runs.
   `tattle-broker-probe io.github.eladefrati.tattle.capture-broker en0`; sign copies as in

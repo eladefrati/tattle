@@ -301,9 +301,10 @@ struct StartupSnapshot: Equatable, Sendable {
             // An app record without the enabled bit is only the container for its helpers
             // and extensions; System Settings does not list it under Open at Login.
             if item.kind == .app && !item.enabled { continue }
+            let plist = item.url.flatMap(URL.init(string:)).flatMap { $0.isFileURL && $0.pathExtension == "plist" ? $0 : nil }
+            if item.legacy, item.isLaunchItem, let plist, isGone(plist), !mayBeLoaded(item, state: state) { continue }
             let container = item.container.flatMap { byIdentifier[$0] }
             let path = executablePath(of: item, container: container)
-            let plist = item.url.flatMap(URL.init(string:)).flatMap { $0.isFileURL && $0.pathExtension == "plist" ? $0 : nil }
             let signed = path.flatMap { registeredSignature(of: item, at: $0, reading: signature) }
             // The id the row has once the plist is read and the record joins it. A second record
             // for the plist keeps its own.
@@ -363,6 +364,20 @@ struct StartupSnapshot: Equatable, Sendable {
         let domains = job.domains.map { state[$0] }
         if let reason = domains.lazy.compactMap(\.unread).first { return (.unknown(reason: reason), heldBy) }
         return (domains.lazy.compactMap({ $0.overrides[job.label] }).first ?? job.disabled ? .disabled : .notLoaded, heldBy)
+    }
+
+    /// Whether nothing is at the plist's path. One Tattle is refused may be there.
+    private static func isGone(_ plist: URL) -> Bool {
+        var info = stat()
+        return stat(plist.path, &info) != 0 && errno == ENOENT
+    }
+
+    /// Whether launchd has the job of a record's label, or could not be asked. macOS keeps its
+    /// record of a plist for a time after the plist is deleted, and with no job either nothing
+    /// is left to start.
+    private static func mayBeLoaded(_ item: LoginItem, state: LaunchctlState) -> Bool {
+        let domains = item.kind == .daemon ? [state.system] : [state.gui, state.user]
+        return domains.contains { domain in domain.unread != nil || item.jobLabel.map { domain.services[$0] != nil } ?? true }
     }
 
     private static func loginItemState(_ item: LoginItem, state: LaunchctlState) -> StartupItem.State {
