@@ -32,6 +32,9 @@ struct LaunchdItem: Equatable, Sendable {
     var plistURL: URL
     /// The executable: `Program`, or the first of `ProgramArguments`.
     var program: String?
+    /// The executable by its path inside the app that registered the job (`BundleProgram`),
+    /// which launchd runs for such a job.
+    var bundleProgram: String? = nil
     /// Arguments after argv[0], the first of `ProgramArguments`.
     var arguments: [String]
     /// The PATH the plist sets for the job (`EnvironmentVariables`); nil when the job runs
@@ -95,7 +98,8 @@ struct LaunchdItem: Equatable, Sendable {
         let arguments = Array(programArguments.dropFirst())
 
         return LaunchdItem(
-            label: label, scope: scope, plistURL: url, program: program, arguments: arguments,
+            label: label, scope: scope, plistURL: url, program: program, bundleProgram: plist["BundleProgram"] as? String,
+            arguments: arguments,
             environmentPath: (plist["EnvironmentVariables"] as? [String: Any])?["PATH"] as? String,
             rootDirectory: plist["RootDirectory"] as? String,
             account: (plist["UserName"] as? String).map {

@@ -51,6 +51,14 @@ struct LoginItem: Equatable, Sendable {
         bundleIdentifier ?? (legacy ? identifier.split(separator: ".", maxSplits: 1).last.map(String.init) : nil)
     }
 
+    /// The label launchd has the job of an agent or daemon its app registered under, as far
+    /// as the record says: its bundle identifier, else what follows the type in the
+    /// identifier. The plist inside the app says it for certain.
+    var registeredLabel: String? {
+        guard isLaunchItem, !legacy else { return nil }
+        return bundleIdentifier ?? identifier.split(separator: ".", maxSplits: 1).dropFirst().last.map(String.init)
+    }
+
     var isStartupItem: Bool {
         switch kind {
         case .app, .loginItemHelper, .agent, .daemon, .backgroundRefresh: true

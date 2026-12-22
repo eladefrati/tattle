@@ -306,7 +306,21 @@ struct StartupSnapshot: Equatable, Sendable {
             if item.legacy, item.isLaunchItem, let plist, isGone(plist), !mayBeLoaded(item, state: state) { continue }
             let container = item.container.flatMap { byIdentifier[$0] }
             let path = executablePath(of: item, container: container)
-            let signed = path.flatMap { registeredSignature(of: item, at: $0, reading: signature) }
+            // An agent or daemon its app registered runs what the plist inside the app says.
+            let bundle = container?.url.flatMap(URL.init(string:)).flatMap { $0.isFileURL ? $0 : nil }
+            let job = registeredJob(of: item, in: bundle)
+            let program = job.flatMap { job in job.bundleProgram.flatMap { bundle?.appending(path: $0).path } ?? job.program } ?? path
+            let started: (signature: CodeSignature?, version: LaunchedVersion)?
+            if let job, let program {
+                started = CodeSignature.started(program: program, arguments: job.arguments, environmentPath: job.environmentPath,
+                                                asRoot: item.kind == .daemon, account: job.account, changesRoot: job.rootDirectory != nil,
+                                                reading: signature)
+            } else {
+                started = path.map {
+                    let signed = registeredSignature(of: item, at: $0, reading: signature)
+                    return (signed, .of(program: $0, signature: signed))
+                }
+            }
             // The id the row has once the plist is read and the record joins it. A second record
             // for the plist keeps its own.
             let plistPath = item.legacy ? plist?.path : nil
@@ -317,11 +331,12 @@ struct StartupSnapshot: Equatable, Sendable {
                 label: item.jobLabel ?? item.identifier,
                 group: item.isExtension ? .extensions : item.kind == .app ? .loginItems : .background,
                 name: item.name,
-                program: path,
+                program: program,
+                arguments: job?.arguments ?? [],
                 trigger: trigger(for: item),
-                state: loginItemState(item, state: state),
-                signature: signed,
-                codeVersion: path.map { .of(program: $0, signature: signed) } ?? .unknown,
+                state: loginItemState(item, job: job, state: state),
+                signature: started?.signature,
+                codeVersion: started?.version ?? .unknown,
                 developer: item.developerName ?? container?.developerName,
                 teamIdentifier: item.teamIdentifier,
                 parent: container.map { $0.name } ?? item.container,
@@ -381,12 +396,20 @@ struct StartupSnapshot: Equatable, Sendable {
         return domains.contains { domain in domain.unread != nil || item.jobLabel.map { domain.services[$0] != nil } ?? true }
     }
 
-    private static func loginItemState(_ item: LoginItem, state: LaunchctlState) -> StartupItem.State {
-        if let identifier = item.bundleIdentifier {
-            let pid = item.kind == .app ? state.gui.appPID(bundleIdentifier: identifier)
-                : state[item.kind == .daemon ? .system : .gui].services[identifier]?.pid
-            if let pid { return .running(pid: pid) }
+    /// `job` is the plist inside its app of an agent or daemon the app registered, when it
+    /// was read: it says the label, and which of the user's domains an agent loads in. Without
+    /// it an agent is looked for in both.
+    private static func loginItemState(_ item: LoginItem, job: LaunchdItem?, state: LaunchctlState) -> StartupItem.State {
+        let pid: Int32?
+        switch item.kind {
+        case .app: pid = item.bundleIdentifier.flatMap { state.gui.appPID(bundleIdentifier: $0) }
+        case .agent, .daemon:
+            let domains = job?.domains ?? (item.kind == .daemon ? [.system] : [.gui, .user])
+            let label = job?.label ?? item.registeredLabel ?? item.bundleIdentifier
+            pid = label.flatMap { label in domains.lazy.compactMap { state[$0].services[label]?.pid }.first }
+        default: pid = item.bundleIdentifier.flatMap { state.gui.services[$0]?.pid }
         }
+        if let pid { return .running(pid: pid) }
         switch item.kind {
         // A helper, or an agent its app registered, runs only with both bits set: the app sets
         // enabled when it turns the item on, and allowed stays set after the app turns it off.
@@ -414,8 +437,21 @@ struct StartupSnapshot: Equatable, Sendable {
         }
     }
 
-    /// How a registered item reads: one among Apple's developer tools as unnamed code, and a
-    /// launch agent or daemon as any launch item does.
+    /// The job in the plist inside its app of an agent or daemon the app registered, which
+    /// macOS's record names by its path in the app, `bundle`. Nil for any other item, and when
+    /// the plist cannot be read or is empty.
+    private static func registeredJob(of item: LoginItem, in bundle: URL?) -> LaunchdItem? {
+        guard item.isLaunchItem, !item.legacy, let bundle, let relative = item.url, URL(string: relative)?.scheme == nil else { return nil }
+        let plist = bundle.appending(path: relative.removingPercentEncoding ?? relative)
+        guard plist.pathExtension == "plist", let data = try? Data(contentsOf: plist),
+              let job = try? LaunchdItem.parse(data, url: plist, scope: item.kind == .daemon ? .daemon : .userAgent),
+              !job.isPlaceholder else { return nil }
+        return job
+    }
+
+    /// How a registered item reads by its executable alone, when no plist says what else its
+    /// line holds: one among Apple's developer tools as unnamed code, and a launch agent or
+    /// daemon as a launch item with no arguments does.
     private static func registeredSignature(
         of item: LoginItem, at path: String, reading signature: (String) -> CodeSignature?
     ) -> CodeSignature? {

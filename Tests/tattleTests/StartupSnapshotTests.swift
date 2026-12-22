@@ -130,6 +130,146 @@ final class StartupSnapshotTests: XCTestCase {
         }
     }
 
+    /// An app in a temporary folder with a launchd plist inside it, and macOS's records of the
+    /// app and of the job the app registered from that plist: no bundle identifier, and paths
+    /// relative to the app.
+    private func registered(_ kind: LoginItem.Kind = .agent, executable: String = "Contents/Resources/ExampleLauncher",
+                            plist: [String: Any]?) throws -> (records: [LoginItem], app: URL) {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let app = folder.appending(path: "Example.app")
+        let relative = "Contents/Library/\(kind == .daemon ? "LaunchDaemons" : "LaunchAgents")/com.example.launcher.plist"
+        if let plist {
+            let url = app.appending(path: relative)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: url)
+        }
+        return ([
+            login("2.com.example.app", name: "Example", kind: .app, url: "file://\(app.path)/", bundle: "com.example.app", enabled: false, allowed: true),
+            login("\(kind == .daemon ? 16 : 8).com.example.launcher", name: "ExampleLauncher", kind: kind, url: relative, executable: executable,
+                  container: "2.com.example.app"),
+        ], app)
+    }
+
+    private func row(_ records: [LoginItem], state: LaunchctlState = LaunchctlState(),
+                     signature: (String) -> CodeSignature? = { _ in nil }) throws -> StartupItem {
+        let snapshot = StartupSnapshot.build(launchd: .init(items: [], appleCount: 0, unreadable: []), loginItems: records, state: state, signature: signature)
+        return try XCTUnwrap(snapshot.items(in: .background).first)
+    }
+
+    /// The plist inside the app says where launchd loads a registered agent and under which
+    /// label: one limited to `Background` is in `user/<uid>`.
+    func testARegisteredAgentIsRunningWhereItsPlistInTheAppLoadsIt() throws {
+        func state(gui: [String: Int32] = [:], user: [String: Int32] = [:], system: [String: Int32] = [:]) -> LaunchctlState {
+            var state = LaunchctlState()
+            state.gui.services = gui.mapValues { .init(pid: $0, lastExitStatus: nil) }
+            state.user.services = user.mapValues { .init(pid: $0, lastExitStatus: nil) }
+            state.system.services = system.mapValues { .init(pid: $0, lastExitStatus: nil) }
+            return state
+        }
+        let program = "Contents/Resources/ExampleLauncher"
+        let background = try registered(plist: ["Label": "com.example.launcher", "BundleProgram": program, "LimitLoadToSessionType": "Background", "KeepAlive": true]).records
+        XCTAssertEqual(try row(background, state: state(user: ["com.example.launcher": 8])).state, .running(pid: 8))
+        XCTAssertEqual(try row(background, state: state(gui: ["com.example.launcher": 8])).state, .enabled, "not the domain its plist names")
+        XCTAssertEqual(try row(background).state, .enabled)
+        XCTAssertEqual(try row(background, state: state(user: ["com.example.launcher": 8])).explainKey, "8.com.example.launcher", "answers stay under the key they were kept under")
+
+        let aqua = try registered(plist: ["Label": "com.example.launcher", "BundleProgram": program]).records
+        XCTAssertEqual(try row(aqua, state: state(gui: ["com.example.launcher": 7])).state, .running(pid: 7))
+        XCTAssertEqual(try row(aqua, state: state(user: ["com.example.launcher": 7])).state, .enabled, "not the domain its plist names")
+
+        // The label is the plist's, whatever the record's identifier and the file are called.
+        let renamed = try registered(plist: ["Label": "com.example.agent", "BundleProgram": program]).records
+        XCTAssertEqual(try row(renamed, state: state(gui: ["com.example.agent": 6])).state, .running(pid: 6))
+        XCTAssertEqual(try row(renamed, state: state(gui: ["com.example.launcher": 6])).state, .enabled)
+
+        let daemon = try registered(.daemon, plist: ["Label": "com.example.launcher", "BundleProgram": program]).records
+        XCTAssertEqual(try row(daemon, state: state(system: ["com.example.launcher": 5])).state, .running(pid: 5))
+        XCTAssertEqual(try row(daemon, state: state(gui: ["com.example.launcher": 5], user: ["com.example.launcher": 5])).state, .enabled)
+
+        // Switched off, it is still shown running while launchd has it.
+        var off = background
+        off[1].allowed = false
+        XCTAssertEqual(try row(off, state: state(user: ["com.example.launcher": 8])).state, .running(pid: 8))
+        XCTAssertEqual(try row(off).state, .off)
+    }
+
+    /// With no plist to say which, a registered agent is looked for in both of the user's
+    /// domains: by its bundle identifier, else by the label in the record's identifier.
+    func testARegisteredAgentWhosePlistIsNotReadIsLookedForInBothOfTheUsersDomains() throws {
+        func state(_ domain: WritableKeyPath<LaunchctlState, LaunchctlState.Domain>, _ label: String) -> LaunchctlState {
+            var state = LaunchctlState()
+            state[keyPath: domain].services = [label: .init(pid: 8, lastExitStatus: nil)]
+            return state
+        }
+        let named = [login("8.com.example.agent", name: "Agent", kind: .agent, bundle: "com.example.job")]
+        XCTAssertEqual(try row(named, state: state(\.user, "com.example.job")).state, .running(pid: 8))
+        XCTAssertEqual(try row(named, state: state(\.gui, "com.example.job")).state, .running(pid: 8))
+        XCTAssertEqual(try row(named, state: state(\.system, "com.example.job")).state, .enabled, "a daemon's job is not the agent's")
+
+        let unread = try registered(plist: nil).records
+        XCTAssertEqual(try row(unread, state: state(\.user, "com.example.launcher")).state, .running(pid: 8))
+        XCTAssertEqual(try row(unread, state: state(\.gui, "com.example.launcher")).state, .running(pid: 8))
+
+        let daemon = [login("16.com.example.daemon", name: "Daemon", kind: .daemon, bundle: "com.example.job")]
+        XCTAssertEqual(try row(daemon, state: state(\.system, "com.example.job")).state, .running(pid: 8))
+        XCTAssertEqual(try row(daemon, state: state(\.user, "com.example.job")).state, .enabled)
+
+        // A helper is an app, which launchd has in the GUI session alone.
+        let helper = [login("4.com.example.helper", name: "Helper", kind: .loginItemHelper, bundle: "com.example.helper")]
+        XCTAssertEqual(try row(helper, state: state(\.gui, "com.example.helper")).state, .running(pid: 8))
+        XCTAssertEqual(try row(helper, state: state(\.user, "com.example.helper")).state, .enabled)
+    }
+
+    /// What a registered agent runs is what its plist inside the app says, read as any launch
+    /// item's line is: the program the app's bundle holds, or the plist's own, with its
+    /// arguments.
+    func testARegisteredAgentIsReadByTheLineOfItsPlistInTheApp() throws {
+        let publisher = CodeSignature(signer: .developerID(name: "Example"), teamIdentifier: "TEAM1")
+        let reading: (String) -> CodeSignature? = { $0 == "/bin/sh" ? CodeSignature(signer: .apple, identifier: "com.apple.sh") : publisher }
+
+        let script = try row(try registered(plist: ["Label": "com.example.launcher", "ProgramArguments": ["/bin/sh", "/x/job.sh"]]).records, signature: reading)
+        XCTAssertEqual(script.runs, "/bin/sh /x/job.sh")
+        XCTAssertEqual(script.signature?.summary, "script, not signed")
+        XCTAssertEqual(script.identity, CodeIdentity.command("/bin/sh /x/job.sh", file: "/x/job.sh"))
+        XCTAssertNil(script.plistURL, "the page offers nothing for a plist inside an app")
+
+        let (records, app) = try registered(plist: ["Label": "com.example.launcher", "BundleProgram": "Contents/MacOS/Example",
+                                                    "ProgramArguments": ["Example", "--background"]])
+        let bundled = try row(records, signature: reading)
+        XCTAssertEqual(bundled.program, app.appending(path: "Contents/MacOS/Example").path, "the plist's, not the record's")
+        XCTAssertEqual(bundled.arguments, ["--background"])
+        XCTAssertEqual(bundled.signature, publisher)
+
+        // The usual plist names the bundle's program and no arguments: the row is the one the
+        // record alone gives, and so is what an answer for it is kept under.
+        let usual = try registered(plist: ["Label": "com.example.launcher", "BundleProgram": "Contents/Resources/ExampleLauncher", "KeepAlive": true])
+        let unread = try registered(plist: nil)
+        for reading in [reading, { _ in CodeSignature(signer: .adHoc, codeHash: "abc") }, { _ in CodeSignature(signer: .unsigned) }] {
+            let (read, record) = (try row(usual.records, signature: reading), try row(unread.records, signature: reading))
+            XCTAssertEqual(read.program?.replacingOccurrences(of: usual.app.path, with: ""), record.program?.replacingOccurrences(of: unread.app.path, with: ""))
+            XCTAssertEqual(read.arguments, [])
+            XCTAssertEqual(read.signature, record.signature)
+            XCTAssertEqual(read.codeVersion, .file(usual.app.appending(path: "Contents/Resources/ExampleLauncher").path))
+            XCTAssertEqual(record.codeVersion, .file(unread.app.appending(path: "Contents/Resources/ExampleLauncher").path))
+        }
+    }
+
+    /// Under another root folder the path names another file, for a registered agent or
+    /// daemon as for any launch item.
+    func testARegisteredItemThatChangesItsRootDoesNotNameTheProgram() throws {
+        let apple: (String) -> CodeSignature? = { _ in CodeSignature(signer: .apple, identifier: "com.apple.ls") }
+        for kind in [LoginItem.Kind.agent, .daemon] {
+            let rooted = try row(try registered(kind, executable: "/bin/ls", plist: ["Label": "com.example.launcher", "Program": "/bin/ls", "RootDirectory": "/x"]).records,
+                                 signature: apple)
+            XCTAssertEqual(rooted.signature?.signer, .launchItem(applesProgram: nil), "\(kind)")
+            XCTAssertFalse(rooted.facts.contains { $0.name == "Runs Apple's" }, "the path does not say which file runs: \(kind)")
+
+            let plain = try row(try registered(kind, executable: "/bin/ls", plist: ["Label": "com.example.launcher", "Program": "/bin/ls"]).records, signature: apple)
+            XCTAssertEqual(plain.facts.first { $0.name == "Runs Apple's" }?.value, "ls", "\(kind)")
+        }
+    }
+
     /// launchd labels an app's job `application.<bundle id>.<number>.<number>`. Another app's
     /// bundle id can start with this one's, and an agent can carry this one's as its label.
     func testAnAppThatOpensAtLoginIsRunningByTheJobLaunchdNamesForIt() {
