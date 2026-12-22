@@ -540,12 +540,31 @@ final class CaptureBrokerScriptTests: XCTestCase {
         }
     }
 
+    /// Skips where the install's ditto does not copy a locked file locked: there it fails on the
+    /// file or drops the lock, and the script never meets a locked copy.
+    private func requireDittoToKeepLocks() throws {
+        let file = root.appending(path: "ditto-locked"), copy = root.appending(path: "ditto-copy")
+        try Data("locked".utf8).write(to: file)
+        try setLocked(true, file)
+        let process = Process()
+        process.executableURL = URL(filePath: "/usr/bin/ditto")
+        process.arguments = ["--noextattr", "--noqtn", "--norsrc", "--noacl", file.path, copy.path]
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        guard waitForExit(process) else { return }
+        let locked = (try? FileManager.default.attributesOfItem(atPath: copy.path))?[.immutable] as? Bool ?? false
+        guard process.terminationStatus == 0, locked else {
+            throw XCTSkip("ditto does not copy a locked file locked on this system (exit \(process.terminationStatus))")
+        }
+    }
+
     /// A file locked in Finder (uchg) is copied locked, and rm cannot delete it: the failed
     /// install left its stage, and every later install stopped at the sweep of old stages.
     /// As root the install stopped at `chown -R root:wheel` on the locked copy with chown's own
     /// line; the script now refuses the locked copy before it, in a sentence of its own.
     func testALockedFileFailsOneInstallAndWedgesNone() throws {
         unlockAllAtTeardown()
+        try requireDittoToKeepLocks()
         let plist = bundle.appending(path: "Contents/Info.plist")
         try setLocked(true, plist)
         XCTAssertThrowsError(try install()) { error in
