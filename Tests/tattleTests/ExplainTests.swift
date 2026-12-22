@@ -1,3 +1,4 @@
+import AppKit
 import SystemConfiguration
 import XCTest
 @testable import tattle
@@ -1633,13 +1634,38 @@ final class ShellProviderTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path), "the command ran")
     }
 
-    /// Nothing cancels a running command: a cancelled caller still gets its answer, and the
-    /// timeout remains what ends a command that does not finish.
+    /// A cancelled caller does not end a running command and still gets its answer: only the
+    /// timeout, the output limit and quitting end a command that does not finish.
     func testACancelledCallerStillGetsTheAnswer() async throws {
         let answer = Task { try await ShellProvider(command: "sleep 0.3; echo finished").explain("") }
         answer.cancel()
         let output = try await answer.value
         XCTAssertEqual(output.trimmingCharacters(in: .whitespacesAndNewlines), "finished")
+    }
+
+    /// Quit left the command running, up to the timeout, and its folder behind for good.
+    func testQuittingEndsTheCommandAndRemovesItsFolder() async throws {
+        let record = FileManager.default.temporaryDirectory.appending(path: "tattle-quit-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: record) }
+        let answer = Task { try await ShellProvider(command: "sleep 8 & echo $$ $! $PWD > '\(record.path)'; wait", timeout: 8).explain("") }
+        var fields: [Substring] = []
+        let deadline = Date().addingTimeInterval(5)
+        while fields.count < 3, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+            fields = ((try? String(contentsOf: record, encoding: .utf8)) ?? "").split(whereSeparator: \.isWhitespace)
+        }
+        guard fields.count == 3, let shell = Int32(fields[0]), let child = Int32(fields[1]) else { return XCTFail("the command started") }
+        let folder = String(fields[2])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder))
+
+        // What AppKit posts as the app quits: once its observers return, the process exits.
+        await MainActor.run { NotificationCenter.default.post(name: NSApplication.willTerminateNotification, object: nil) }
+        XCTAssertNotEqual(kill(shell, 0), 0, "the command is gone")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder), "its folder is gone")
+        let gone = Date().addingTimeInterval(1)
+        while kill(child, 0) == 0, Date() < gone { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertNotEqual(kill(child, 0), 0, "its child is gone")
+        _ = try? await answer.value
     }
 
     func testSchemaPlaceholderAndEmptyWorkingDirectory() async throws {

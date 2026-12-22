@@ -1,4 +1,5 @@
-import Foundation
+import AppKit
+import os
 
 /// Something that turns a prompt into raw model output.
 protocol ExplainProvider: Sendable {
@@ -74,7 +75,12 @@ struct ShellProvider: ExplainProvider {
         ["csh", "tcsh"].contains(URL(fileURLWithPath: shell).lastPathComponent) ? ["-c", command] : ["-l", "-c", command]
     }
 
+    private static let running = RunningCommands()
+
     private static func run(shell: String, command: String, input: String, timeout: TimeInterval, outputLimit: Int) throws -> String {
+        running.begin()
+        // Last of the defers below, so once the folder is removed.
+        defer { running.end() }
         let workDir = FileManager.default.temporaryDirectory
             .appending(path: "tattle-explain-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
@@ -85,9 +91,11 @@ struct ShellProvider: ExplainProvider {
         defer { close(queue) }
         let stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
         let pid = try spawn(shell, shellArguments(shell: shell, command: command), in: workDir.path, stdin: stdin, stdout: stdout, stderr: stderr)
+        running.add(pid)
         let result = exchange(with: pid, on: queue, input: Data(input.utf8), stdin: stdin.fileHandleForWriting,
                               stdout: stdout.fileHandleForReading, stderr: stderr.fileHandleForReading,
                               until: .now() + timeout, limit: outputLimit)
+        running.remove(pid)
         let status = reap(pid)
 
         guard !result.overflowed else { throw ProviderError.tooMuchOutput }
@@ -280,5 +288,41 @@ struct ShellProvider: ExplainProvider {
 
     static func shellQuote(_ text: String) -> String {
         "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+}
+
+/// The commands of the calls in flight, ended when the app quits: no one is left to read their
+/// answers, and the folder each runs in is Tattle's to remove.
+private final class RunningCommands: Sendable {
+    /// Commands not reaped yet, so each pid names only its own.
+    private let pids = OSAllocatedUnfairLock<Set<pid_t>>(initialState: [])
+    private let calls = DispatchGroup()
+    /// How long quitting waits for the calls to finish.
+    private static let patience: TimeInterval = 2
+
+    init() {
+        // The process exits once the observers return, so all is done before this one does.
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { [self] _ in endAll() }
+    }
+
+    func begin() { calls.enter() }
+    func end() { calls.leave() }
+    func add(_ pid: pid_t) { pids.withLock { _ = $0.insert(pid) } }
+    /// Before `pid` is reaped: after it, the number can be another process's.
+    func remove(_ pid: pid_t) { pids.withLock { _ = $0.remove(pid) } }
+
+    /// Kills each command with its process group. Its call then ends as at any exit, on its own
+    /// thread, and removes the folder. Repeated until every call has ended, for one that had
+    /// not started its command yet.
+    private func endAll() {
+        let deadline = Date().addingTimeInterval(Self.patience)
+        repeat {
+            pids.withLock { pids in
+                for pid in pids {
+                    _ = killpg(pid, SIGKILL)
+                    _ = kill(pid, SIGKILL)
+                }
+            }
+        } while calls.wait(timeout: .now() + .milliseconds(20)) == .timedOut && Date() < deadline
     }
 }

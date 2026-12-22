@@ -213,8 +213,8 @@ in the command with the JSON schema the answer must match. **Output contract** i
 shows the schema, and **Last prompt sent** shows the exact text of the last request.
 
 The command runs in your login shell, in an empty temporary folder, and is stopped after
-120 seconds or once it has written 4 MB. When it exits, Tattle kills what is left in its
-process group; a process that left the group keeps running.
+120 seconds, once it has written 4 MB, or when you quit Tattle. When it ends, Tattle kills
+what is left in its process group; a process that left the group keeps running.
 
 ## Privacy
 
