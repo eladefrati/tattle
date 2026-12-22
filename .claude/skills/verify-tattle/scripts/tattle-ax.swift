@@ -159,8 +159,7 @@ case "press":
         return false
     }
     guard let target else { fail("nothing pressable labelled \(prefix ? "starting with " : "")\"\(wanted)\"; run dump to see the labels") }
-    // SwiftUI segments report an error and switch anyway, so the result is not checked;
-    // the caller proves the press by what the panel shows next.
+    // The result is not checked: the caller proves the press by what the panel shows next.
     AXUIElementPerformAction(target, "AXPress" as CFString)
     print("pressed: \(labels(target).first ?? wanted)")
 case "wait":

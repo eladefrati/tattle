@@ -37,9 +37,9 @@ private struct ProcessesList: View {
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.secondary)
                 .padding(.leading, 10)
-                .padding(.trailing, PanelLook.figuresInset)
+                .padding(.trailing, PanelMeasures.figuresInset)
                 if let notice = state.processes.staleNotice { StaleNotice(text: notice) }
-                CardRows(items: snapshot.groups(sortedBy: sort)) { group in
+                ListRows(items: snapshot.groups(sortedBy: sort)) { group in
                     NavRow(route: group.members.count == 1 ? .process(group.members[0]) : .processGroup(group)) { GroupRow(group: group) }
                 }
             }
@@ -155,7 +155,7 @@ private struct ProcessRow: View {
     }
 }
 
-/// One row of a group's tree, which a card's rows are told apart by.
+/// One row of a group's tree, which the list's rows are told apart by.
 private struct TreeEntry: Identifiable {
     let item: ProcessItem
     let depth: Int
@@ -186,7 +186,7 @@ struct ProcessGroupDetail: View {
             FactsCard(facts: group.facts.filter { !ProcessDetail.headerFacts.contains($0.name) })
             VStack(alignment: .leading, spacing: 6) {
                 SectionTitle(title: group.kind == .system ? "What macOS is running" : "Processes")
-                CardRows(items: group.tree.map { TreeEntry(item: $0.item, depth: $0.depth, showsDirectory: $0.showsDirectory) }) { entry in
+                ListRows(items: group.tree.map { TreeEntry(item: $0.item, depth: $0.depth, showsDirectory: $0.showsDirectory) }) { entry in
                     NavRow(route: .process(entry.item)) { ProcessRow(item: entry.item, depth: entry.depth, showsDirectory: entry.showsDirectory) }
                 }
             }

@@ -260,4 +260,4 @@ Preconditions:
 - On the development Mac the panel closed partway through two runs (`2026-11-07T224046`,
   `2026-11-07T224152`) when something else took focus; retrying each reading got through.
 - The column titles' tooltips seen 2026-11-16 in the dev copy on the development Mac, by a
-  scripted hover, on the branch that brought the glass look; no run folder.
+  scripted hover, on the branch that put the panel on the system's glass; no run folder.

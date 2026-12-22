@@ -50,7 +50,7 @@ private struct StartupList: View {
                 let shown = StartupItem.Group.allCases.filter { !snapshot.items(in: $0).isEmpty }
                 ForEach(shown, id: \.self) { group in
                     PanelSection(title: group.title, description: group.description, follows: group != shown.first) {
-                        CardRows(items: snapshot.items(in: group)) { item in
+                        ListRows(items: snapshot.items(in: group)) { item in
                             NavRow(route: .startupItem(item)) { StartupRow(item: item) }
                         }
                     }

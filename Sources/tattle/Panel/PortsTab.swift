@@ -33,7 +33,7 @@ private struct PortsList: View {
                 let shown = PortItem.Group.allCases.filter { !snapshot.items(in: $0).isEmpty }
                 ForEach(shown, id: \.self) { group in
                     PanelSection(title: group.title, description: group.description, follows: group != shown.first) {
-                        CardRows(items: snapshot.items(in: group)) { item in
+                        ListRows(items: snapshot.items(in: group)) { item in
                             NavRow(route: .port(item)) { PortRow(item: item) }
                         }
                     }

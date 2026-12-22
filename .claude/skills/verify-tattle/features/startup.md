@@ -287,8 +287,9 @@ Preconditions:
   was held by `b`. `Unload` on `b` left both `not loaded`. The check that refuses `Unload` when
   the label's job was swapped for the other plist's rests on the unit test
   (`testLoadAndUnloadInUserDomain`).
-- The review fixes proven 2026-11-16 on the test Mac in the glass look, runs `2026-11-16T201929`,
-  `2026-11-16T202035` and `2026-11-16T202110` (commit `587fad4`); copies in the development
+- The review fixes proven 2026-11-16 on the test Mac with the panel on glass, runs
+  `2026-11-16T201929`, `2026-11-16T202035` and `2026-11-16T202110` (commit `587fad4`);
+  copies in the development
   Mac's `build/verify/runs/test-mac-2026-11-16/`. The held row showed `Label held by` and its
   note. `Unload` on an agent whose label's job was loaded from a plist outside the folders
   said `launchd's job for this label was not loaded from this plist but from <path>; nothing

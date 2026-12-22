@@ -7,7 +7,7 @@ interface at a time between two readings.
 ## Sub-features
 
 - `res-line`: `CPU`, `Memory`, `In` and `Out`, each followed by its value (`5 kB/s`).
-- `res-glass`: the readings lie on the glass with no box. Each label sits above
+- `res-layout`: the readings lie on the glass with no box. Each label sits above
   its 20 pt numeral, `In` and `Out` with a down and an up arrow, and CPU and Memory have a
   meter under it. `In` and `Out` are each as wide as their widest reading, `999.9 MB/s`, and
   sit at the right edge; CPU and Memory share the rest. Memory reads `<used> of <total> GB`,

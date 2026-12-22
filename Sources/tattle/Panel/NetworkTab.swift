@@ -27,7 +27,7 @@ private struct ConnectionsList: View {
                     .font(PanelFont.small)
                     .foregroundStyle(PanelColor.sub)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 12 + PanelLook.titleInset)
+                    .padding(.horizontal, 12 + PanelMeasures.titleInset)
                     .padding(.bottom, 10)
             }
             ScrollView {
@@ -36,7 +36,7 @@ private struct ConnectionsList: View {
                     if !fresh.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
                             SectionTitle(title: "First contact", marked: true)
-                            CardRows(items: fresh) { live in
+                            ListRows(items: fresh) { live in
                                 NavRow(route: .connection(live)) { FirstContactRow(live: live, now: snapshot.takenAt, state: state) }
                             }
                         }
@@ -44,7 +44,7 @@ private struct ConnectionsList: View {
                     if !seen.connections.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
                             SectionTitle(title: "Seen before", trailing: seen.connections.count == 1 ? "1 connection" : "\(seen.connections.count) connections")
-                            CardRows(items: seen.groups) { group in
+                            ListRows(items: seen.groups) { group in
                                 // The page is the app's, with every connection it has open.
                                 NavRow(route: .connectionGroup(snapshot.group(id: group.id) ?? group)) { ConnectionGroupRow(group: group) }
                             }
@@ -228,7 +228,7 @@ struct ConnectionGroupDetail: View {
             CountsCard(facts: facts.filter { !Self.headerFacts.contains($0.name) })
             VStack(alignment: .leading, spacing: 6) {
                 SectionTitle(title: "Connections")
-                CardRows(items: group.connections) { live in
+                ListRows(items: group.connections) { live in
                     NavRow(route: .connection(live)) { ConnectionRow(live: live, now: now) }
                 }
             }

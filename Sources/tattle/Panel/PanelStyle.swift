@@ -2,8 +2,8 @@ import SwiftUI
 
 /// The panel's measures. It sits on the system's glass: rows lie on the window itself, text
 /// takes the system's label colours, and controls are glass.
-enum PanelLook {
-    /// The corner of a card and of a tile.
+enum PanelMeasures {
+    /// The corner of a card.
     static let corner: CGFloat = 12
     /// How far a title sits from a list's edge, so it lines up with what is in the rows.
     static let titleInset: CGFloat = 10
@@ -70,7 +70,7 @@ struct Card<Content: View>: View {
         VStack(alignment: .leading, spacing: 0) { content }
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(PanelColor.card)
-            .clipShape(RoundedRectangle(cornerRadius: PanelLook.corner, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: PanelMeasures.corner, style: .continuous))
     }
 }
 
@@ -82,7 +82,7 @@ struct RowLine: View {
 }
 
 /// A list's rows. They sit on the glass itself, as a menu's do; the pointer lights one up.
-struct CardRows<Item: Identifiable, Row: View>: View {
+struct ListRows<Item: Identifiable, Row: View>: View {
     let items: [Item]
     @ViewBuilder var row: (Item) -> Row
 
@@ -105,7 +105,7 @@ struct NavRow<Content: View>: View {
         Button {
             router.push(route)
         } label: {
-            HStack(spacing: PanelLook.arrowGap) {
+            HStack(spacing: PanelMeasures.arrowGap) {
                 content
                 Image(systemName: "chevron.right")
                     .font(.system(size: 10, weight: .semibold))
@@ -114,7 +114,7 @@ struct NavRow<Content: View>: View {
                     .accessibilityHidden(true)
             }
             .padding(.leading, 10)
-            .padding(.trailing, PanelLook.arrowEdge)
+            .padding(.trailing, PanelMeasures.arrowEdge)
             .background {
                 if hovered {
                     RoundedRectangle(cornerRadius: 8, style: .continuous).fill(PanelColor.fill)
@@ -142,7 +142,7 @@ struct PanelSection<Content: View>: View {
         let folded = router.folded.contains(title)
         VStack(alignment: .leading, spacing: 6) {
             if follows {
-                RowLine().padding(.horizontal, PanelLook.titleInset).padding(.bottom, 6)
+                RowLine().padding(.horizontal, PanelMeasures.titleInset).padding(.bottom, 6)
             }
             SectionTitle(title: title, description: description, folded: folded) {
                 // Only the fold moves: the rows' own readings never animate.
@@ -164,7 +164,7 @@ struct ListSummary {
     let full: String
 }
 
-/// The title over a card of rows, with an optional line of explanation. With `fold`, the title
+/// The title over a list's rows, with an optional line of explanation. With `fold`, the title
 /// is a button that folds its rows away and carries an arrow that says which way they are, and
 /// the explanation is its tooltip.
 struct SectionTitle: View {
@@ -209,7 +209,7 @@ struct SectionTitle: View {
             }
         }
         .foregroundStyle(PanelColor.sub)
-        .padding(.horizontal, PanelLook.titleInset)
+        .padding(.horizontal, PanelMeasures.titleInset)
     }
 
     @ViewBuilder private var name: some View {
