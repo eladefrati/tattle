@@ -384,11 +384,64 @@ final class CaptureFilterTests: XCTestCase {
     }
 
     /// A full-tunnel VPN puts the capture on a link without a hardware address, so direction
-    /// comes from addresses. Too many of them push the early jumps past BPF's 255-instruction
-    /// reach; that must leave the capture unfiltered, not stop the app.
+    /// comes from addresses, and each costs instructions. A conditional jump reaches 255
+    /// instructions ahead, which 24 IPv6 addresses put the end of the program beyond; the
+    /// program is built all the same, and tells direction for the last address as for the first.
+    func testAProgramIsBuiltForMoreAddressesThanAConditionalJumpReachesOver() throws {
+        func v4(_ n: Int) -> [UInt8] { [10, 8, UInt8(n >> 8), UInt8(n & 0xff)] }
+        func v6(_ n: Int) -> [UInt8] { [0xfd, 0] + [UInt8](repeating: 0, count: 12) + [UInt8(n >> 8), UInt8(n & 0xff)] }
+        let sets: [(String, [[UInt8]])] = [1, 23, 24, 25, 31, 32, 33, 34, 40].map { n in ("\(n) IPv6 addresses", (1...n).map(v6)) }
+            + [("130 IPv4 addresses", (1...130).map(v4)), ("60 IPv4 and 30 IPv6 addresses", (1...60).map(v4) + (1...30).map(v6))]
+        let snap = CaptureFilter.snapLength
+        for (what, addresses) in sets {
+            for (link, linkType, frame) in [("null link", PacketCapture.linkNull, nullLink), ("raw IP", PacketCapture.linkRaw, { $0 })] as [(String, UInt32, ([UInt8]) -> [UInt8])] {
+                guard let filter = CaptureFilter.program(linkType: linkType, direction: .sourceAddresses(addresses)) else {
+                    XCTFail("no program for \(what) on \(link)")
+                    continue
+                }
+                XCTAssertTrue(filter.isValid, "\(what) on \(link)")
+                func run(_ ip: [UInt8]) -> UInt32 { Interpreter.run(filter, on: frame(ip)) }
+                for family in [4, 6] {
+                    let own = addresses.filter { $0.count == (family == 4 ? 4 : 16) }
+                    let peer = family == 4 ? peerV4 : peerV6, stranger = family == 4 ? [10, 9, 0, 1] : v6(0x7000)
+                    func ip(from src: [UInt8], to dst: [UInt8], proto: UInt8, _ transport: [UInt8]) -> [UInt8] {
+                        family == 4 ? ipv4(from: src, to: dst, proto: proto, transport) : ipv6(from: src, to: dst, proto: proto, transport)
+                    }
+                    let note = "IPv\(family), \(what) on \(link)"
+                    for (which, address) in [("first", own.first), ("last", own.last)] {
+                        guard let address else { continue }
+                        XCTAssertEqual(run(ip(from: address, to: peer, proto: 6, tcp(flags: 0x02, payload: 0))), snap, "a SYN from the \(which) address, \(note)")
+                        XCTAssertEqual(run(ip(from: address, to: peer, proto: 6, tcp(flags: 0x10, payload: 0))), 0, "an empty ACK from the \(which) address, \(note)")
+                        XCTAssertEqual(run(ip(from: address, to: peer, proto: 6, tcp(flags: 0x18, payload: 200))), snap, "payload from the \(which) address, \(note)")
+                        XCTAssertEqual(run(ip(from: address, to: peer, proto: 17, udp(sourcePort: 50000, destinationPort: 443, payload: initial))), snap, "an Initial from the \(which) address, \(note)")
+                        XCTAssertEqual(run(ip(from: address, to: peer, proto: 17, udp(sourcePort: 50000, destinationPort: 53, payload: SnifferParserTests.query))), snap, "a query from the \(which) address, \(note)")
+                        XCTAssertEqual(run(ip(from: address, to: peer, proto: 17, udp(sourcePort: 50000, destinationPort: 5004, payload: [1, 2, 3, 4]))), 0, "other UDP from the \(which) address, \(note)")
+                        XCTAssertEqual(run(ip(from: peer, to: address, proto: 6, tcp(flags: 0x18, payload: 1400))), 0, "a download to the \(which) address, \(note)")
+                        XCTAssertEqual(run(ip(from: peer, to: address, proto: 17, udp(sourcePort: 53, destinationPort: 50000, payload: [0x12, 0x34, 0x81, 0x80]))), snap, "a DNS reply to the \(which) address, \(note)")
+                    }
+                    XCTAssertEqual(run(ip(from: stranger, to: peer, proto: 6, tcp(flags: 0x02, payload: 0))), 0, "a SYN from an address that is not this Mac's, \(note)")
+                    XCTAssertEqual(run(ip(from: stranger, to: peer, proto: 17, udp(sourcePort: 53, destinationPort: 50000, payload: [0x12, 0x34, 0x81, 0x80]))), snap, "a DNS reply from one, \(note)")
+                }
+                XCTAssertEqual(run([0x50] + [UInt8](repeating: 0, count: 60)), 0, "neither IPv4 nor IPv6, \(what) on \(link)")
+            }
+        }
+        var later = ipv4(from: v4(1), to: peerV4, proto: 6, tcp(flags: 0x18, payload: 100), fragmentOffset: 0x0010)
+        let long = try XCTUnwrap(CaptureFilter.program(linkType: PacketCapture.linkRaw, direction: .sourceAddresses((1...130).map(v4))))
+        XCTAssertEqual(Interpreter.run(long, on: later), 0, "a later fragment, before 130 addresses")
+        later[6] = 0
+        later[7] = 0
+        XCTAssertEqual(Interpreter.run(long, on: later), snap)
+    }
+
+    /// The kernel takes a program of 512 instructions at most. Addresses that need more get
+    /// no program, which leaves the capture copying every packet, not the app stopped.
     func testTooManyAddressesGiveNoFilterInsteadOfStoppingTheApp() {
-        let many = (0..<40).map { [0x20, 0x01, 0x0d, 0xb8] + [UInt8](repeating: 0, count: 11) + [UInt8($0)] }
+        let many = (0..<200).map { [0x20, 0x01, 0x0d, 0xb8] + [UInt8](repeating: 0, count: 11) + [UInt8($0)] }
         XCTAssertNil(CaptureFilter.program(linkType: PacketCapture.linkNull, direction: .sourceAddresses(many)))
+        let most = (0..<200).compactMap { n in CaptureFilter.program(linkType: PacketCapture.linkNull, direction: .sourceAddresses(Array(many.prefix(n)))) }
+        XCTAssertGreaterThan(most.count, 40, "the longest program built is for more than 40 IPv6 addresses")
+        XCTAssertTrue(most.allSatisfy { $0.instructions.count <= 512 && $0.isValid })
+        XCTAssertFalse(CaptureFilter(instructions: [CaptureFilter.Instruction](repeating: .init(code: 0x06, jt: 0, jf: 0, k: 0), count: 513)).isValid, "a program the kernel refuses for its length")
     }
 
     /// The direction test gets only the capture interface's own addresses, which keeps the
@@ -483,6 +536,12 @@ final class CaptureFilterTests: XCTestCase {
         let filter = try XCTUnwrap(CaptureFilter.program(linkType: capture.dataLinkType, direction: direction))
         XCTAssertNoThrow(try capture.install(filter))
         XCTAssertNoThrow(try capture.install(.copyingEverything), "the program given where none can be built")
+        // The kernel checks a program's instructions and nothing of the link it is put on,
+        // so a tunnel's installs here: one long enough for its jumps to go by long ones.
+        let many = (1...50).map { [0xfd, 0] + [UInt8](repeating: 0, count: 13) + [UInt8($0)] }
+        let long = try XCTUnwrap(CaptureFilter.program(linkType: PacketCapture.linkNull, direction: .sourceAddresses(many)))
+        XCTAssertGreaterThan(long.instructions.count, 400)
+        XCTAssertNoThrow(try capture.install(long), "a program whose conditional jumps go by unconditional ones")
         XCTAssertThrowsError(try capture.install(CaptureFilter(instructions: [.init(code: 0x15, jt: 9, jf: 9, k: 0), .init(code: 0x06, jt: 0, jf: 0, k: 0)])))
     }
 

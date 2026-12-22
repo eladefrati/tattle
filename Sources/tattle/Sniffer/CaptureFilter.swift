@@ -47,6 +47,8 @@ struct CaptureFilter: Equatable, Sendable {
     }
 
     static let snapLength: UInt32 = 2048
+    /// The longest program the kernel takes, in instructions (BPF_MAXINSNS, net/bpf.h).
+    static let maximumLength = 512
 
     /// The length of a link type's header, or nil for a type this filter has no layout for.
     static func linkHeaderLength(_ linkType: UInt32) -> UInt32? {
@@ -65,8 +67,8 @@ struct CaptureFilter: Equatable, Sendable {
     static let copyingEverything = CaptureFilter(instructions: [Instruction(code: Op.ret | Op.k, jt: 0, jf: 0, k: snapLength)])
 
     /// The program for a link type, or nil for one this filter has no layout for, or when
-    /// so many source addresses push a jump past BPF's reach, in which case everything is
-    /// copied and the parsers do all the dropping.
+    /// so many source addresses make it longer than the kernel takes, in which case
+    /// everything is copied and the parsers do all the dropping.
     static func program(linkType: UInt32, direction: Direction) -> CaptureFilter? {
         guard let linkLength = linkHeaderLength(linkType) else { return nil }
         if case .hardwareAddress(let mac, _) = direction, mac.count != 6 || linkType != PacketCapture.linkEthernet { return nil }
@@ -149,7 +151,8 @@ struct CaptureFilter: Equatable, Sendable {
         a.ret(snapLength)
         a.mark(drop)
         a.ret(0)
-        return a.resolve().map(CaptureFilter.init(instructions:))
+        guard let instructions = a.resolve(), instructions.count <= maximumLength else { return nil }
+        return CaptureFilter(instructions: instructions)
     }
 
     private enum Family { case v4, v6 }
@@ -223,11 +226,12 @@ struct CaptureFilter: Equatable, Sendable {
         a.jumpIfGreater(0, accept, else: drop)
     }
 
-    /// The checks the kernel makes before accepting a program (bpf_validate): jumps go
-    /// forward and land inside the program, memory slots exist, it ends in a return.
+    /// The checks the kernel makes before accepting a program (bpf_validate): it is no
+    /// longer than the kernel takes, jumps go forward and land inside the program, memory
+    /// slots exist, it ends in a return.
     var isValid: Bool {
         let count = instructions.count
-        guard count > 0, count <= 4096 else { return false }
+        guard count > 0, count <= Self.maximumLength else { return false }
         for (index, insn) in instructions.enumerated() {
             switch insn.code & 0x07 {
             case Op.jmp:
@@ -259,8 +263,9 @@ struct CaptureFilter: Equatable, Sendable {
     }
 
     /// Emits instructions with symbolic jump targets and resolves them to the relative
-    /// offsets BPF wants, which must be forward and, for a conditional jump, at most 255.
-    /// A missing target falls through.
+    /// offsets BPF wants, which must be forward and, for a conditional jump, at most 255: a
+    /// branch whose target is farther goes there by way of an unconditional jump, which
+    /// reaches any distance. A missing target falls through.
     private struct Assembler {
         struct Label: Hashable { let id: Int }
 
@@ -314,24 +319,59 @@ struct CaptureFilter: Equatable, Sendable {
         mutating func jump(_ target: Label) { emit(Op.jmp | Op.ja, ja: target) }
         mutating func ret(_ length: UInt32) { emit(Op.ret | Op.k, length) }
 
-        /// Nil when a jump goes backward or a conditional one past 255 instructions.
+        /// Nil when a jump goes backward. A branch of a conditional jump whose target is
+        /// more than 255 instructions ahead is given an unconditional jump to it, placed
+        /// right after the conditional one: the true branch's first, then the false one's.
+        /// Each one added moves what follows it and can put another target out of reach, so
+        /// the branches that need one are found over again until none is added.
         func resolve() -> [Instruction]? {
-            var instructions: [Instruction] = []
-            for (index, p) in pending.enumerated() {
-                func offset(_ target: Target, limit: Int) -> Int? {
-                    guard case .label(let label) = target, let position = positions[label] else { return 0 }
-                    let delta = position - (index + 1)
-                    return delta >= 0 && delta <= limit ? delta : nil
+            var far = [(jt: Bool, jf: Bool)](repeating: (false, false), count: pending.count)
+            while true {
+                // Where each pending instruction lands, and after the last, the program's end.
+                var starts: [Int] = []
+                var next = 0
+                for flags in far {
+                    starts.append(next)
+                    next += 1 + (flags.jt ? 1 : 0) + (flags.jf ? 1 : 0)
                 }
-                if case .label = p.ja {
-                    guard let k = offset(p.ja, limit: Int(UInt32.max)) else { return nil }
-                    instructions.append(Instruction(code: p.code, jt: 0, jf: 0, k: UInt32(k)))
-                } else {
-                    guard let jt = offset(p.jt, limit: 255), let jf = offset(p.jf, limit: 255) else { return nil }
-                    instructions.append(Instruction(code: p.code, jt: UInt8(jt), jf: UInt8(jf), k: p.k))
+                starts.append(next)
+
+                var instructions: [Instruction] = []
+                var added = false
+                for (index, p) in pending.enumerated() {
+                    let at = starts[index]
+                    /// Where a branch goes: its label, or with none the instruction after
+                    /// this one and its long jumps.
+                    func destination(_ target: Target) -> Int {
+                        guard case .label(let label) = target, let position = positions[label] else { return starts[index + 1] }
+                        return starts[position]
+                    }
+                    if case .label = p.ja {
+                        let k = destination(p.ja) - (at + 1)
+                        guard k >= 0 else { return nil }
+                        instructions.append(Instruction(code: p.code, jt: 0, jf: 0, k: UInt32(k)))
+                        continue
+                    }
+                    let jt = destination(p.jt) - (at + 1), jf = destination(p.jf) - (at + 1)
+                    guard jt >= 0, jf >= 0 else { return nil }
+                    if !far[index].jt, jt > 255 {
+                        far[index].jt = true
+                        added = true
+                    }
+                    if !far[index].jf, jf > 255 {
+                        far[index].jf = true
+                        added = true
+                    }
+                    guard !added else { continue }
+                    // The true branch's long jump is the next instruction; the false
+                    // branch's follows it, when there are both.
+                    instructions.append(Instruction(code: p.code, jt: far[index].jt ? 0 : UInt8(jt),
+                                                    jf: far[index].jf ? (far[index].jt ? 1 : 0) : UInt8(jf), k: p.k))
+                    if far[index].jt { instructions.append(Instruction(code: Op.jmp | Op.ja, jt: 0, jf: 0, k: UInt32(jt - 1))) }
+                    if far[index].jf { instructions.append(Instruction(code: Op.jmp | Op.ja, jt: 0, jf: 0, k: UInt32(jf - (far[index].jt ? 2 : 1)))) }
                 }
+                if !added { return instructions }
             }
-            return instructions
         }
     }
 }
