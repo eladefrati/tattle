@@ -119,6 +119,9 @@ struct FlowNamer: Sendable {
     static let flowCapacity = 4096
     /// The most handshake bytes buffered for one flow, TCP or QUIC.
     static let bufferLimit = 16_384
+    /// The most Initials read from one datagram. Each is a key derivation and a decryption,
+    /// and a datagram has room for dozens of the smallest; what follows these is not read.
+    static let initialsPerDatagram = 4
     /// How long a reply can answer a DNS query this Mac sent (ADR-0006). A query older than
     /// this is dropped at the next `expire`.
     static let queryAwaited = 10.0
@@ -426,7 +429,9 @@ struct FlowNamer: Sendable {
 
     private func inspectUDP(_ flow: inout Flow, datagram: [UInt8]) -> Inspection {
         var offset = 0
-        while offset < datagram.count, datagram[offset] & 0x80 != 0 {
+        var read = 0
+        while offset < datagram.count, datagram[offset] & 0x80 != 0, read < Self.initialsPerDatagram {
+            read += 1
             switch QUIC.parseInitial(datagram, at: offset) {
             case .success(let initial):
                 flow.quicDCID = initial.dcid

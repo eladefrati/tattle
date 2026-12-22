@@ -342,6 +342,34 @@ final class FlowNamerTests: XCTestCase {
         XCTAssertLessThanOrEqual(offset, FlowNamer.bufferLimit + piece, "given up at the cap")
     }
 
+    /// One datagram has room for dozens of small Initials, each a decryption. Only its first
+    /// few are read; what the rest hold can still come in a later datagram.
+    func testOnlyTheFirstInitialsOfADatagramAreRead() {
+        let cap = FlowNamer.initialsPerDatagram
+        let hello = SnifferParserTests.clientHello(sni: Array("example.com".utf8), before: 100, after: 0)
+        /// The hello's CRYPTO stream from `first`, ten bytes to an Initial and the rest in the last.
+        func datagram(initials count: Int, from first: Int = 0) -> [UInt8] {
+            var packets: [UInt8] = []
+            for index in first..<(first + count) {
+                let last = index == first + count - 1
+                let piece = Array(last ? hello[(index * 10)...] : hello[(index * 10)..<(index * 10 + 10)])
+                let frame: [UInt8] = [0x06, UInt8(index * 10), 0x40 | UInt8(piece.count >> 8), UInt8(piece.count & 0xff)] + piece
+                packets += SnifferParserTests.sealInitial(frame, paddedTo: last ? QUIC.minimumInitialDatagram - packets.count : 0)
+            }
+            return packets
+        }
+        let opened = FlowEvent(key: udpKey, kind: .opened)
+        let named = FlowEvent(key: udpKey, kind: .named("example.com", .quic))
+        XCTAssertLessThanOrEqual(datagram(initials: cap + 1).count, 1472)
+
+        var within = namer()
+        XCTAssertEqual(within.observe(udp(datagram(initials: cap)), at: t0), [opened, named], "\(cap) Initials, the last completing the hello")
+
+        var over = namer()
+        XCTAssertEqual(over.observe(udp(datagram(initials: cap + 1)), at: t0), [opened], "one more: the last is not read")
+        XCTAssertEqual(over.observe(udp(datagram(initials: 1, from: cap)), at: t0 + 0.01), [named], "the flow still waits for it")
+    }
+
     private func sealedHello(_ sni: String, dcid: [UInt8]) -> [UInt8] {
         let hello = SnifferParserTests.clientHello(sni: Array(sni.utf8))
         return SnifferParserTests.sealInitial([0x06, 0x00, 0x40 | UInt8(hello.count >> 8), UInt8(hello.count & 0xff)] + hello, dcid: dcid)

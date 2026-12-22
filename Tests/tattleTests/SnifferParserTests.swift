@@ -90,8 +90,10 @@ final class SnifferParserTests: XCTestCase {
     }
 
     /// Seals `frames` into a client Initial as any sender can (RFC 9001 section 5), padded
-    /// with PADDING frames to the 1200 bytes a client must send.
-    static func sealInitial(_ frames: [UInt8], dcid: [UInt8] = [0x83, 0x94, 0xc8, 0xf0, 0x3e, 0x51, 0x57, 0x08]) -> [UInt8] {
+    /// with PADDING frames to `size` bytes: by default the 1200 a client must send, in one
+    /// datagram or over the packets of one.
+    static func sealInitial(_ frames: [UInt8], dcid: [UInt8] = [0x83, 0x94, 0xc8, 0xf0, 0x3e, 0x51, 0x57, 0x08],
+                            paddedTo size: Int = QUIC.minimumInitialDatagram) -> [UInt8] {
         func expand(_ secret: some ContiguousBytes, _ label: String, _ length: Int) -> SymmetricKey {
             let full = Array("tls13 \(label)".utf8)
             let info = [UInt8(length >> 8), UInt8(length & 0xff), UInt8(full.count)] + full + [0]
@@ -107,7 +109,7 @@ final class SnifferParserTests: XCTestCase {
 
         var header: [UInt8] = [0xc0, 0, 0, 0, 1, UInt8(dcid.count)] + dcid + [0, 0]
         let fixed = header.count + 2 + 1 + 16  // length field, one-byte packet number, tag
-        let plaintext = frames + [UInt8](repeating: 0, count: max(0, QUIC.minimumInitialDatagram - fixed - frames.count))
+        let plaintext = frames + [UInt8](repeating: 0, count: max(0, size - fixed - frames.count))
         let length = 1 + plaintext.count + 16
         header += [0x40 | UInt8(length >> 8), UInt8(length & 0xff)]
         let pnOffset = header.count
