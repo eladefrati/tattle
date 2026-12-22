@@ -440,23 +440,21 @@ enum ProcessTable {
 /// Usage of the processes libproc will not describe, through `ps`. It is setuid root, so
 /// it reads every process; one run takes about 50 ms for 1,600 processes.
 enum ProcessUsageFallback {
-    static func read(pids: [Int32]) -> [Int32: ProcessUsage] {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/ps")
-        process.arguments = ["-axo", "pid=,rss=,time="]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
+    static func read(pids: [Int32]) -> [Int32: ProcessUsage] { read(pids: pids, limit: SystemCommand.limit) }
+
+    /// Empty when `ps` cannot start or does not finish within `limit`: the usage is then not
+    /// known, and the next reading asks again.
+    static func read(pids: [Int32], limit: TimeInterval) -> [Int32: ProcessUsage] {
         do {
-            try process.run()
+            let output = try SystemCommand.run("/bin/ps", ["-axo", "pid=,rss=,time="], limit: limit).stdout
+            let wanted = Set(pids)
+            return parse(String(decoding: output, as: UTF8.self)).filter { wanted.contains($0.key) }
+        } catch is SystemCommand.TimedOut {
+            Log.app.error("ps did not finish within \(Int(limit)) seconds")
         } catch {
             Log.app.error("ps failed to start: \(error, privacy: .public)")
-            return [:]
         }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        let wanted = Set(pids)
-        return parse(String(decoding: data, as: UTF8.self)).filter { wanted.contains($0.key) }
+        return [:]
     }
 
     /// Lines of `ps -axo pid=,rss=,time=`: pid, resident kilobytes, cumulative CPU time.

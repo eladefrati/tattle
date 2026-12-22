@@ -202,17 +202,14 @@ enum Launchctl {
         }
     }
 
-    static func run(_ arguments: [String]) throws -> (status: Int32, stdout: String, stderr: String) {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-        process.arguments = arguments
-        let out = Pipe(), err = Pipe()
-        process.standardOutput = out
-        process.standardError = err
-        try process.run()
-        let stdout = out.fileHandleForReading.readDataToEndOfFile()
-        let stderr = err.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        return (process.terminationStatus, String(decoding: stdout, as: UTF8.self), String(decoding: stderr, as: UTF8.self))
+    /// A run ended at the limit reads as one that failed, with the signal that ended it as its
+    /// status and the reason in place of what launchctl would say.
+    static func run(_ arguments: [String], limit: TimeInterval = SystemCommand.limit) throws -> (status: Int32, stdout: String, stderr: String) {
+        do {
+            let result = try SystemCommand.run("/bin/launchctl", arguments, limit: limit)
+            return (result.status, String(decoding: result.stdout, as: UTF8.self), String(decoding: result.stderr, as: UTF8.self))
+        } catch is SystemCommand.TimedOut {
+            return (SIGKILL, "", "launchctl did not finish within \(Int(limit)) seconds")
+        }
     }
 }
