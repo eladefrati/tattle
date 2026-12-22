@@ -173,17 +173,21 @@ struct Redactor: Sendable {
         if dropHome() {
             (root, isAccount) = ("<home>", true)
         } else {
-            // A disk's root, then an account on it: the boot disk's firmlink keeps its name.
+            // A disk's root, then an account on it. The boot disk's own path keeps its name, and
+            // every other disk is reached through it too ("/System/Volumes/Data/Volumes/x").
             var isPersonal = false
             if rest.count >= 3, same(rest[rest.startIndex], "System"), same(rest[rest.startIndex + 1], "Volumes") {
                 // macOS's own name for the disk, unless the passes over text read another's there.
                 root = "/System/Volumes/" + (nameRead(after: leads(to: rest.startIndex + 2)) ?? rest[rest.startIndex + 2])
                 rest = rest.dropFirst(3)
-            } else if rest.count >= 2, same(rest[rest.startIndex], "Volumes") {
-                (root, isPersonal) = ("/Volumes/<volume>", true)
-                rest = rest.dropFirst(2)
             }
-            if dropHome() {
+            var isHome = dropHome()
+            if !isHome, rest.count >= 2, same(rest[rest.startIndex], "Volumes") {
+                (root, isPersonal) = (root + "/Volumes/<volume>", true)
+                rest = rest.dropFirst(2)
+                isHome = dropHome()
+            }
+            if isHome {
                 (root, isAccount) = (root + "<home>", true)
             } else if rest.count >= 2, same(rest[rest.startIndex], "Users") {
                 // /Users/Shared is no account, but what is in it is still the user's.
@@ -213,8 +217,7 @@ struct Redactor: Sendable {
         // part, whole and whatever it holds. Inside any other folder of the name
         // ("api/users/server") the last part is the file's own name, and /Users/Shared is no
         // account.
-        let isNamesFolder = all.count > 1 && all[all.count - 2].range(
-            of: "^(?:Users|Volumes)$", options: [.regularExpression, .caseInsensitive]) != nil
+        let isNamesFolder = all.count > 1 && ["USERS", "VOLUMES"].contains(Self.anyCase(all[all.count - 2]))
         if isNamesFolder, let last = rest.last {
             var ways = leads(to: all.count - 1)
             if root.hasSuffix("<home>") { ways.append("<home>/" + (kept + rest.dropLast()).map { $0 + "/" }.joined()) }
@@ -225,6 +228,11 @@ struct Redactor: Sendable {
             }
         }
         return ([root] + kept + tail).joined(separator: "/")
+    }
+
+    /// Equal for any two names the passes match in any case, "ß" and "SS" too.
+    private static func anyCase(_ name: some StringProtocol) -> String {
+        name.lowercased().uppercased()
     }
 
     /// The placeholder the passes over text put for a name that stands straight after one of

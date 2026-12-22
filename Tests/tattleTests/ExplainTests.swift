@@ -145,6 +145,12 @@ final class RedactorTests: XCTestCase {
         XCTAssertEqual(cut("/Volumes/Backup Disk/Users/other/bin/x"), "/Volumes/<volume>/Users/<other-user>/<folders>/x")
         XCTAssertEqual(cut("/System/Volumes/Data/Users/username/dev/acme/x"), "/System/Volumes/Data<home>/<folders>/x")
         XCTAssertEqual(cut("/System/Volumes/Data/Users/other/dev/acme/x"), "/System/Volumes/Data/Users/<other-user>/<folders>/x")
+        // Another disk through the same firmlink.
+        XCTAssertEqual(cut("/System/Volumes/Data/Volumes/Spare Disk/Client/bin/tool"), "/System/Volumes/Data/Volumes/<volume>/<folders>/tool")
+        XCTAssertEqual(cut("/System/Volumes/Data/Volumes/Spare Disk"), "/System/Volumes/Data/Volumes/<volume>")
+        XCTAssertEqual(cut("/System/Volumes/Data/Volumes/Spare Disk/Users/other/dev/x"), "/System/Volumes/Data/Volumes/<volume>/Users/<other-user>/<folders>/x")
+        XCTAssertEqual(cut("/System/Volumes/Data/Volumes/Spare Disk/mnt//Volume\u{17F}/ClientNAS"), "/System/Volumes/Data/Volumes/<volume>/<folders>/Volume\u{17F}/<volume>",
+                       "a long s is an s in any case, for APFS and the passes over text")
 
         // The last part straight inside a Users or a Volumes folder is an account's or a
         // disk's name where a path in any text has it replaced: straight after the home,
@@ -187,6 +193,7 @@ final class RedactorTests: XCTestCase {
         }
         let elsewhere = Redactor(home: "/Volumes/Homes/staff/username", username: "username", machineNames: [])
         XCTAssertEqual(elsewhere.cut(path: "/Volumes/Homes/staff/username/dev/acme/x"), "<home>/<folders>/x", "a home anywhere")
+        XCTAssertEqual(elsewhere.cut(path: "/System/Volumes/Data/Volumes/Homes/staff/username/dev/acme/x"), "/System/Volumes/Data<home>/<folders>/x")
         XCTAssertEqual(Redactor.addressesOnly.cut(path: "/Users/someone/dev/acme/x"), "/Users/<other-user>/<folders>/x", "no home known")
     }
 
