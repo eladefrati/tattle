@@ -348,9 +348,10 @@ struct StartupSnapshot: Equatable, Sendable {
             return .running(pid: pid)
         }
         switch item.kind {
-        // A helper or an agent its app registered runs only with both bits set: the app sets
+        // A helper, or an agent its app registered, runs only with both bits set: the app sets
         // enabled when it turns the item on, and allowed stays set after the app turns it off.
-        case .loginItemHelper, .agent where !item.legacy:
+        case .loginItemHelper,
+             .agent where !item.legacy:
             if !item.enabled { return .notTurnedOn }
             return item.allowed ? .enabled : .off
         // No record has shown what the enabled bit does for the other kinds: they keep to the
