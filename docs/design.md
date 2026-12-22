@@ -49,7 +49,12 @@ a file where only macOS installs programs (the system volume's folders, `/Librar
 and the two cryptexes Safari and WebKit run from, each only where it is root's, closed to
 writing by others and flagged against being unlinked);
 on a file anywhere else it reads as Apple's outside macOS, and its process is not part of
-the macOS row. A program macOS closes to reading (`sudo`) has no signature Tattle can read:
+the macOS row. A universal file holds a program for each architecture, each with its own
+signature, and `arch` or Rosetta runs the ones that are not this Mac's: the file names a
+signer only when every one of them is validly that signer's (`kSecCSCheckAllArchitectures`),
+and otherwise reads as an invalid signature. The check costs about what the reading costs,
+once per version of the file: a millisecond for most universal files, a second for an
+executable of 500 MB (macOS 26.7, Apple silicon). A program macOS closes to reading (`sudo`) has no signature Tattle can read:
 on the root volume, mounted read-only, where only macOS puts a file, it reads as Apple's.
 
 The signature is read from the file at the process's path, so it counts for the process only

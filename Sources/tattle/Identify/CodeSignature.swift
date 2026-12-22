@@ -34,7 +34,8 @@ struct CodeSignature: Equatable, Sendable {
         /// told to do, so Apple's signature on the program vouches for nothing the item does. A
         /// copy elsewhere reads as `appleElsewhere`, unless the plist changes the root folder.
         case launchItem(applesProgram: String?)
-        /// Signed, but the signature does not match the binary.
+        /// Signed, but the signature does not match the binary, or the file holds a program
+        /// for another architecture that is not the same signer's.
         case invalid
         /// Signed with a certificate Apple did not issue. Anyone can make one, with any name.
         case notIssuedByApple
@@ -177,6 +178,11 @@ struct CodeSignature: Equatable, Sendable {
     /// other kind is read from the leaf certificate's subject, which is whatever its maker
     /// wrote, so it counts only when the chain shows Apple issued it (`anchor apple generic`).
     ///
+    /// A universal file holds a program for each architecture, each signed by itself, and
+    /// the signature read is this Mac's: the file names a signer only when the others are
+    /// that signer's too (`isEverySlice`), since `arch` or Rosetta runs them. A file that
+    /// names none reads by this Mac's slice alone.
+    ///
     /// A program macOS closes to reading (sudo) is Apple's with no signature read, and so
     /// with no identifier: it is on the sealed system volume, where only macOS puts a file.
     static func read(path: String) -> CodeSignature { reading(path: path).signature }
@@ -271,19 +277,72 @@ struct CodeSignature: Equatable, Sendable {
             return CodeSignature(signer: .adHoc, identifier: identifier, codeHash: codeHash)
         }
         if satisfies(code, "anchor apple") {
+            guard isEverySlice(of: code, SliceRequirement(isApplesOwn: true, team: team)) else { return CodeSignature(signer: .invalid) }
             return CodeSignature(signer: .apple, identifier: identifier, teamIdentifier: team, codeHash: codeHash)
         }
         guard satisfies(code, "anchor apple generic") else {
             return CodeSignature(signer: .notIssuedByApple, identifier: identifier, codeHash: codeHash)
         }
+        guard isEverySlice(of: code, SliceRequirement(isApplesOwn: false, team: team)) else { return CodeSignature(signer: .invalid) }
         let signer = classify((SecCertificateCopySubjectSummary(certificates[0]) as String?) ?? "")
         return CodeSignature(signer: signer, identifier: identifier, teamIdentifier: team, codeHash: codeHash)
     }
 
     private static func satisfies(_ code: SecStaticCode, _ requirement: String) -> Bool {
+        compiled(requirement).map { satisfies(code, $0) } ?? false
+    }
+
+    private static func compiled(_ requirement: String) -> SecRequirement? {
         var compiled: SecRequirement?
-        guard SecRequirementCreateWithString(requirement as CFString, [], &compiled) == errSecSuccess, let compiled else { return false }
-        return SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSDoNotValidateResources), compiled) == errSecSuccess
+        return SecRequirementCreateWithString(requirement as CFString, [], &compiled) == errSecSuccess ? compiled : nil
+    }
+
+    private static func satisfies(_ code: SecStaticCode, _ requirement: SecRequirement, everySlice: Bool = false) -> Bool {
+        let flags = kSecCSDoNotValidateResources | (everySlice ? kSecCSCheckAllArchitectures : 0)
+        return SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: flags), requirement) == errSecSuccess
+    }
+
+    /// What every architecture slice of a universal file has to meet to be the same signer's
+    /// as the one that was read.
+    enum SliceRequirement: Equatable {
+        /// Signed by Apple itself.
+        case applesOwn
+        /// Signed under a certificate Apple issued to this team.
+        case team(String)
+        /// The same program by the read signature's own designated requirement: all there is
+        /// to ask for where the signature names no team.
+        case designated
+
+        init(isApplesOwn: Bool, team: String?) {
+            // A team identifier is letters and digits; anything else is not put in a requirement.
+            if isApplesOwn {
+                self = .applesOwn
+            } else if let team, !team.isEmpty, team.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) {
+                self = .team(team)
+            } else {
+                self = .designated
+            }
+        }
+    }
+
+    /// Whether every architecture slice of the code is validly signed and meets
+    /// `requirement`. True of a file with one slice, which was read.
+    private static func isEverySlice(of code: SecStaticCode, _ requirement: SliceRequirement) -> Bool {
+        switch requirement {
+        case .applesOwn:
+            return compiled("anchor apple").map { satisfies(code, $0, everySlice: true) } ?? false
+        case .team(let team):
+            // The App Store's certificate names no team, though its signature does: that one is
+            // asked for as designated.
+            guard let ofTeam = compiled("anchor apple generic and certificate leaf[subject.OU] = \"\(team)\""), satisfies(code, ofTeam) else {
+                return isEverySlice(of: code, .designated)
+            }
+            return satisfies(code, ofTeam, everySlice: true)
+        case .designated:
+            var designated: SecRequirement?
+            guard SecCodeCopyDesignatedRequirement(code, [], &designated) == errSecSuccess, let designated else { return false }
+            return satisfies(code, designated, everySlice: true)
+        }
     }
 
     /// Maps the leaf certificate's subject to a signer kind other than Apple's own. A subject

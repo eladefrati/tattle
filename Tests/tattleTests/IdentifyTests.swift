@@ -137,6 +137,59 @@ final class CodeSignatureTests: XCTestCase {
         XCTAssertEqual(CodeSignature.read(path: dir.appending(path: "missing").path).signer, .unsigned)
     }
 
+    /// A universal file holds a program for each architecture, each with a signature of its
+    /// own, and `arch` or Rosetta runs the one that is not this Mac's: the file is a signer's
+    /// only when every one of them is.
+    func testAUniversalFileIsASignersOnlyWhenEverySliceIs() throws {
+        #if arch(arm64)
+        let (native, foreign) = ("arm64e", "x86_64")
+        #else
+        let (native, foreign) = ("x86_64", "arm64e")
+        #endif
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func slice(_ architecture: String, of source: String, as name: String) throws -> String {
+            let out = dir.appending(path: name).path
+            try lipo(["-thin", architecture, source, "-output", out])
+            return out
+        }
+        func joined(_ slices: [String], as name: String) throws -> String {
+            let out = dir.appending(path: name).path
+            try lipo(["-create"] + slices + ["-output", out])
+            return out
+        }
+        let apples = try slice(native, of: "/bin/ls", as: "apples")
+        let adHoc = try slice(foreign, of: "/bin/cat", as: "adhoc"), unsigned = try slice(foreign, of: "/bin/cat", as: "unsigned")
+        let own = try slice(native, of: "/bin/ls", as: "own")
+        try codesign(["--force", "--sign", "-", adHoc])
+        try codesign(["--remove-signature", unsigned])
+        try codesign(["--force", "--sign", "-", own])
+
+        XCTAssertEqual(CodeSignature.read(path: apples).signer, .apple, "one slice of Apple's program, alone")
+        let whole = try joined([apples, try slice(foreign, of: "/bin/ls", as: "other")], as: "whole")
+        XCTAssertEqual(CodeSignature.read(path: whole).signer, .apple, "both of Apple's slices")
+        XCTAssertEqual(CodeSignature.read(path: whole).identifier, "com.apple.ls")
+        XCTAssertEqual(CodeSignature.read(path: try joined([apples, adHoc], as: "mixed")).signer, .invalid, "Apple's slice beside someone's")
+        XCTAssertEqual(CodeSignature.read(path: try joined([apples, unsigned], as: "partly")).signer, .invalid, "Apple's slice beside an unsigned one")
+
+        // A file that names no signer reads by this Mac's slice, as it is kept by that slice's hash.
+        let hash = try XCTUnwrap(CodeSignature.read(path: own).codeHash)
+        let bare = CodeSignature.read(path: try joined([own, unsigned], as: "bare"))
+        XCTAssertEqual(bare.signer, .adHoc)
+        XCTAssertEqual(bare.codeHash, hash)
+    }
+
+    func testEverySliceIsAskedForTheSignerOfTheOneRead() {
+        typealias Requirement = CodeSignature.SliceRequirement
+        XCTAssertEqual(Requirement(isApplesOwn: true, team: nil), .applesOwn)
+        XCTAssertEqual(Requirement(isApplesOwn: true, team: "EXAMPLE123"), .applesOwn)
+        XCTAssertEqual(Requirement(isApplesOwn: false, team: "EXAMPLE123"), .team("EXAMPLE123"))
+        XCTAssertEqual(Requirement(isApplesOwn: false, team: nil), .designated, "a publisher's signature with no team is not asked for as Apple's")
+        XCTAssertEqual(Requirement(isApplesOwn: false, team: ""), .designated)
+        XCTAssertEqual(Requirement(isApplesOwn: false, team: "A\" or anchor apple"), .designated, "not a team identifier")
+    }
+
     /// Signed code carries a hash of itself, whoever signed it.
     func testASignatureSaysWhichCodeItIsOn() throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -478,6 +531,15 @@ final class CodeSignatureTests: XCTestCase {
         let development = CodeSignature(signer: .development, teamIdentifier: "ABCDE12345")
         XCTAssertEqual(development.summary, "Apple Development (ABCDE12345)")
         XCTAssertEqual(CodeSignature(signer: .development).summary, "Apple Development")
+    }
+
+    private func lipo(_ arguments: [String]) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/lipo")
+        process.arguments = arguments
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        if waitForExit(process) { XCTAssertEqual(process.terminationStatus, 0, "lipo \(arguments)") }
     }
 
     private func codesign(_ arguments: [String]) throws {

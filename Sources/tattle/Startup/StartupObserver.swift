@@ -37,7 +37,7 @@ final class StartupObserver {
     }
 }
 
-/// Signature reads cost up to a tenth of a second per app, so each path is read once per
+/// Signature reads cost up to a second or two for a large app, so each path is read once per
 /// version of what its reading rests on: the path, and the files and folders the reading names.
 ///
 /// A process's signature is its file's only while the file is the code it runs
