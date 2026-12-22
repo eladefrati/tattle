@@ -337,14 +337,8 @@ enum ProcessTable {
     /// The command line, through KERN_PROCARGS2, which answers only for the user's own
     /// processes. The buffer holds argc, the executable path, NULs padding the path to a
     /// multiple of the pointer size, then the arguments and the environment, all
-    /// NUL-separated.
-    static func arguments(pid: Int32) -> [String]? {
-        var scratch: [UInt8] = []
-        return arguments(pid: pid, scratch: &scratch)
-    }
-
-    /// `scratch` is made argmax-sized on first use, so a caller that reads no one's command line
-    /// never pays for it.
+    /// NUL-separated. `scratch` is made argmax-sized on first use, so a caller that
+    /// reads no one's command line never pays for it.
     static func arguments(pid: Int32, scratch: inout [UInt8]) -> [String]? {
         if scratch.isEmpty { scratch = [UInt8](repeating: 0, count: argumentsMaximum) }
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]

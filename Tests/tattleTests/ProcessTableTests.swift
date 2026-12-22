@@ -235,6 +235,7 @@ final class ProcessTableTests: XCTestCase {
     /// A process started with an empty argv[0], as `exec -a ""` starts one: the kernel pads the
     /// executable's path with NULs, and the empty argument is one more NUL.
     func testAnEmptyFirstArgumentIsReadAsOne() throws {
+        var scratch: [UInt8] = []
         for (path, argv) in [("/bin/cat", [""]), ("/bin/sleep", ["", "30"]), ("/bin/sleep", ["sleep", "30"])] {
             // cat waits on a pipe nobody writes to.
             var input: [Int32] = [0, 0]
@@ -256,7 +257,7 @@ final class ProcessTableTests: XCTestCase {
                 (arguments + environment).forEach { free($0) }
             }
             XCTAssertEqual(spawned, 0)
-            XCTAssertEqual(ProcessTable.arguments(pid: pid), argv, "\(path) \(argv)")
+            XCTAssertEqual(ProcessTable.arguments(pid: pid, scratch: &scratch), argv, "\(path) \(argv)")
             XCTAssertEqual(ProcessTable.records()?.lines([pid]).entries[pid]?.name, (path as NSString).lastPathComponent, "\(path) \(argv)")
         }
     }
