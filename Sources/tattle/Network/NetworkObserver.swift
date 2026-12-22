@@ -48,6 +48,8 @@ final class NetworkObserver {
     private var isPolling = false
     private var pollRequested = false
     private var promptPollScheduled = false
+    /// A flow opened since the last reading made for one was asked for.
+    private var openedSincePromptPoll = false
     private let processRecords: @Sendable () -> ProcessRecords?
     private let running: RunningProcesses
     private let makeSniffer: SnifferFactory
@@ -64,7 +66,8 @@ final class NetworkObserver {
     /// waits for it, the panel included, waits for no more than these.
     static let eventBatch = 64
 
-    /// How soon after a flow opens the socket table is read for its owner.
+    /// How long after a reading made for a flow that opened the next such reading is made,
+    /// for the flows that opened meanwhile.
     static let promptPollDelay: Duration = .milliseconds(20)
 
     /// How many times an owner is read again for a reading that was not settled. A file that
@@ -279,16 +282,25 @@ final class NetworkObserver {
         }
     }
 
-    /// A connection just opened on the wire: read the socket table before it can close,
-    /// once for a burst of them.
+    /// A connection just opened on the wire: read the socket table at once, before the
+    /// connection can close or its process exit. The flows of a burst that open within the
+    /// delay after a reading was asked for share the next one, asked for when the delay is up,
+    /// so a flow waits no longer than the delay and a burst is read once a delay.
     private func schedulePromptPoll() {
-        guard !promptPollScheduled else { return }
+        guard !promptPollScheduled else {
+            openedSincePromptPoll = true
+            return
+        }
         promptPollScheduled = true
         Task { [weak self] in
-            try? await Task.sleep(for: Self.promptPollDelay)
-            guard let self else { return }
-            promptPollScheduled = false
-            await poll()
+            repeat {
+                guard let self else { return }
+                openedSincePromptPoll = false
+                // Not waited for: the delay runs from when the reading was asked for.
+                Task { await self.poll() }
+                try? await Task.sleep(for: Self.promptPollDelay)
+            } while self?.openedSincePromptPoll == true
+            self?.promptPollScheduled = false
         }
     }
 
