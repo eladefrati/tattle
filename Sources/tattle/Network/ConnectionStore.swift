@@ -151,9 +151,8 @@ struct ConnectionStore: Sendable {
     /// Puts on the open row for the record's key its owner, read after the connection opened.
     func setOwner(_ record: ConnectionRecord) throws {
         try database.writer.write { db in
-            try db.execute(
-                sql: "UPDATE connection SET processName = ?, appName = ?, appPath = ?, signer = ?, appSigner = ? WHERE key = ? AND ended IS NULL",
-                arguments: [record.processName, record.appName, record.appPath, record.signer, record.appSigner, record.key])
+            try db.cachedStatement(sql: "UPDATE connection SET processName = ?, appName = ?, appPath = ?, signer = ?, appSigner = ? WHERE key = ? AND ended IS NULL")
+                .execute(arguments: [record.processName, record.appName, record.appPath, record.signer, record.appSigner, record.key])
         }
     }
 
