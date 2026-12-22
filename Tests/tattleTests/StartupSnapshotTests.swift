@@ -190,6 +190,31 @@ final class StartupSnapshotTests: XCTestCase {
         XCTAssertEqual(build().map(\.id), items.map(\.id))
     }
 
+    /// macOS's record of a plist stands alone while the plist's folder cannot be read, and is
+    /// joined to the plist when it can: one row by one id, so an open detail stays its item's.
+    func testARowKeepsItsIdWhenMacOSsRecordJoinsItsPlist() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try Data("""
+            <?xml version="1.0" encoding="UTF-8"?>
+            <plist version="1.0"><dict><key>Label</key><string>com.acme.agent</string><key>Program</key><string>/x</string></dict></plist>
+            """.utf8).write(to: folder.appending(path: "com.acme.agent.plist"))
+        let joined = LaunchdReader(folders: [.userAgent: folder], appleFolders: []).read()
+        let plist = try XCTUnwrap(joined.items.first).plistURL
+        let record = login("8.com.acme.agent", name: "Acme", kind: .agent, url: plist.absoluteString, legacy: true)
+        // macOS keeps the record of a plist whose label has since changed beside the new one's.
+        let older = login("8.com.acme.launcher", name: "Acme", kind: .agent, url: plist.absoluteString, legacy: true)
+        func ids(_ launchd: LaunchdReader.Result, _ records: [LoginItem]) -> [String] {
+            StartupSnapshot.build(launchd: launchd, loginItems: records, state: LaunchctlState(), signature: { _ in nil }).items.map(\.id)
+        }
+        XCTAssertEqual(ids(joined, [record]), [plist.path])
+        let unlisted = LaunchdReader.Result(items: [], appleCount: 0, unreadable: [.init(url: folder, scope: .userAgent, reason: "x", isFolder: true)])
+        XCTAssertEqual(ids(unlisted, [record]), [folder.path, plist.path])
+        XCTAssertEqual(ids(unlisted, [record, older]), [folder.path, plist.path, older.identifier], "an id is one row's")
+        XCTAssertEqual(ids(joined, [record, older]), [plist.path])
+    }
+
     func testStartupFactKeepsTheCertificateNameOutOfItsPromptValue() throws {
         let snapshot = StartupSnapshot.build(
             launchd: LaunchdReader.Result(items: [job("com.acme.updater")], appleCount: 0, unreadable: []),

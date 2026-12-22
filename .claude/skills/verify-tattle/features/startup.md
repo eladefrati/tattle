@@ -32,8 +32,9 @@ it. A detail adds facts, an explanation, and controls.
   `Disabled` or an override says. Each job reads its own domain's state: a daemon the system
   domain, an agent `gui/<uid>`, or `user/<uid>` when its plist's session types have
   `Background` and not `Aqua`; with both, or neither, both are read.
-- `st-shared`: a row is identified by its plist's path, or, for a login item not joined to a
-  plist, by the identifier of macOS's record, so two plists carrying one label are two rows.
+- `st-shared`: a row is identified by its plist's path, also when only macOS's record names the
+  plist, or, for any other login item, by the identifier of macOS's record, so two plists
+  carrying one label are two rows.
   launchd's job of a label goes only to the row of the plist `launchctl print` says it was
   loaded from, compared as launchd reports it; that plist can be another row's or outside the
   folders. A row whose label another plist's job has is held: `not loaded` (or

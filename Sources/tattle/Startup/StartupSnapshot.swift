@@ -71,9 +71,10 @@ struct StartupItem: Equatable, Sendable, Identifiable {
         }
     }
 
-    /// Unique among the rows and the same at every reading: the plist's path, or for a login
-    /// item not joined to a plist, the identifier of macOS's record. A label is not: two
-    /// plists can carry one, and so can a login item and a plist it was not joined to.
+    /// Unique among the rows and the same at every reading: the plist's path, also when only
+    /// macOS's record names the plist, or for any other login item the identifier of its record.
+    /// A label is not: two plists can carry one, and so can a login item and a plist it was not
+    /// joined to.
     var id: String
     /// The launchd label, or a login item's bundle id; the plist's path when nothing names it.
     var label: String
@@ -295,6 +296,7 @@ struct StartupSnapshot: Equatable, Sendable {
                 launchdScope: plist.isFolder ? nil : plist.scope))
         }
 
+        var ids = Set(items.map(\.id))
         for item in loginItems where (item.isStartupItem || item.isExtension) && !joined.contains(item.identifier) {
             // An app record without the enabled bit is only the container for its helpers
             // and extensions; System Settings does not list it under Open at Login.
@@ -303,8 +305,13 @@ struct StartupSnapshot: Equatable, Sendable {
             let path = executablePath(of: item, container: container)
             let plist = item.url.flatMap(URL.init(string:)).flatMap { $0.isFileURL && $0.pathExtension == "plist" ? $0 : nil }
             let signed = path.flatMap { registeredSignature(of: item, at: $0, reading: signature) }
+            // The id the row has once the plist is read and the record joins it. A second record
+            // for the plist keeps its own.
+            let plistPath = item.legacy ? plist?.path : nil
+            let id = plistPath.flatMap { ids.contains($0) ? nil : $0 } ?? item.identifier
+            ids.insert(id)
             items.append(StartupItem(
-                id: item.identifier,
+                id: id,
                 label: item.jobLabel ?? item.identifier,
                 group: item.isExtension ? .extensions : item.kind == .app ? .loginItems : .background,
                 name: item.name,
