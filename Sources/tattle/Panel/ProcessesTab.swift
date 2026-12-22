@@ -37,7 +37,7 @@ private struct ProcessesList: View {
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.secondary)
                 .padding(.leading, 10)
-                .padding(.trailing, 25)
+                .padding(.trailing, PanelLook.figuresInset)
                 if let notice = state.processes.staleNotice { StaleNotice(text: notice) }
                 CardRows(items: snapshot.groups(sortedBy: sort)) { group in
                     NavRow(route: group.members.count == 1 ? .process(group.members[0]) : .processGroup(group)) { GroupRow(group: group) }

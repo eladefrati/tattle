@@ -7,6 +7,15 @@ enum PanelLook {
     static let corner: CGFloat = 12
     /// How far a title sits from a list's edge, so it lines up with what is in the rows.
     static let titleInset: CGFloat = 10
+    /// What a row that opens a page has right of its content: a gap, the arrow, and the padding
+    /// to the row's edge.
+    static let arrowGap: CGFloat = 10
+    static let arrowEdge: CGFloat = 8
+    /// What a title over a column of figures allows for the arrow, which takes its own width
+    /// in the row, about a point more.
+    static let arrowWidth: CGFloat = 7
+    /// How far a title over a column of a row's figures sits from the row's right edge.
+    static let figuresInset = arrowGap + arrowWidth + arrowEdge
 }
 
 /// The panel's colours, each with its light and dark value.
@@ -96,7 +105,7 @@ struct NavRow<Content: View>: View {
         Button {
             router.push(route)
         } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: PanelLook.arrowGap) {
                 content
                 Image(systemName: "chevron.right")
                     .font(.system(size: 10, weight: .semibold))
@@ -105,7 +114,7 @@ struct NavRow<Content: View>: View {
                     .accessibilityHidden(true)
             }
             .padding(.leading, 10)
-            .padding(.trailing, 8)
+            .padding(.trailing, PanelLook.arrowEdge)
             .background {
                 if hovered {
                     RoundedRectangle(cornerRadius: 8, style: .continuous).fill(PanelColor.fill)
