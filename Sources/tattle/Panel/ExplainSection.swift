@@ -139,6 +139,7 @@ struct ExplainSection: View {
         case .confirm:
             Button("Confirm") { press { if let rule { confirm(rule) } } }
                 .buttonStyle(.panelPrimary)
+                .disabled(busy)
         case .forget:
             Button("Forget\u{2026}") { press { forgetting = true } }
                 .buttonStyle(.panel)
@@ -242,6 +243,10 @@ struct ExplainSection: View {
                 guard shown == asked else { return }
                 rule = answer
                 answered = asked.identity
+            } catch RuleStoreError.alreadyConfirmed {
+                // Confirmed in another open detail while the model answered: that answer stands.
+                guard shown == asked else { return }
+                await load()
             } catch {
                 self.error = describe(error)
             }
