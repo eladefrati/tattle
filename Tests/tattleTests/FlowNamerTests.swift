@@ -870,6 +870,26 @@ final class FlowNamerTests: XCTestCase {
         XCTAssertEqual(n.observe(tcp(from: newAddress, flags: 0x02, seq: 2), at: t0 + 200).count, 1, "an empty reading keeps the old set")
     }
 
+    /// A check of the interface that lacks an address drops it only at the second in a row
+    /// that also shows another address in its place.
+    func testAnAddressIsDroppedAfterTwoChecksThatShowAnotherInItsPlace() {
+        let moved = IPAddress(bytes: [10, 0, 0, 9])
+        func isOurs(_ address: IPAddress, to n: FlowNamer) -> Bool { !n.endpointsUnknown(tcp(from: address, flags: 0x02, seq: 1)) }
+        var n = namer()
+        n.followLocalAddresses([moved])
+        XCTAssertTrue(isOurs(me, to: n), "one check without it is not enough")
+        XCTAssertTrue(isOurs(moved, to: n), "the address gained is ours at once")
+        n.followLocalAddresses([me, moved])
+        n.followLocalAddresses([moved])
+        XCTAssertTrue(isOurs(me, to: n), "nor are two with a check between them that had it")
+        n.followLocalAddresses([])
+        n.followLocalAddresses([moved])
+        XCTAssertTrue(isOurs(me, to: n), "or with one between them that showed nothing in its place")
+        n.followLocalAddresses([moved])
+        XCTAssertFalse(isOurs(me, to: n), "two in a row are")
+        XCTAssertTrue(isOurs(moved, to: n))
+    }
+
     func testFlowKeyTextMatchesConnectionShape() {
         XCTAssertEqual(tcpKey.text, "tcp/50000>17.253.144.10:443")
         XCTAssertEqual(FlowKey(proto: .udp, localPort: 1, remote: IPAddress(bytes: [0x26, 0x06, 0x47, 0] + [UInt8](repeating: 0, count: 10) + [0x11, 0x11]), remotePort: 443).text,

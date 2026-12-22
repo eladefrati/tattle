@@ -437,9 +437,9 @@ final class SnifferTests: XCTestCase {
 
     /// The interface's addresses and the resolvers are read at each check of the interface.
     /// An address it has gained is this Mac's from then on, and the resolvers of the network
-    /// it came with are known once the system has them. An address a reading lacks is kept:
-    /// Wi-Fi between networks has none for a moment, and one being renewed has only its
-    /// link-local address.
+    /// it came with are known once the system has them. An address a reading lacks is kept
+    /// while the reading shows no other of its family in its place: Wi-Fi between networks
+    /// has none for a moment, and one being renewed has only its link-local address.
     func testTheNamerFollowsTheInterfacesAddresses() {
         let gained = IPAddress(bytes: [192, 168, 1, 6]), linkLocal = IPAddress(bytes: [0xfe, 0x80] + [UInt8](repeating: 0, count: 12) + [0xab, 0xcd])
         let resolver = IPAddress(bytes: [192, 168, 1, 1]), newResolver = IPAddress(bytes: [192, 168, 1, 2])
@@ -465,7 +465,9 @@ final class SnifferTests: XCTestCase {
         capture.feed([Self.syn(from: Self.first, port: 50000)])
         XCTAssertTrue(eventually { events.withLock { $0 } == [Self.opened(50000)] }, "the capture is reading, with the interface's address")
 
-        for (reading, port, state) in [(Set<IPAddress>(), UInt16(50001), "no address"), ([linkLocal], UInt16(50002), "only its link-local address")] {
+        let v4LinkLocal = IPAddress(bytes: [169, 254, 20, 7]), v6 = IPAddress(bytes: [0x20, 0x01, 0x0d, 0xb8] + [UInt8](repeating: 0, count: 11) + [9])
+        for (reading, port, state) in [(Set<IPAddress>(), UInt16(50001), "no address"), ([linkLocal, v4LinkLocal], UInt16(50002), "only its link-local addresses"),
+                                       ([linkLocal, v6], UInt16(50003), "only IPv6 addresses")] {
             let before = readingsWithout.withLock { $0 }
             own.withLock { $0 = reading }
             XCTAssertTrue(eventually { readingsWithout.withLock { $0 } >= before + 2 }, "the interface was read with \(state)")
@@ -490,6 +492,50 @@ final class SnifferTests: XCTestCase {
             usleep(50_000)
         }
         XCTAssertTrue(named(), "the new resolver's reply to the address gained was read")
+    }
+
+    /// On another network the interface has another address, and the one it had can be
+    /// another host's there: the resolver's, as when both networks number their router the
+    /// same and this Mac held that address on a third. Once two checks in a row have found
+    /// the interface without the old address and with a new one, it is no longer this Mac's,
+    /// and what comes from it is read as another host's.
+    func testAnAddressLeftOnAnotherNetworkStopsBeingThisMacs() {
+        let moved = IPAddress(bytes: [192, 168, 7, 20])
+        let own = OSAllocatedUnfairLock<Set<IPAddress>>(initialState: [Self.me])
+        let resolvers = OSAllocatedUnfairLock<Set<IPAddress>>(initialState: [IPAddress(bytes: [192, 168, 1, 1])])
+        let readingsAfterTheMove = OSAllocatedUnfairLock(initialState: 0)
+        let capture = Fed(linkType: PacketCapture.linkEthernet)
+        let events = OSAllocatedUnfairLock<[FlowEvent]>(initialState: [])
+        let sniffer = Sniffer(open: { _ in capture },
+                              host: Sniffer.Host(primaryInterface: { "en0" }, hardwareAddress: { _ in Self.first }, gatewayHardwareAddresses: { _ in [] },
+                                                 addresses: { _ in
+                                                     let now = own.withLock { $0 }
+                                                     if now.contains(moved) { readingsAfterTheMove.withLock { $0 += 1 } }
+                                                     return now
+                                                 }, resolvers: { resolvers.withLock { $0 } }, interfaceCheckEvery: 0.05),
+                              onEvents: { new in events.withLock { $0 += new } }, onStatus: { _ in })
+        defer { sniffer.stop() }
+        sniffer.start()
+        capture.feed([Self.syn(from: Self.first, port: 50000)])
+        XCTAssertTrue(eventually { events.withLock { $0 } == [Self.opened(50000)] }, "the capture is reading, with the interface's address")
+
+        // The new network's resolver holds the address this Mac had on the old one. Nothing
+        // is fed until the new address has been read, so that no packet from an address not
+        // yet known prompts a reading that replaces the whole set.
+        own.withLock { $0 = [moved] }
+        resolvers.withLock { $0 = [Self.me] }
+        XCTAssertTrue(eventually { readingsAfterTheMove.withLock { $0 } >= 4 }, "the interface was read with its new address")
+        func named() -> Bool { events.withLock { $0 }.contains { $0.kind == .named("cdn.example.net", .dns) } }
+        var port: UInt16 = 50100
+        let deadline = Date().addingTimeInterval(5)
+        while !named(), Date() < deadline {
+            port += 1
+            capture.feed([Self.query(from: moved, to: Self.me), Self.reply(from: Self.me, to: moved)])
+            // Opened long enough ago for the DNS fallback to be due at the next pass.
+            capture.feed([Self.syn(from: Self.first, address: moved, port: port)], secondsAgo: FlowNamer.dnsFallbackAfter + 1)
+            usleep(50_000)
+        }
+        XCTAssertTrue(named(), "the reply from the resolver at the address this Mac held before was read")
     }
 
     private static let namedByDNS: [FlowEvent] = {
@@ -545,9 +591,9 @@ final class SnifferTests: XCTestCase {
     private static let me = IPAddress(bytes: [192, 168, 1, 5])
     private static let remote = IPAddress(bytes: [203, 0, 113, 7])
 
-    /// An Ethernet frame from `source` carrying this Mac's SYN to `remote`.
-    private static func syn(from source: [UInt8], to destination: [UInt8] = [2, 0, 0, 0, 0, 9], port: UInt16) -> [UInt8] {
-        destination + source + [0x08, 0x00, 0x45, 0, 0, 40, 0, 0, 0, 0, 64, 6, 0, 0] + me.bytes + remote.bytes
+    /// An Ethernet frame from `source` carrying this Mac's SYN to `remote`, under `address`.
+    private static func syn(from source: [UInt8], to destination: [UInt8] = [2, 0, 0, 0, 0, 9], address: IPAddress = me, port: UInt16) -> [UInt8] {
+        destination + source + [0x08, 0x00, 0x45, 0, 0, 40, 0, 0, 0, 0, 64, 6, 0, 0] + address.bytes + remote.bytes
             + [UInt8(port >> 8), UInt8(port & 0xff), 0x01, 0xbb, 0, 0, 0, 1, 0, 0, 0, 0, 0x50, 0x02, 0xff, 0xff, 0, 0, 0, 0]
     }
 

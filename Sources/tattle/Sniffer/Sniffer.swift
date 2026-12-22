@@ -320,7 +320,8 @@ final class Sniffer: @unchecked Sendable {
                 // sent from it tells sooner, a reply sent to it does not. It comes with a
                 // network whose resolvers the system names a moment later, and once the
                 // address is known no packet prompts a reading, so they are read each time.
-                namer.gainLocalAddresses(host.addresses(interface))
+                // The address it had on the network before goes after two checks without it.
+                namer.followLocalAddresses(host.addresses(interface))
                 namer.updateResolvers(host.resolvers())
             }
         }

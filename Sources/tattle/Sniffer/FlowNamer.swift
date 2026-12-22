@@ -159,6 +159,9 @@ struct FlowNamer: Sendable {
     /// host's on this link: loopback's fe80::1 is also what many routers answer DNS from, and
     /// a bridge of this Mac's can number the subnet a resolver is on.
     private var local: Set<IPAddress>
+    /// The addresses the last check of the interface found replaced: missing, with another
+    /// of their family in their place.
+    private var replacedAtLastCheck: Set<IPAddress> = []
     private var resolvers: Set<IPAddress>
     /// The capture interface's hardware address, on a link whose frames carry one.
     private var hardwareAddress: [UInt8]?
@@ -189,11 +192,20 @@ struct FlowNamer: Sendable {
         if !addresses.isEmpty { local = addresses }
     }
 
-    /// Adds the addresses of a reading that this namer lacks. What the reading lacks is
-    /// kept, unlike `updateLocalAddresses`: a reading taken every few seconds will now and
-    /// then find the interface with only part of its addresses, as while a lease is renewed.
-    mutating func gainLocalAddresses(_ addresses: Set<IPAddress>) {
-        local.formUnion(addresses)
+    /// Takes a reading of the interface made at one of its checks. An address the reading
+    /// has is this Mac's from here on. One it lacks is not dropped for that, unlike in
+    /// `updateLocalAddresses`: a reading taken every few seconds will now and then find the
+    /// interface with only part of its addresses, as while a lease is renewed, with none, or
+    /// with only its link-local one. It is dropped when two checks in a row lack it and show
+    /// another address of its family that is not link-local: the interface is then on
+    /// another network, where the address it had can be another host's.
+    mutating func followLocalAddresses(_ reading: Set<IPAddress>) {
+        local.formUnion(reading)
+        let replaced = local.filter { address in
+            !reading.contains(address) && reading.contains { $0.isV4 == address.isV4 && !$0.isLinkLocal }
+        }
+        local.subtract(replaced.intersection(replacedAtLastCheck))
+        replacedAtLastCheck = replaced.intersection(local)
     }
 
     /// The resolvers change with the network, as the addresses do; an empty reading keeps
