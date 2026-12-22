@@ -33,7 +33,8 @@ struct CodeIdentity: Hashable, Sendable {
     /// The code at `path`, by its signature. A publisher's programs are known by the team Apple
     /// issued it and their signing identifier, wherever they are and whatever their version.
     /// Apple's are known by identifier where only macOS installs programs; a copy elsewhere
-    /// keeps Apple's signature, so it is that copy, at its path. Anything else has no publisher
+    /// keeps Apple's signature, so it is that copy, at its path, and so is one whose
+    /// signature could not be read for an identifier. Anything else has no publisher
     /// to say what it is, so it is that file at one version: by its signature's own hash, or
     /// with none, by its content. A script, unnamed code or a launch item is not its program's
     /// signature.
@@ -43,7 +44,8 @@ struct CodeIdentity: Hashable, Sendable {
         case .script, .unnamed, .launchItem: return nil
         case .apple, .appleElsewhere:
             guard let path else { return nil }
-            return CodeIdentity(text: "apple:\(signature.identifier ?? ""):" + (ApplesProgram.isInstalled(at: path) ? "" : path))
+            let isKnownByIdentifier = signature.identifier != nil && ApplesProgram.isInstalled(at: path)
+            return CodeIdentity(text: "apple:\(signature.identifier ?? ""):" + (isKnownByIdentifier ? "" : path))
         default:
             if let team = signature.teamIdentifier { return CodeIdentity(text: "team:\(team):\(signature.identifier ?? "")") }
             guard let path else { return nil }

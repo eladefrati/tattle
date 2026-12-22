@@ -170,9 +170,13 @@ struct CodeSignature: Equatable, Sendable {
     /// under more than one subject ("Software Signing", "macOS Software Signing"). Every
     /// other kind is read from the leaf certificate's subject, which is whatever its maker
     /// wrote, so it counts only when the chain shows Apple issued it (`anchor apple generic`).
+    ///
+    /// A program macOS closes to reading (sudo) is Apple's with no signature read, and so
+    /// with no identifier: it is on the sealed system volume, where only macOS puts a file.
     static func read(path: String) -> CodeSignature { reading(path: path).signature }
 
     static func reading(path: String) -> Reading {
+        if isClosedProgramOfMacOS(path) { return Reading(signature: CodeSignature(signer: .apple), files: files(readAt: path)) }
         var staticCode: SecStaticCode?
         let url = URL(fileURLWithPath: path) as CFURL
         guard SecStaticCodeCreateWithPath(url, [], &staticCode) == errSecSuccess, let code = staticCode else {
@@ -185,6 +189,20 @@ struct CodeSignature: Equatable, Sendable {
         // Asked of unsigned and invalid code too, which it still names the main executable of.
         let info = information(of: code, SecCSFlags(rawValue: kSecCSSigningInformation))
         return Reading(signature: signature(of: code, validity: validity, info: info), files: files(readWith: mainExecutable(in: info), at: path))
+    }
+
+    /// Whether `path` leads to a regular file this user may not open for reading, where only
+    /// macOS installs programs and on the root volume, mounted read-only: some folders there
+    /// are kept on the data volume (printer drivers'), where others install files.
+    private static func isClosedProgramOfMacOS(_ path: String) -> Bool {
+        guard let resolved = realpath(path, nil) else { return false }
+        defer { free(resolved) }
+        let real = String(cString: resolved)
+        var status = stat()
+        var volume = statfs()
+        guard ApplesProgram.isInstalled(at: real), stat(real, &status) == 0, status.st_mode & S_IFMT == S_IFREG,
+              access(real, R_OK) != 0, errno == EACCES, statfs(real, &volume) == 0 else { return false }
+        return volume.f_flags & UInt32(MNT_ROOTFS | MNT_RDONLY) == UInt32(MNT_ROOTFS | MNT_RDONLY)
     }
 
     /// The files `reading(path:)` would name, asked without validating anything: what keeps a

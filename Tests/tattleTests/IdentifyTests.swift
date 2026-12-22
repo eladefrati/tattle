@@ -67,6 +67,40 @@ final class CodeSignatureTests: XCTestCase {
         XCTAssertEqual(signature.summary, "Apple")
     }
 
+    /// sudo's file is closed to reading (`r-s--x--x`), so its signature cannot be read; it is
+    /// on the sealed system volume, where only macOS puts a file.
+    func testAProgramOfMacOSThatCannotBeReadIsApples() throws {
+        let sudo = "/usr/bin/sudo"
+        try XCTSkipUnless(access(sudo, R_OK) != 0, "sudo can be read here")
+        XCTAssertNil(FileDigests.sha256(of: sudo), "nor can its content, so no answer was kept for it")
+        let signature = CodeSignature.read(path: sudo)
+        XCTAssertEqual(signature.signer, .apple)
+        XCTAssertNil(signature.identifier, "which is in the signature")
+        XCTAssertEqual(CodeIdentity.of(signature, path: sudo)?.text, "apple::/usr/bin/sudo", "so it is told from another by its file")
+        XCTAssertTrue(ApplesProgram.isNamed("sudo", path: sudo, signature: signature))
+        XCTAssertTrue(SignatureCache().reading(of: getpid(), at: sudo).isSettled, "a reading that settles, and is kept")
+        let started = CodeSignature.started(program: sudo, arguments: ["-u", "root", "/bin/ls"])
+        XCTAssertEqual(started.signature?.signer, .launchItem(applesProgram: "ls"), "a launch item is followed through it")
+        XCTAssertEqual(started.version, .line)
+        XCTAssertEqual(CodeSignature.read(program: sudo, arguments: [])?.signer, nil, "sudo given no command stays unknown")
+
+        // Only there: a file closed to reading anywhere else says nothing of who made it.
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let closed = folder.appending(path: "sudo")
+        try FileManager.default.copyItem(atPath: "/bin/ls", toPath: closed.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o111], ofItemAtPath: closed.path)
+        XCTAssertEqual(CodeSignature.read(path: closed.path).signer, .unsigned)
+
+        // With no identifier it is known by its file, not by the name of a link to it: as
+        // nohup this line would run ls, and sudo runs cat for the host `-h` names.
+        let link = folder.appending(path: "nohup")
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: sudo)
+        let linked = CodeSignature.started(program: link.path, arguments: ["-h", "/bin/ls", "/bin/cat"])
+        XCTAssertEqual(linked.signature?.signer, .launchItem(applesProgram: "cat"))
+    }
+
     func testDeveloperIDApp() throws {
         let path = "/Applications/Spotify.app"
         guard FileManager.default.fileExists(atPath: path) else { throw XCTSkip("Spotify not installed") }

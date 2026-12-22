@@ -49,7 +49,8 @@ a file where only macOS installs programs (the system volume's folders, `/Librar
 and the two cryptexes Safari and WebKit run from, each only where it is root's, closed to
 writing by others and flagged against being unlinked);
 on a file anywhere else it reads as Apple's outside macOS, and its process is not part of
-the macOS row.
+the macOS row. A program macOS closes to reading (`sudo`) has no signature Tattle can read:
+on the root volume, mounted read-only, where only macOS puts a file, it reads as Apple's.
 
 The signature is read from the file at the process's path, so it counts for the process only
 while that file is the code it runs. For a file that names a signer, outside those folders,

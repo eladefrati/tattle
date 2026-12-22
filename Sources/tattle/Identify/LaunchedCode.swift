@@ -28,7 +28,8 @@ enum LaunchedCode: Equatable, Sendable {
     case undetermined
 
     /// Who a program is, for reading its command line. Apple's programs are known by their
-    /// signing identifier, which a symlink, another name or another case leaves as it is;
+    /// signing identifier, which a symlink, another name or another case leaves as it is, and
+    /// one whose signature could not be read for an identifier by the file a link leads to;
     /// anyone else's by file name, which says nothing about what the file holds.
     struct Identity: Equatable, Sendable {
         /// The name the option tables know it by.
@@ -48,6 +49,8 @@ enum LaunchedCode: Equatable, Sendable {
             let identifier = isApples ? signature?.identifier : nil
             if let identifier, !Self.stubs.contains(identifier), let last = identifier.split(separator: ".").last {
                 name = String(last)
+            } else if isApples, identifier == nil {
+                name = ((realPath ?? path) as NSString).lastPathComponent
             } else {
                 name = file
             }
