@@ -60,6 +60,10 @@ struct CaptureFilter: Equatable, Sendable {
 
     var instructions: [Instruction]
 
+    /// The program that copies every packet, up to the snap length: what the kernel is given
+    /// where `program` builds none.
+    static let copyingEverything = CaptureFilter(instructions: [Instruction(code: Op.ret | Op.k, jt: 0, jf: 0, k: snapLength)])
+
     /// The program for a link type, or nil for one this filter has no layout for, or when
     /// so many source addresses push a jump past BPF's reach, in which case everything is
     /// copied and the parsers do all the dropping.

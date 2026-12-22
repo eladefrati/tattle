@@ -134,13 +134,14 @@ final class Sniffer: @unchecked Sendable {
             guard !shouldStop() else { break }
             lastFailure = nil
             let direction = direction(for: capture, interface: interface, gatewayAtGroupAddress: gatewayAtGroupAddress(capture, interface: interface))
-            installFilter(on: capture, direction: direction, interface: interface)
+            var kernel = KernelFilter()
+            installFilter(on: capture, direction: direction, interface: interface, kernel: &kernel)
             onStatus(.capturing(interface: interface))
             // Notice, not info: the unified log keeps notices, so a later comparison can
             // tell when capture was on.
             Log.sniffer.notice("capturing on \(interface, privacy: .public), link type \(capture.dataLinkType), \(capture.isFromBroker ? "through the broker" : "from the device", privacy: .public)")
             let opened = Date()
-            switch captureLoop(capture, interface: interface, direction: direction, shouldStop: shouldStop) {
+            switch captureLoop(capture, interface: interface, direction: direction, kernel: kernel, shouldStop: shouldStop) {
             case .stopped:
                 break
             case .moved:
@@ -211,25 +212,54 @@ final class Sniffer: @unchecked Sendable {
         return .sourceAddresses(host.addresses(interface).map(\.bytes).sorted { $0.lexicographicallyPrecedes($1) })
     }
 
-    private func installFilter(on capture: any CaptureSource, direction: CaptureFilter.Direction, interface: String) {
-        guard let filter = CaptureFilter.program(linkType: capture.dataLinkType, direction: direction) else {
-            let why = CaptureFilter.linkHeaderLength(capture.dataLinkType) == nil
-                ? "link type \(capture.dataLinkType) has no layout" : "its addresses are too many for one program"
-            Log.sniffer.notice("no kernel filter on \(interface, privacy: .public), \(why, privacy: .public); copying every packet")
-            return
+    /// One capture's kernel filter, as far as this side knows it.
+    private struct KernelFilter {
+        /// What the filter the kernel holds was built for. Nil while it holds none, or still
+        /// holds the one from before an install it refused: the install is then tried again.
+        var direction: CaptureFilter.Direction?
+        /// The kernel has taken a filter on this capture, and keeps it when it refuses the next.
+        var holdsOne = false
+        /// The last install was refused; said once, not at every try.
+        var refused = false
+    }
+
+    /// Gives the kernel the filter for a direction. Where no program can be built for it, the
+    /// one given copies every packet, so that a filter built for other addresses does not stay.
+    /// A program the kernel refuses leaves `kernel.direction` nil, which has the next check of
+    /// the interface try again.
+    private func installFilter(on capture: any CaptureSource, direction: CaptureFilter.Direction, interface: String, kernel: inout KernelFilter) {
+        let filter: CaptureFilter
+        if let program = CaptureFilter.program(linkType: capture.dataLinkType, direction: direction) {
+            filter = program
+        } else {
+            filter = .copyingEverything
+            if !kernel.refused {
+                let why = CaptureFilter.linkHeaderLength(capture.dataLinkType) == nil
+                    ? "link type \(capture.dataLinkType) has no layout" : "its addresses are too many for one program"
+                Log.sniffer.notice("no kernel filter on \(interface, privacy: .public), \(why, privacy: .public); copying every packet")
+            }
         }
         do {
             try capture.install(filter)
+            if kernel.refused { Log.sniffer.notice("the kernel took the filter on \(interface, privacy: .public) that it refused before") }
+            kernel = KernelFilter(direction: direction, holdsOne: true, refused: false)
         } catch {
-            Log.sniffer.error("kernel filter rejected, copying every packet: \(String(describing: error), privacy: .public)")
+            if !kernel.refused {
+                let left = kernel.holdsOne ? "the filter installed before it stays" : "none is installed, copying every packet"
+                Log.sniffer.error("kernel filter rejected on \(interface, privacy: .public), \(left, privacy: .public): \(String(describing: error), privacy: .public)")
+            }
+            kernel.direction = nil
+            kernel.refused = true
         }
     }
 
     /// Reads until the interface changes, the device fails, or stop is called.
-    private func captureLoop(_ capture: any CaptureSource, interface: String, direction installed: CaptureFilter.Direction, shouldStop: () -> Bool) -> CaptureEnd {
-        var installed = installed
+    private func captureLoop(_ capture: any CaptureSource, interface: String, direction: CaptureFilter.Direction, kernel: KernelFilter, shouldStop: () -> Bool) -> CaptureEnd {
+        /// The interface as last read, which the namer has whatever the kernel made of its filter.
+        var direction = direction
+        var kernel = kernel
         var namer = FlowNamer(localAddresses: host.addresses(interface), resolvers: host.resolvers(),
-                              hardwareAddress: installed.hardwareAddress, gatewayAtGroupAddress: installed.gatewayAtGroupAddress)
+                              hardwareAddress: direction.hardwareAddress, gatewayAtGroupAddress: direction.gatewayAtGroupAddress)
         // Every way out drops the namer, and with it the flows whose handshake was not read.
         defer {
             let events = namer.endCapture()
@@ -260,7 +290,7 @@ final class Sniffer: @unchecked Sendable {
                     // address is already read as sent.
                     if namer.hardwareSourceUnknown(packet), Date().timeIntervalSince(lastHardwareCheck) >= Self.staleRefreshEvery {
                         lastHardwareCheck = Date()
-                        follow(capture, interface: interface, installed: &installed, namer: &namer, readingGateway: false)
+                        follow(capture, interface: interface, direction: &direction, kernel: &kernel, namer: &namer, readingGateway: false)
                     }
                     events += namer.observe(packet, at: timestamp)
                 }
@@ -285,7 +315,7 @@ final class Sniffer: @unchecked Sendable {
                     Log.sniffer.info("default route moved to \(current, privacy: .public); reopening")
                     return .moved
                 }
-                follow(capture, interface: interface, installed: &installed, namer: &namer, readingGateway: true)
+                follow(capture, interface: interface, direction: &direction, kernel: &kernel, namer: &namer, readingGateway: true)
                 // An address the interface has gained is this Mac's from here on; a packet
                 // sent from it tells sooner, a reply sent to it does not. It comes with a
                 // network whose resolvers the system names a moment later, and once the
@@ -301,15 +331,18 @@ final class Sniffer: @unchecked Sendable {
     /// rotated private Wi-Fi address or a renumbered tunnel would make the filter class every
     /// outbound packet as inbound and drop it. The gateway's hardware address is read again
     /// only at a check of the interface: a packet can prompt the other call, and a host on the
-    /// network must not be able to prompt a reading of the neighbour table.
-    private func follow(_ capture: any CaptureSource, interface: String, installed: inout CaptureFilter.Direction, namer: inout FlowNamer, readingGateway: Bool) {
-        let atGroup = readingGateway ? gatewayAtGroupAddress(capture, interface: interface) : installed.gatewayAtGroupAddress
+    /// network must not be able to prompt a reading of the neighbour table. The namer follows
+    /// the interface whether or not the kernel takes the new filter, and a filter the kernel
+    /// refused, at the open or since, is given to it again here.
+    private func follow(_ capture: any CaptureSource, interface: String, direction known: inout CaptureFilter.Direction, kernel: inout KernelFilter, namer: inout FlowNamer, readingGateway: Bool) {
+        let atGroup = readingGateway ? gatewayAtGroupAddress(capture, interface: interface) : known.gatewayAtGroupAddress
         let direction = direction(for: capture, interface: interface, gatewayAtGroupAddress: atGroup)
-        guard direction != installed else { return }
-        Log.sniffer.notice("\(interface, privacy: .public) changed its addresses, or its gateway's; rebuilding the kernel filter")
-        installFilter(on: capture, direction: direction, interface: interface)
-        namer.updateHardwareAddress(direction.hardwareAddress, gatewayAtGroupAddress: direction.gatewayAtGroupAddress)
-        installed = direction
+        if direction != known {
+            Log.sniffer.notice("\(interface, privacy: .public) changed its addresses, or its gateway's; rebuilding the kernel filter")
+            namer.updateHardwareAddress(direction.hardwareAddress, gatewayAtGroupAddress: direction.gatewayAtGroupAddress)
+            known = direction
+        }
+        if kernel.direction != direction { installFilter(on: capture, direction: direction, interface: interface, kernel: &kernel) }
     }
 
     private func wait(_ seconds: TimeInterval, shouldStop: () -> Bool) {

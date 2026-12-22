@@ -42,12 +42,27 @@ final class SnifferTests: XCTestCase {
         return condition()
     }
 
+    /// A capture that keeps the filters installed on it, and refuses the installs whose
+    /// numbers it is given, counted from 1, as the kernel refuses a program.
     private final class FakeCapture: CaptureSource, @unchecked Sendable {
         let dataLinkType: UInt32
-        private let filters = OSAllocatedUnfairLock<[CaptureFilter]>(initialState: [])
-        init(linkType: UInt32) { dataLinkType = linkType }
-        var installed: [CaptureFilter] { filters.withLock { $0 } }
-        func install(_ filter: CaptureFilter) throws { filters.withLock { $0.append(filter) } }
+        private let refused: Set<Int>
+        private let state = OSAllocatedUnfairLock<(attempts: Int, filters: [CaptureFilter])>(initialState: (0, []))
+        init(linkType: UInt32, refusing: Set<Int> = []) {
+            dataLinkType = linkType
+            refused = refusing
+        }
+        var installed: [CaptureFilter] { state.withLock { $0.filters } }
+        var attempts: Int { state.withLock { $0.attempts } }
+        func install(_ filter: CaptureFilter) throws {
+            let taken = state.withLock { state -> Bool in
+                state.attempts += 1
+                guard !refused.contains(state.attempts) else { return false }
+                state.filters.append(filter)
+                return true
+            }
+            if !taken { throw CaptureError.filterRejected(errno: EINVAL) }
+        }
         func readPackets(_ handle: (Double, [UInt8]) -> Void) throws { usleep(10_000) }
     }
 
@@ -83,6 +98,70 @@ final class SnifferTests: XCTestCase {
         address.withLock { $0 = IPAddress(bytes: [10, 8, 0, 3]) }
         XCTAssertTrue(eventually { tunnel.installed.count == 2 }, "rebuilt for the tunnel's new address")
         XCTAssertEqual(tunnel.installed.last, CaptureFilter.program(linkType: PacketCapture.linkNull, direction: .sourceAddresses([[10, 8, 0, 3]])))
+    }
+
+    /// A program the kernel refuses leaves the capture with the filter it had: at an open
+    /// none, and at a rebuild the one built for the addresses the interface has left, which
+    /// drops what this Mac sends. The install is tried again at each check of the interface
+    /// until the kernel takes it.
+    func testAFilterTheKernelRefusesIsInstalledAgainAtTheNextCheck() {
+        let mac = OSAllocatedUnfairLock(initialState: Self.first)
+        func sniffer(on capture: FakeCapture) -> Sniffer {
+            Sniffer(open: { _ in capture },
+                    host: Sniffer.Host(primaryInterface: { "en0" }, hardwareAddress: { _ in mac.withLock { $0 } }, gatewayHardwareAddresses: { _ in [] },
+                                       addresses: { _ in [] }, interfaceCheckEvery: 0.05),
+                    onEvents: { _ in }, onStatus: { _ in })
+        }
+        let rebuilt = FakeCapture(linkType: PacketCapture.linkEthernet, refusing: [2])
+        let wifi = sniffer(on: rebuilt)
+        wifi.start()
+        XCTAssertTrue(eventually { rebuilt.installed.count == 1 })
+        mac.withLock { $0 = Self.rotated }
+        XCTAssertTrue(eventually { rebuilt.installed.count == 2 }, "the rebuild the kernel refused was tried again")
+        XCTAssertEqual(rebuilt.installed.last, CaptureFilter.program(linkType: PacketCapture.linkEthernet, direction: .hardwareAddress(Self.rotated)))
+        usleep(300_000)  // six more checks of the interface
+        wifi.stop()
+        XCTAssertEqual(rebuilt.attempts, 3, "and not again once the kernel took it")
+
+        let opened = FakeCapture(linkType: PacketCapture.linkEthernet, refusing: [1])
+        let second = sniffer(on: opened)
+        defer { second.stop() }
+        second.start()
+        XCTAssertTrue(eventually { opened.installed.count == 1 }, "the filter refused when the capture opened was tried again")
+        XCTAssertEqual(opened.installed.last, CaptureFilter.program(linkType: PacketCapture.linkEthernet, direction: .hardwareAddress(Self.rotated)))
+    }
+
+    /// When the interface's addresses become too many for one program, everything is copied
+    /// and the parsers do the dropping. The filter built for the fewer addresses must not
+    /// stay: it drops what this Mac sends from the ones it lacks.
+    func testAddressesTooManyForAProgramReplaceTheFilterWithOneThatCopiesEverything() throws {
+        let first = IPAddress(bytes: [0xfd, 0] + [UInt8](repeating: 0, count: 13) + [1])
+        let many = Set((1...200).map { IPAddress(bytes: [0xfd, 0] + [UInt8](repeating: 0, count: 13) + [UInt8($0)]) })
+        XCTAssertNil(CaptureFilter.program(linkType: PacketCapture.linkNull, direction: .sourceAddresses(many.map(\.bytes))), "too many for one program")
+        let addresses = OSAllocatedUnfairLock<Set<IPAddress>>(initialState: [first])
+        let tunnel = FakeCapture(linkType: PacketCapture.linkNull)
+        let vpn = Sniffer(open: { _ in tunnel },
+                          host: Sniffer.Host(primaryInterface: { "utun4" }, hardwareAddress: { _ in nil },
+                                             addresses: { _ in addresses.withLock { $0 } }, interfaceCheckEvery: 0.05),
+                          onEvents: { _ in }, onStatus: { _ in })
+        defer { vpn.stop() }
+        vpn.start()
+        XCTAssertTrue(eventually { tunnel.installed.count == 1 })
+        /// A null-link IPv6 frame carrying a TCP segment.
+        func segment(from source: IPAddress, to destination: IPAddress, flags: UInt8, payload: Int) -> [UInt8] {
+            [30, 0, 0, 0, 0x60, 0, 0, 0, 0, UInt8(20 + payload), 6, 64] + source.bytes + destination.bytes
+                + [0xc3, 0x50, 0x01, 0xbb, 0, 0, 0, 1, 0, 0, 0, 0, 0x50, flags, 0xff, 0xff, 0, 0, 0, 0] + [UInt8](repeating: 0x16, count: payload)
+        }
+        let peer = IPAddress(bytes: [0x20, 0x01, 0x0d, 0xb8] + [UInt8](repeating: 0, count: 11) + [7])
+        let last = IPAddress(bytes: [0xfd, 0] + [UInt8](repeating: 0, count: 13) + [200])
+        let sent = segment(from: last, to: peer, flags: 0x02, payload: 0), received = segment(from: peer, to: last, flags: 0x18, payload: 100)
+        XCTAssertEqual(CaptureFilterTests.Interpreter.run(try XCTUnwrap(tunnel.installed.last), on: sent), 0, "the first filter knows one address")
+
+        addresses.withLock { $0 = many }
+        XCTAssertTrue(eventually { tunnel.installed.count == 2 }, "the filter for the one address was replaced")
+        let replacement = try XCTUnwrap(tunnel.installed.last)
+        XCTAssertEqual(CaptureFilterTests.Interpreter.run(replacement, on: sent), CaptureFilter.snapLength, "a SYN from an address gained is copied")
+        XCTAssertEqual(CaptureFilterTests.Interpreter.run(replacement, on: received), CaptureFilter.snapLength, "and so is everything else")
     }
 
     /// A restart (after the broker is installed or removed) must end the old run: a run left

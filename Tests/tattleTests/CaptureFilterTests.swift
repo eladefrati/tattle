@@ -482,12 +482,13 @@ final class CaptureFilterTests: XCTestCase {
         }
         let filter = try XCTUnwrap(CaptureFilter.program(linkType: capture.dataLinkType, direction: direction))
         XCTAssertNoThrow(try capture.install(filter))
+        XCTAssertNoThrow(try capture.install(.copyingEverything), "the program given where none can be built")
         XCTAssertThrowsError(try capture.install(CaptureFilter(instructions: [.init(code: 0x15, jt: 9, jf: 9, k: 0), .init(code: 0x06, jt: 0, jf: 0, k: 0)])))
     }
 
     /// Runs a program over a packet the way the kernel does, for the opcodes the
     /// builder emits. Returns the accepted length.
-    private enum Interpreter {
+    enum Interpreter {
         static func run(_ filter: CaptureFilter, on packet: [UInt8]) -> UInt32 {
             var a: UInt32 = 0, x: UInt32 = 0
             var memory = [UInt32](repeating: 0, count: 16)
