@@ -1,3 +1,4 @@
+import Darwin.membership
 import Foundation
 
 /// One record from the login-items database that System Settings manages
@@ -86,6 +87,8 @@ struct LoginItemsDatabase: Sendable {
         case cannotList(String)
         case noDatabase
         case notAStorage
+        /// macOS gave no UUID for this account, so which items are its own is not known.
+        case noAccount
     }
 
     /// The newest BackgroundItems-v*.btm in the system folder.
@@ -107,10 +110,22 @@ struct LoginItemsDatabase: Sendable {
 
     static func readCurrent() throws -> LoginItemsDatabase {
         guard let file = try currentFile() else { throw ReadError.noDatabase }
-        return try parse(Data(contentsOf: file))
+        guard let account = currentAccount() else { throw ReadError.noAccount }
+        return try parse(Data(contentsOf: file), account: account)
     }
 
-    static func parse(_ data: Data) throws -> LoginItemsDatabase {
+    /// The UUID macOS knows this account by, which the file keys its items by.
+    private static func currentAccount() -> String? {
+        var uuid = UUID_NULL
+        return mbr_uid_to_uuid(getuid(), &uuid) == 0 ? UUID(uuid: uuid).uuidString : nil
+    }
+
+    /// What macOS starts every account's UUID with when the account has none of its own, as
+    /// its system accounts do; the user id is the rest. `nobody`'s list holds the daemons.
+    private static let systemAccountPrefix = "FFFFEEEE-DDDD-CCCC-BBBB-AAAA"
+
+    /// The items of the account with the UUID `account`, and of macOS's system accounts.
+    static func parse(_ data: Data, account: String) throws -> LoginItemsDatabase {
         let unarchiver = try NSKeyedUnarchiver(forReadingFrom: data)
         unarchiver.setClass(BTMStorage.self, forClassName: "Storage")
         unarchiver.setClass(BTMRecord.self, forClassName: "ItemRecord")
@@ -121,11 +136,15 @@ struct LoginItemsDatabase: Sendable {
         let version = unarchiver.decodeInteger(forKey: "version")
         unarchiver.finishDecoding()
 
-        // The same developer group appears under several users; keep one record per
-        // identifier, the first with a name.
+        // Another user account's items do not start in this one, and its switches are not this
+        // one's. The same developer group appears under several accounts; keep one record per
+        // identifier, the first with a name, this account's before the system's.
+        let account = account.uppercased()
+        let own = storage.itemsByUser.filter { $0.key.uppercased() == account }
+        let system = storage.itemsByUser.filter { $0.key.uppercased() != account && $0.key.uppercased().hasPrefix(systemAccountPrefix) }
         var seen: [String: LoginItem] = [:]
         var order: [String] = []
-        for records in storage.itemsByUser.sorted(by: { $0.key < $1.key }).map(\.value) {
+        for records in (own.map { $0 } + system.sorted { $0.key < $1.key }).map(\.value) {
             for record in records {
                 let item = record.loginItem
                 if let existing = seen[item.identifier], !(existing.name.isEmpty && !item.name.isEmpty) { continue }
