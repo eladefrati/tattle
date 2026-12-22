@@ -10,7 +10,7 @@ key status.
 
 ## Sub-features
 
-- `pv-stop`: with the panel closed, a Time Profiler trace has no `PortsObserver.refresh`,
+- `pv-stop`: with the panel closed, a Time Profiler trace has no `PortsObserver.sweep`,
   `ProcessesObserver.refresh`, `ProcessUsageFallback`, `PanelView.body` or `ResourcesLine.body`.
 - `pv-reopen`: a connection opened or a port bound while the panel was closed is in the panel
   on reopening.
