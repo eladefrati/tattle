@@ -39,6 +39,8 @@ struct LaunchdItem: Equatable, Sendable {
     var environmentPath: String? = nil
     /// The folder launchd changes the root to before it starts the job (`RootDirectory`).
     var rootDirectory: String? = nil
+    /// The account the plist has a daemon run as (`UserName`), nil for root.
+    var account: LaunchedCode.Account? = nil
     var triggers: [Trigger]
     /// `LimitLoadToSessionType`: the sessions this agent loads in; empty for the default.
     var sessionTypes: [String] = []
@@ -96,6 +98,9 @@ struct LaunchdItem: Equatable, Sendable {
             label: label, scope: scope, plistURL: url, program: program, arguments: arguments,
             environmentPath: (plist["EnvironmentVariables"] as? [String: Any])?["PATH"] as? String,
             rootDirectory: plist["RootDirectory"] as? String,
+            account: (plist["UserName"] as? String).map {
+                LaunchedCode.Account(name: $0, setsGroups: plist["GroupName"] != nil || plist["InitGroups"] as? Bool == false)
+            },
             triggers: Trigger.triggers(in: plist),
             sessionTypes: plist["LimitLoadToSessionType"] as? [String] ?? (plist["LimitLoadToSessionType"] as? String).map { [$0] } ?? [],
             disabled: plist["Disabled"] as? Bool ?? false,

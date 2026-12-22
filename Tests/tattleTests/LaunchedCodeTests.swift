@@ -229,6 +229,59 @@ final class LaunchedCodeTests: XCTestCase {
                        .developerID(name: "/bin/ls"), "a folder that is not there holds nothing")
     }
 
+    /// A daemon whose plist names an account runs as it, and finds what that account can run.
+    func testADaemonsProgramIsFoundAsItsAccountFindsIt() throws {
+        // Under /private/tmp, which every account can search; this user's temporary folder is
+        // closed to the others.
+        let folder = URL(fileURLWithPath: "/private/tmp/tattle-" + UUID().uuidString)
+        let modes: [(name: String, folder: Int, file: Int)] = [
+            ("own", 0o755, 0o700), ("shared", 0o755, 0o755), ("closed", 0o700, 0o755), ("theirs", 0o077, 0o755),
+            ("shut", 0o000, 0o755), ("grouped", 0o750, 0o755),
+        ]
+        defer {
+            for mode in modes { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.appending(path: mode.name).path) }
+            try? FileManager.default.removeItem(at: folder)
+        }
+        for mode in modes {
+            let holder = folder.appending(path: mode.name)
+            try FileManager.default.createDirectory(at: holder, withIntermediateDirectories: true)
+            try Data("#!/bin/sh\n".utf8).write(to: holder.appending(path: "ls"))
+            try FileManager.default.setAttributes([.posixPermissions: mode.file], ofItemAtPath: holder.appending(path: "ls").path)
+        }
+        for mode in modes { try FileManager.default.setAttributes([.posixPermissions: mode.folder], ofItemAtPath: folder.appending(path: mode.name).path) }
+
+        /// The signer Startup shows for `nohup ls` with `name` first on the job's PATH.
+        func found(in name: String, scope: LaunchdItem.Scope = .daemon, _ keys: [String: Any] = ["UserName": "nobody"]) throws -> CodeSignature.Signer? {
+            var plist: [String: Any] = [
+                "Label": "local.job", "ProgramArguments": ["/usr/bin/nohup", "ls"],
+                "EnvironmentVariables": ["PATH": "\(folder.path)/\(name):/bin"],
+            ]
+            plist.merge(keys) { $1 }
+            let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            let job = try LaunchdItem.parse(data, url: URL(fileURLWithPath: "/Library/LaunchDaemons/local.job.plist"), scope: scope)
+            let snapshot = StartupSnapshot.build(
+                launchd: LaunchdReader.Result(items: [job], appleCount: 0, unreadable: []), loginItems: [], state: LaunchctlState(),
+                signature: { self.reading($0) })
+            return try XCTUnwrap(snapshot.items.first).signature?.signer
+        }
+        func file(in name: String) -> CodeSignature.Signer { .developerID(name: "\(folder.path)/\(name)/ls") }
+        let system = CodeSignature.Signer.developerID(name: "/bin/ls")
+
+        XCTAssertEqual(try found(in: "own", [:]), file(in: "own"), "root runs a file with any execute bit")
+        XCTAssertEqual(try found(in: "own", ["UserName": "root"]), file(in: "own"))
+        XCTAssertEqual(try found(in: "own"), system, "the account goes past a file it cannot run")
+        XCTAssertEqual(try found(in: "shared"), file(in: "shared"), "and runs one it can, as root does")
+        XCTAssertEqual(try found(in: "closed"), system, "and past a folder it cannot search")
+        XCTAssertEqual(try found(in: "shut"), system, "which is known of a folder closed to everyone")
+        XCTAssertNil(try found(in: "theirs"), "the account looks in a folder this user cannot")
+        XCTAssertEqual(try found(in: "grouped"), system, "the folder's group is not one of the account's")
+        XCTAssertNil(try found(in: "grouped", ["UserName": "nobody", "GroupName": "wheel"]), "the plist gives the job a group of its own")
+        XCTAssertNil(try found(in: "grouped", ["UserName": "nobody", "InitGroups": false]))
+        XCTAssertEqual(try found(in: "shared", ["UserName": "nobody", "GroupName": "wheel"]), file(in: "shared"), "which changes nothing where the bits agree")
+        XCTAssertNil(try found(in: "shared", ["UserName": "tattle-no-such-account"]), "launchd cannot start a job as an account that is not there")
+        XCTAssertEqual(try found(in: "own", scope: .globalAgent), file(in: "own"), "launchd ignores the key for an agent")
+    }
+
     func testMoreOfApplesProgramsRunTheCodeTheyAreGiven() {
         let commands: [(String, [String], String)] = [
             ("/usr/bin/sudo", ["-u", "root", "/x/agent"], "/x/agent"),

@@ -110,13 +110,47 @@ enum LaunchedCode: Equatable, Sendable {
     ///
     /// launchd finds a program named without a path on `standardPath`; a wrapper finds one on
     /// the job's PATH, `environmentPath` when the plist sets it. `asRoot` is for a daemon: the
-    /// search is root's, which this user's view of the folders cannot always tell.
+    /// search is root's, or that of the `account` its plist names, which this user's view of
+    /// the folders cannot always tell.
     static func started(
-        program: String, arguments: [String], environmentPath: String? = nil, asRoot: Bool = false, identify: (String) -> Identity
+        program: String, arguments: [String], environmentPath: String? = nil, asRoot: Bool = false, account: Account? = nil,
+        identify: (String) -> Identity
     ) -> LaunchedCode {
-        let search = Search(path: standardPath, asRoot: asRoot)
-        guard let program = located(program, on: search) else { return .undetermined }
-        return started(program, arguments, identify, search: Search(path: environmentPath ?? standardPath, asRoot: asRoot), depth: 0)
+        let searcher = asRoot ? Searcher(account) : .user
+        guard let program = located(program, on: Search(path: standardPath, searcher: searcher)) else { return .undetermined }
+        return started(program, arguments, identify, search: Search(path: environmentPath ?? standardPath, searcher: searcher), depth: 0)
+    }
+
+    /// The account a daemon's plist has it run as (`UserName`), which launchd honours only
+    /// for a daemon.
+    struct Account: Equatable, Sendable {
+        var name: String
+        /// The plist sets the job's groups itself (`GroupName`, or `InitGroups` false), so
+        /// they are not the account's own.
+        var setsGroups = false
+    }
+
+    /// Whose search for a program it is.
+    private enum Searcher {
+        /// The user Tattle runs as, who is the one an agent runs as.
+        case user
+        case root
+        /// Another account, with its groups, nil when the plist sets them or they are too many
+        /// to list.
+        case account(uid: uid_t, groups: Set<gid_t>?)
+        /// An account the system does not know: launchd cannot start the job.
+        case unknown
+
+        init(_ account: Account?) {
+            guard let account else { self = .root; return }
+            guard let entry = getpwnam(account.name)?.pointee else { self = .unknown; return }
+            guard entry.pw_uid != 0 else { self = .root; return }
+            guard !account.setsGroups else { self = .account(uid: entry.pw_uid, groups: nil); return }
+            var count = Int32(256)
+            var groups = [Int32](repeating: 0, count: Int(count))
+            let fits = getgrouplist(account.name, Int32(bitPattern: entry.pw_gid), &groups, &count) == 0
+            self = .account(uid: entry.pw_uid, groups: fits ? Set(groups.prefix(Int(count)).map { gid_t(bitPattern: $0) }) : nil)
+        }
     }
 
     /// How many programs a command line is followed through, the first included. Past it, what
@@ -130,36 +164,72 @@ enum LaunchedCode: Equatable, Sendable {
     /// Where execvp looks for a program named without a path, and whose search it is.
     private struct Search {
         var path: String
-        var asRoot: Bool
+        var searcher: Searcher
     }
 
     /// The file a command runs: an absolute path as it is, a bare name where execvp finds it
     /// on the search path. Nil for a path relative to the working directory, which the command
     /// line does not give, for a search that would look there (an empty or relative entry),
-    /// for a name found nowhere, and, in root's search, for a folder this user cannot look in:
-    /// root can, and what it finds there is not known.
+    /// for a name found nowhere, and, in a search that is not this user's, for a folder this
+    /// user cannot look in while the searcher can: what it finds there is not known. Nil too
+    /// where what another account may run turns on groups its plist sets, and for an account
+    /// that is not there.
     private static func located(_ command: String, on search: Search) -> String? {
         if command.hasPrefix("/") { return command }
         guard !command.isEmpty, !command.contains("/") else { return nil }
         for directory in search.path.split(separator: ":", omittingEmptySubsequences: false) {
             guard directory.hasPrefix("/") else { return nil }
             let candidate = "\(directory)/\(command)"
-            guard search.asRoot else {
+            switch search.searcher {
+            case .user:
                 // A folder this user can search counts as executable, and execvp goes past it.
                 if FileVersion(path: candidate)?.isRegularFile == true, FileManager.default.isExecutableFile(atPath: candidate) {
                     return candidate
                 }
-                continue
-            }
-            // Root may run a regular file with any execute bit, in any folder it reaches.
-            var status = stat()
-            if stat(candidate, &status) == 0 {
-                if status.st_mode & S_IFMT == S_IFREG, status.st_mode & 0o111 != 0 { return candidate }
-            } else if errno != ENOENT && errno != ENOTDIR {
-                return nil
+            case .root:
+                // Root may run a regular file with any execute bit, in any folder it reaches.
+                var status = stat()
+                if stat(candidate, &status) == 0 {
+                    if status.st_mode & S_IFMT == S_IFREG, status.st_mode & 0o111 != 0 { return candidate }
+                } else if errno != ENOENT && errno != ENOTDIR {
+                    return nil
+                }
+            case .account(let uid, let groups):
+                guard let runs = runs(candidate, uid: uid, groups: groups) else { return nil }
+                if runs { return candidate }
+            case .unknown: return nil
             }
         }
         return nil
+    }
+
+    /// Whether the account runs the file at `path`: a regular file it may execute, through
+    /// folders it may search, by the mode bits of each, as execvp finds them; access control
+    /// lists are not read. A link is followed, and the folders that lead to its file count
+    /// too. Nil when that cannot be told: this user cannot look in a folder the account can,
+    /// or the answer turns on the account's groups and `groups` is nil.
+    private static func runs(_ path: String, uid: uid_t, groups: Set<gid_t>?) -> Bool? {
+        func allows(_ status: stat) -> Bool? {
+            if status.st_uid == uid { return status.st_mode & S_IXUSR != 0 }
+            let (group, other) = (status.st_mode & S_IXGRP != 0, status.st_mode & S_IXOTH != 0)
+            if let groups { return groups.contains(status.st_gid) ? group : other }
+            return group == other ? other : nil
+        }
+        var status = stat()
+        var folder = ""
+        for name in path.split(separator: "/").dropLast() {
+            folder += "/\(name)"
+            guard stat(folder, &status) == 0 else { return errno == ENOENT || errno == ENOTDIR ? false : nil }
+            guard status.st_mode & S_IFMT == S_IFDIR else { return false }
+            guard allows(status) == true else { return allows(status) }
+        }
+        guard stat(path, &status) == 0 else { return errno == ENOENT || errno == ENOTDIR ? false : nil }
+        guard status.st_mode & S_IFMT == S_IFREG else { return false }
+        guard allows(status) == true else { return allows(status) }
+        guard let resolved = realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        let real = String(cString: resolved)
+        return real == path ? true : runs(real, uid: uid, groups: groups)
     }
 
     /// `search` is how a wrapper finds a program named without a path; `depth` counts the
