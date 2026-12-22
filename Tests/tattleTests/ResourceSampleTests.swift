@@ -2,11 +2,13 @@ import XCTest
 @testable import tattle
 
 final class ResourceSampleTests: XCTestCase {
+    private let start = ContinuousClock.now
+
     private func snapshot(
         at seconds: TimeInterval, busy: UInt64, total: UInt64, bytesIn: UInt32, bytesOut: UInt32
     ) -> SystemSnapshot {
         SystemSnapshot(
-            time: Date(timeIntervalSinceReferenceDate: seconds),
+            time: start + .seconds(seconds),
             cpu: CPUTicks(busy: busy, total: total),
             memory: MemoryUsage(used: 1, total: 2),
             network: counters(["en0": (bytesIn, bytesOut)]))
@@ -24,6 +26,14 @@ final class ResourceSampleTests: XCTestCase {
         XCTAssertEqual(sample.bytesInPerSecond, 2_000)
         XCTAssertEqual(sample.bytesOutPerSecond, 100)
         XCTAssertEqual(sample.memory, MemoryUsage(used: 1, total: 2))
+    }
+
+    /// The time between two readings is taken from a clock that only goes forward, not from
+    /// the Mac's own, which can be set back between them.
+    func testAReadingIsTimedByAClockThatOnlyGoesForward() throws {
+        let before = ContinuousClock.now
+        let snapshot = try XCTUnwrap(SystemSnapshot.read())
+        XCTAssertTrue(before <= snapshot.time && snapshot.time <= ContinuousClock.now)
     }
 
     func testNoTicksMeansZeroCPU() {

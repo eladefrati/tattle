@@ -14,7 +14,7 @@ struct ResourceSample: Equatable, Sendable {
 
     /// Rates over the interval between two snapshots; memory is the later reading.
     static func between(_ earlier: SystemSnapshot, _ later: SystemSnapshot) -> ResourceSample {
-        let seconds = max(later.time.timeIntervalSince(earlier.time), 0.001)
+        let seconds = max((later.time - earlier.time) / .seconds(1), 0.001)
         let ticks = later.cpu.total &- earlier.cpu.total
         let busy = later.cpu.busy &- earlier.cpu.busy
         let cpu = ticks == 0 ? 0 : min(max(Double(busy) / Double(ticks), 0), 1)

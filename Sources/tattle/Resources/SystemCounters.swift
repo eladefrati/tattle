@@ -4,7 +4,10 @@ import Foundation
 /// Raw kernel counters read in one pass. Rates come from the difference between two
 /// snapshots; see `ResourceSample.between`.
 struct SystemSnapshot: Sendable {
-    var time: Date
+    /// When the counters were read, by a clock that only goes forward and keeps counting
+    /// while the Mac sleeps: setting the Mac's clock does not change the time between two
+    /// readings.
+    var time: ContinuousClock.Instant
     var cpu: CPUTicks
     var memory: MemoryUsage
     var network: NetworkCounters
@@ -14,7 +17,7 @@ struct SystemSnapshot: Sendable {
     static func read() -> SystemSnapshot? {
         guard let cpu = CPUTicks.read(), let memory = MemoryUsage.read(),
               let network = NetworkCounters.read() else { return nil }
-        return SystemSnapshot(time: Date(), cpu: cpu, memory: memory, network: network)
+        return SystemSnapshot(time: .now, cpu: cpu, memory: memory, network: network)
     }
 }
 
