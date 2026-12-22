@@ -11,6 +11,9 @@ final class ProcessesObserver {
     private let signatures = SignatureCache()
     private var isContinuingReadings = false
 
+    /// Said above the list while the last reading failed and the list is an older one.
+    var staleNotice: String? { StaleNotice.text(for: "processes", from: snapshot?.takenAt, error: error) }
+
     /// Starts a new run of readings, when the list comes on screen. Its first reading shows no
     /// CPU: against the last reading of the previous run it would be an average over the gap.
     func beginReadings() {

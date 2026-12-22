@@ -54,4 +54,34 @@ final class PortsObserverTests: XCTestCase {
         XCTAssertEqual(reads.withLock { $0 }, 2, "one sweep answers both")
         XCTAssertEqual(observer.snapshot?.items.map(\.port), [8002], "what was read last")
     }
+
+    /// A failed reading leaves the last list on screen, which says it is an older one until a
+    /// reading succeeds. With no list yet, the tab shows the error alone.
+    @MainActor func testAListLeftByAFailedReadingSaysItIsAnOlderOne() async throws {
+        let fails = OSAllocatedUnfairLock(initialState: true)
+        let observer = PortsObserver(loadServices: { .empty }, socketTable: { [] }, processes: {
+            if fails.withLock({ $0 }) { throw ProcessTable.ReadError.sysctl(errno: ENOMEM) }
+            return []
+        })
+        await observer.refresh()
+        XCTAssertNotNil(observer.error)
+        XCTAssertNil(observer.staleNotice, "no list to speak of")
+
+        fails.withLock { $0 = false }
+        await observer.refresh()
+        let read = try XCTUnwrap(observer.snapshot?.takenAt)
+        XCTAssertNil(observer.staleNotice)
+
+        fails.withLock { $0 = true }
+        await observer.refresh()
+        XCTAssertEqual(observer.snapshot?.takenAt, read, "the older list stays")
+        let time = read.formatted(date: .omitted, time: .standard)
+        XCTAssertEqual(observer.staleNotice,
+                       "The ports could not be read, so this list is from \(time). The process table could not be read: Cannot allocate memory.")
+        XCTAssertEqual(StaleNotice.text(for: "processes", from: read, error: "Why."), "The processes could not be read, so this list is from \(time). Why.")
+
+        fails.withLock { $0 = false }
+        await observer.refresh()
+        XCTAssertNil(observer.staleNotice)
+    }
 }

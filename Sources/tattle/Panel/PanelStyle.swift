@@ -500,6 +500,25 @@ struct RevealButton: View {
     }
 }
 
+/// A line above a list whose last reading failed, which leaves an older one on screen.
+struct StaleNotice: View {
+    let text: String
+
+    /// Nil when the last reading did not fail, or when there is no older list to speak of.
+    static func text(for list: String, from takenAt: Date?, error: String?) -> String? {
+        guard let takenAt, let error else { return nil }
+        return "The \(list) could not be read, so this list is from \(takenAt.formatted(date: .omitted, time: .standard)). \(error)"
+    }
+
+    var body: some View {
+        Text(text)
+            .font(PanelFont.small)
+            .foregroundStyle(PanelColor.sub)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 4)
+    }
+}
+
 /// What a list shows before its first reading, or when it could not be read at all.
 struct ListPlaceholder: View {
     var loading: String?

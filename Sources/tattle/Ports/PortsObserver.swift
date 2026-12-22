@@ -14,11 +14,18 @@ final class PortsObserver {
     private var following: Task<Void, Never>?
     private let loadServices: @Sendable () -> ServiceNames
     private let socketTable: @Sendable () throws -> [SocketEntry]
+    private let processes: @Sendable () throws -> [ProcessEntry]
+
+    /// Said above the list while the last reading failed and the list is an older one.
+    var staleNotice: String? { StaleNotice.text(for: "ports", from: snapshot?.takenAt, error: error) }
 
     init(loadServices: @escaping @Sendable () -> ServiceNames = { ServiceNames.load() },
-         socketTable: @escaping @Sendable () throws -> [SocketEntry] = { try SocketTable.read() }) {
+         socketTable: @escaping @Sendable () throws -> [SocketEntry] = { try SocketTable.read() },
+         // Listed without their signatures: each listener's is read when it is named.
+         processes: @escaping @Sendable () throws -> [ProcessEntry] = { try ProcessTable.list(signature: { _, _ in nil }) }) {
         self.loadServices = loadServices
         self.socketTable = socketTable
+        self.processes = processes
     }
 
     /// Sweeps never overlap, so an older one cannot land after a newer one. A refresh asked for
@@ -38,15 +45,14 @@ final class PortsObserver {
     private func sweep() async {
         let signatures = signatures
         let cached = services
-        let (loadServices, socketTable) = (loadServices, socketTable)
+        let (loadServices, socketTable, processes) = (loadServices, socketTable, processes)
         // /etc/services is read here, not on the main actor: parsing it is slow enough to hold
         // the panel at the first refresh.
         let (services, result) = await Task.detached(priority: .userInitiated) { () -> (ServiceNames, Result<PortsSnapshot, Error>) in
             let services = cached ?? loadServices()
             return (services, Result {
                 let entries = try socketTable()
-                // Listed without their signatures: each listener's is read when it is named.
-                let byPid = Dictionary(try ProcessTable.list(signature: { _, _ in nil }).map { ($0.pid, $0) }, uniquingKeysWith: { a, _ in a })
+                let byPid = Dictionary(try processes().map { ($0.pid, $0) }, uniquingKeysWith: { a, _ in a })
                 return PortsSnapshot.build(
                     entries: entries, services: services,
                     processes: { byPid[$0] }, executable: signatures.signature(of:at:))

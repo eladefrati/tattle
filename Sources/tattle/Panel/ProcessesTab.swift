@@ -47,14 +47,7 @@ private struct ProcessesList: View {
                 .foregroundStyle(.secondary)
                 .padding(.leading, 10)
                 .padding(.trailing, 25)
-                // A reading that failed leaves the last one on screen.
-                if let error = state.processes.error {
-                    Text("The processes could not be read, so this list is from \(snapshot.takenAt.formatted(date: .omitted, time: .standard)). \(error)")
-                        .font(PanelFont.small)
-                        .foregroundStyle(PanelColor.sub)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 4)
-                }
+                if let notice = state.processes.staleNotice { StaleNotice(text: notice) }
                 CardRows(items: snapshot.groups(sortedBy: sort)) { group in
                     NavRow(route: group.members.count == 1 ? .process(group.members[0]) : .processGroup(group)) { GroupRow(group: group) }
                 }

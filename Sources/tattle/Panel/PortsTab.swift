@@ -6,7 +6,7 @@ struct PortsTab: View {
     var body: some View {
         Group {
             if let snapshot = state.ports.snapshot {
-                PortsList(snapshot: snapshot)
+                PortsList(snapshot: snapshot, staleNotice: state.ports.staleNotice)
             } else {
                 ListPlaceholder(loading: "Reading listening ports", error: state.ports.error)
             }
@@ -24,10 +24,12 @@ struct PortsTab: View {
 
 private struct PortsList: View {
     let snapshot: PortsSnapshot
+    let staleNotice: String?
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
+                if let staleNotice { StaleNotice(text: staleNotice) }
                 let shown = PortItem.Group.allCases.filter { !snapshot.items(in: $0).isEmpty }
                 ForEach(shown, id: \.self) { group in
                     PanelSection(title: group.title, description: group.description, follows: group != shown.first) {
