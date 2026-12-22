@@ -176,7 +176,8 @@ final class ConnectionStoreTests: XCTestCase {
         XCTAssertEqual(try store.history(remoteAddress: "17.1.1.1").map(\.name), ["new.example.com", "old.example.com"])
     }
 
-    func testNamingAFlowSearchesByTheWholeFlow() throws {
+    /// The query plan of the first statement containing `text` that `body` runs on a new store.
+    private func plan(ofStatementContaining text: String, _ body: (ConnectionStore) throws -> Void) throws -> [String] {
         final class Statements: @unchecked Sendable { var sql: [String] = [] }
         let statements = Statements()
         let database = try AppDatabase.inMemory()
@@ -185,17 +186,42 @@ final class ConnectionStoreTests: XCTestCase {
                 if case .statement(let statement) = event { statements.sql.append(statement.expandedSQL) }
             }
         }
-        let flow = FlowKey(proto: .tcp, localPort: 50000, remote: IPAddress(bytes: [17, 1, 1, 1]), remotePort: 443)
-        try ConnectionStore(database: database).record(.unnamed(.timeout), flow: flow, openedAt: t0)
+        try body(ConnectionStore(database: database))
+        let statement = try XCTUnwrap(statements.sql.first { $0.contains(text) })
+        return try database.writer.read { db in
+            try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN " + statement).map { $0["detail"] as String }
+        }
+    }
 
-        let select = try XCTUnwrap(statements.sql.first { $0.contains("SELECT * FROM connection") })
-        let plan = try database.writer.read { db in
-            try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN " + select).map { $0["detail"] as String }
+    func testNamingAFlowSearchesByTheWholeFlow() throws {
+        let flow = FlowKey(proto: .tcp, localPort: 50000, remote: IPAddress(bytes: [17, 1, 1, 1]), remotePort: 443)
+        let plan = try plan(ofStatementContaining: "SELECT * FROM connection") {
+            try $0.record(.unnamed(.timeout), flow: flow, openedAt: t0)
         }
         let search = try XCTUnwrap(plan.first { $0.hasPrefix("SEARCH connection") }, "plan: \(plan)")
         for column in ["remoteAddress=?", "localPort=?", "remotePort=?", "proto=?"] {
             XCTAssertTrue(search.contains(column), "\(column) not in \(search)")
         }
+    }
+
+    func testPruningSearchesByWhenARowWasFirstSeen() throws {
+        let plan = try plan(ofStatementContaining: "DELETE FROM connection") { try $0.prune(endedBefore: t0) }
+        XCTAssertEqual(plan, ["SEARCH connection USING INDEX connection_firstSeen (firstSeen<?)"])
+    }
+
+    /// What decides is when a connection ended, or was last seen while it is open, not when it
+    /// was first seen.
+    func testPruningKeepsAConnectionThatOutlivedTheCutoff() throws {
+        let cutoff = t0 + 100
+        for (pid, lastSeen, ended) in [(1, 99.0, 99.0), (2, 98.0, 100.0), (3, 99.0, 101.0), (4, 99.0, nil), (5, 100.0, nil)] as [(Int32, Double, Double?)] {
+            var row = ConnectionRecord(connection(pid, "17.1.1.1"), processName: "x")
+            row.lastSeen = t0 + lastSeen
+            row.ended = ended.map { t0 + $0 }
+            try store.open(row)
+        }
+        try store.open(ConnectionRecord(connection(6, "17.1.1.1", at: cutoff), processName: "x"))
+        XCTAssertEqual(try store.prune(endedBefore: cutoff), 2)
+        XCTAssertEqual(try store.history(remoteAddress: "17.1.1.1").map(\.pid).sorted(), [2, 3, 5, 6])
     }
 
     func testTouchStaleAndPrune() throws {

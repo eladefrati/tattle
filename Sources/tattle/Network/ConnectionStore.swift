@@ -184,10 +184,14 @@ struct ConnectionStore: Sendable {
         }
     }
 
+    /// Deletes the rows of connections that ended, or were last seen while still open, before
+    /// `cutoff`. Returns how many. No index serves that condition, so `firstSeen` bounds the
+    /// search: a connection is first seen no later than it ends, unless the clock was set back
+    /// while it was open, and its row then goes once `firstSeen` has passed the cutoff too.
     @discardableResult
     func prune(endedBefore cutoff: Date) throws -> Int {
         try database.writer.write { db in
-            try db.execute(sql: "DELETE FROM connection WHERE COALESCE(ended, lastSeen) < ?", arguments: [cutoff])
+            try db.execute(sql: "DELETE FROM connection WHERE firstSeen < ? AND COALESCE(ended, lastSeen) < ?", arguments: [cutoff, cutoff])
             return db.changesCount
         }
     }
