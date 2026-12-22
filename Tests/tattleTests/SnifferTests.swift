@@ -183,6 +183,37 @@ final class SnifferTests: XCTestCase {
                        "the first run stopped before the second reported")
     }
 
+    /// With no default route, or a device that cannot be opened, the next try is half a
+    /// minute away, so that a missing broker is not asked over and over. A route that comes
+    /// back or moves to another interface meanwhile is something new to open, and waiting the
+    /// rest out would only miss the connections opened until then.
+    func testTheWaitForTheNextOpenEndsWhenTheRouteChanges() {
+        let route = OSAllocatedUnfairLock<String?>(initialState: nil)
+        let opens = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let statuses = OSAllocatedUnfairLock<[Sniffer.Status]>(initialState: [])
+        let sniffer = Sniffer(open: { interface in
+                                  opens.withLock { $0.append(interface) }
+                                  guard interface != "en0" else { throw CaptureError.open(errno: EACCES) }
+                                  return FakeCapture(linkType: PacketCapture.linkRaw)
+                              },
+                              host: Sniffer.Host(primaryInterface: { route.withLock { $0 } }, hardwareAddress: { _ in nil },
+                                                 addresses: { _ in [Self.me] }, resolvers: { [] }, interfaceCheckEvery: 0.05),
+                              onEvents: { _ in }, onStatus: { status in statuses.withLock { $0.append(status) } })
+        defer { sniffer.stop() }
+        sniffer.start()
+        XCTAssertTrue(eventually { statuses.withLock { $0 } == [.unavailable(.noInterface)] })
+
+        route.withLock { $0 = "en0" }
+        XCTAssertTrue(eventually(within: 2) { opens.withLock { $0 } == ["en0"] }, "a route that came back is opened without the rest of the wait")
+        XCTAssertTrue(eventually { statuses.withLock { $0 }.last == .unavailable(.open(errno: EACCES)) })
+        usleep(300_000)  // six checks of the route
+        XCTAssertEqual(opens.withLock { $0 }, ["en0"], "a device that cannot be opened is not tried again while the route stays on it")
+
+        route.withLock { $0 = "en1" }
+        XCTAssertTrue(eventually(within: 2) { statuses.withLock { $0 }.last == .capturing(interface: "en1") }, "nor does a route that moved wait")
+        XCTAssertEqual(opens.withLock { $0 }, ["en0", "en1"])
+    }
+
     /// A raw-IP capture whose reads fail, as a device does that went away under it.
     private final class Failing: CaptureSource, @unchecked Sendable {
         let dataLinkType = PacketCapture.linkRaw

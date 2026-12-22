@@ -3,9 +3,9 @@ import os
 
 /// Reads packets from the default route's interface on its own thread and reports flow
 /// events. Follows the interface when the default route moves; retries when the device
-/// cannot be opened, which is the state while the broker (ADR-0003) is not installed, and
-/// when a read fails: at once if the route has left the interface, and otherwise after a
-/// wait that grows while reads keep failing.
+/// cannot be opened, which is the state while the broker (ADR-0003) is not installed, after
+/// a wait that ends early if the route changes; and when a read fails: at once if the route
+/// has left the interface, and otherwise after a wait that grows while reads keep failing.
 final class Sniffer: @unchecked Sendable {
     enum Status: Equatable, Sendable {
         case stopped
@@ -113,7 +113,7 @@ final class Sniffer: @unchecked Sendable {
         while !shouldStop() {
             guard let interface = host.primaryInterface() else {
                 report(.unavailable(.noInterface), previous: &lastFailure)
-                wait(Self.retryAfter, shouldStop: shouldStop)
+                waitToOpen(after: nil, shouldStop: shouldStop)
                 continue
             }
             let capture: any CaptureSource
@@ -122,12 +122,12 @@ final class Sniffer: @unchecked Sendable {
             } catch let error as CaptureError {
                 guard !shouldStop() else { break }
                 report(.unavailable(error), previous: &lastFailure)
-                wait(Self.retryAfter, shouldStop: shouldStop)
+                waitToOpen(after: interface, shouldStop: shouldStop)
                 continue
             } catch {
                 guard !shouldStop() else { break }
                 report(.unavailable(.open(errno: EIO)), previous: &lastFailure)
-                wait(Self.retryAfter, shouldStop: shouldStop)
+                waitToOpen(after: interface, shouldStop: shouldStop)
                 continue
             }
             // Stopped while the broker was answering: the descriptor is dropped unused.
@@ -343,6 +343,26 @@ final class Sniffer: @unchecked Sendable {
             known = direction
         }
         if kernel.direction != direction { installFilter(on: capture, direction: direction, interface: interface, kernel: &kernel) }
+    }
+
+    /// The wait before the next try at opening a capture, after one on `interface` failed or,
+    /// with nil, after there was no default route to open one on. It ends early when the
+    /// route, read at each `interfaceCheckEvery`, is no longer that: there is then something
+    /// else to open. While the route stays, the wait runs its length, so a device that cannot
+    /// be opened is asked for no more often.
+    private func waitToOpen(after interface: String?, shouldStop: () -> Bool) {
+        let deadline = Date().addingTimeInterval(Self.retryAfter)
+        var nextCheck = Date().addingTimeInterval(host.interfaceCheckEvery)
+        while !shouldStop(), Date() < deadline {
+            Thread.sleep(forTimeInterval: min(0.5, max(0, min(deadline, nextCheck).timeIntervalSinceNow)))
+            guard Date() >= nextCheck else { continue }
+            let current = host.primaryInterface()
+            if current != interface {
+                Log.sniffer.notice("the default route is now on \(current ?? "no interface", privacy: .public); trying without the rest of the wait")
+                return
+            }
+            nextCheck = Date().addingTimeInterval(host.interfaceCheckEvery)
+        }
     }
 
     private func wait(_ seconds: TimeInterval, shouldStop: () -> Bool) {
