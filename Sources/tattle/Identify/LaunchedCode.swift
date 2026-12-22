@@ -223,16 +223,16 @@ enum LaunchedCode: Equatable, Sendable {
     /// Whether arch's options name an architecture (`-arm64`, `-arch arm64`, `-64`) and not
     /// `-h`, which prints the usage and runs nothing, from its manual page.
     private static func archRunsItsOperand(_ arguments: [String]) -> Bool {
+        let options = wrappers["arch"]?.options ?? [:]
         var named = false
         var index = 0
         while index < arguments.count, arguments[index].hasPrefix("-") {
             switch arguments[index] {
             case "-h": return false
-            case "-arch": named = true; index += 2
-            case "-32", "-64", "-i386", "-x86_64", "-x86_64h", "-arm64", "-arm64e": named = true; index += 1
-            case "-d", "-e": index += 2
-            default: index += 1
+            case "-arch", "-32", "-64", "-i386", "-x86_64", "-x86_64h", "-arm64", "-arm64e": named = true
+            default: break
             }
+            index += options[arguments[index]] == .value ? 2 : 1
         }
         return named
     }
