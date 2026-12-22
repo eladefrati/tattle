@@ -194,7 +194,7 @@ struct FlowNamer: Sendable {
 
     /// Takes a reading of the interface made at one of its checks. An address the reading
     /// has is this Mac's from here on. One it lacks is not dropped for that, unlike in
-    /// `updateLocalAddresses`: a reading taken every few seconds will now and then find the
+    /// `updateLocalAddresses`: a reading taken every second will now and then find the
     /// interface with only part of its addresses, as while a lease is renewed, with none, or
     /// with only its link-local one. It is dropped when two checks in a row lack it and show
     /// another address of its family that is not link-local: the interface is then on
@@ -213,6 +213,9 @@ struct FlowNamer: Sendable {
     mutating func updateResolvers(_ addresses: Set<IPAddress>) {
         if !addresses.isEmpty { resolvers = addresses }
     }
+
+    /// The addresses held as this Mac's, for the kernel filter that tells direction by them.
+    var localAddresses: Set<IPAddress> { local }
 
     var flowCount: Int { flows.count }
     var dnsCount: Int { dnsMap.count }

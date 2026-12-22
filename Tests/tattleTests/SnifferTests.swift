@@ -97,13 +97,16 @@ final class SnifferTests: XCTestCase {
         XCTAssertTrue(eventually { tunnel.installed.count == 1 })
         address.withLock { $0 = IPAddress(bytes: [10, 8, 0, 3]) }
         XCTAssertTrue(eventually { tunnel.installed.count == 2 }, "rebuilt for the tunnel's new address")
+        XCTAssertEqual(tunnel.installed.last, CaptureFilter.program(linkType: PacketCapture.linkNull, direction: .sourceAddresses([[10, 8, 0, 2], [10, 8, 0, 3]])),
+                       "beside the one it had, which a single reading may lack")
+        XCTAssertTrue(eventually { tunnel.installed.count == 3 }, "and again once a second check lacked the old one")
         XCTAssertEqual(tunnel.installed.last, CaptureFilter.program(linkType: PacketCapture.linkNull, direction: .sourceAddresses([[10, 8, 0, 3]])))
     }
 
     /// A program the kernel refuses leaves the capture with the filter it had: at an open
     /// none, and at a rebuild the one built for the addresses the interface has left, which
-    /// drops what this Mac sends. The install is tried again at each check of the interface
-    /// until the kernel takes it.
+    /// drops what this Mac sends. The install is tried again at each check of the interface's
+    /// addresses until the kernel takes it.
     func testAFilterTheKernelRefusesIsInstalledAgainAtTheNextCheck() {
         let mac = OSAllocatedUnfairLock(initialState: Self.first)
         func sniffer(on capture: FakeCapture) -> Sniffer {
@@ -372,19 +375,29 @@ final class SnifferTests: XCTestCase {
         XCTAssertEqual(events.withLock { $0 }.last, FlowEvent(key: key(50002), kind: .unnamed(.captureEnded)), "stopped")
     }
 
-    /// A capture that delivers what the test feeds it, and applies no filter.
+    /// A capture that delivers what the test feeds it: all of it, or with `filtering` what
+    /// the filter installed when a frame is fed passes, as the kernel copies only that.
     private final class Fed: CaptureSource, @unchecked Sendable {
         let dataLinkType: UInt32
-        private let packets = OSAllocatedUnfairLock<[(at: Double, bytes: [UInt8])]>(initialState: [])
-        init(linkType: UInt32) { dataLinkType = linkType }
+        private let filtering: Bool
+        private let state = OSAllocatedUnfairLock<(packets: [(at: Double, bytes: [UInt8])], filter: CaptureFilter?)>(initialState: ([], nil))
+        init(linkType: UInt32, filtering: Bool = false) {
+            dataLinkType = linkType
+            self.filtering = filtering
+        }
         /// `secondsAgo` dates the frames' capture that long before now.
         func feed(_ frames: [[UInt8]], secondsAgo: Double = 0) {
             let at = Date().timeIntervalSince1970 - secondsAgo
-            packets.withLock { $0 += frames.map { (at, $0) } }
+            state.withLock { state in
+                let passed = frames.filter { frame in state.filter.map { CaptureFilterTests.Interpreter.run($0, on: frame) != 0 } ?? true }
+                state.packets += passed.map { (at, $0) }
+            }
         }
-        func install(_ filter: CaptureFilter) throws {}
+        func install(_ filter: CaptureFilter) throws {
+            if filtering { state.withLock { $0.filter = filter } }
+        }
         func readPackets(_ handle: (Double, [UInt8]) -> Void) throws {
-            for packet in packets.withLock({ p in defer { p = [] }; return p }) { handle(packet.at, packet.bytes) }
+            for packet in state.withLock({ s in defer { s.packets = [] }; return s.packets }) { handle(packet.at, packet.bytes) }
             usleep(10_000)
         }
     }
@@ -435,7 +448,8 @@ final class SnifferTests: XCTestCase {
         return first + other + header + resolver.bytes + mine.bytes + datagram
     }
 
-    /// The interface's addresses and the resolvers are read at each check of the interface.
+    /// The interface's addresses are read every second and at each check of the interface,
+    /// and the resolvers at each check.
     /// An address it has gained is this Mac's from then on, and the resolvers of the network
     /// it came with are known once the system has them. An address a reading lacks is kept
     /// while the reading shows no other of its family in its place: Wi-Fi between networks
@@ -694,9 +708,9 @@ final class SnifferTests: XCTestCase {
         XCTAssertNotEqual(filtered.installed.first, filtered.installed.last, "and the two programs differ")
     }
 
-    /// The interface is checked every few seconds, and its hardware address can change in
-    /// between. With no kernel filter in front, the first frame sent from the new address has
-    /// the address read again and is read as sent.
+    /// The interface's hardware address is read every second, and can change in between.
+    /// With no kernel filter in front, the first frame sent from the new address has the
+    /// address read again and is read as sent.
     func testTheFirstFrameFromANewHardwareAddressOpensItsFlow() {
         let mac = OSAllocatedUnfairLock(initialState: Self.first)
         let capture = Fed(linkType: PacketCapture.linkEthernet)
@@ -710,6 +724,71 @@ final class SnifferTests: XCTestCase {
         capture.feed([Self.syn(from: Self.rotated, port: 50004)])
         XCTAssertTrue(eventually { events.withLock { $0 }.count >= 2 })
         XCTAssertEqual(events.withLock { $0 }, [Self.opened(50002), Self.opened(50004)])
+    }
+
+    /// With the kernel filter in front, a frame sent from a new hardware address is dropped
+    /// before anything reads it, so no packet can prompt the reading that would follow the
+    /// address. The address is read every second, whatever arrives, and the filter rebuilt.
+    func testBehindTheKernelFilterANewHardwareAddressIsFollowedWithinSeconds() {
+        let mac = OSAllocatedUnfairLock(initialState: Self.first)
+        let capture = Fed(linkType: PacketCapture.linkEthernet, filtering: true)
+        let (sniffer, events) = ethernetSniffer(capture, mac: mac, interfaceCheckEvery: 60)
+        defer { sniffer.stop() }
+        sniffer.start()
+        // Fed until the filter is in and one opens a flow: a frame fed before is not filtered.
+        var port: UInt16 = 50000
+        while events.withLock({ $0 }).isEmpty, port < 50040 {
+            port += 1
+            capture.feed([Self.syn(from: Self.first, port: port)])
+            usleep(50_000)
+        }
+        capture.feed([Self.syn(from: Self.other, port: 50050), Self.syn(from: Self.first, port: 50051)])
+        XCTAssertTrue(eventually { events.withLock { $0 }.contains(Self.opened(50051)) })
+        XCTAssertFalse(events.withLock { $0 }.contains(Self.opened(50050)), "the filter is in front: another host's frame is not copied")
+
+        mac.withLock { $0 = Self.rotated }
+        let before = events.withLock { $0 }.count
+        port = 50100
+        let deadline = Date().addingTimeInterval(3)
+        while events.withLock({ $0 }).count == before, Date() < deadline {
+            port += 1
+            capture.feed([Self.syn(from: Self.rotated, port: port)])
+            usleep(50_000)
+        }
+        XCTAssertGreaterThan(events.withLock { $0 }.count, before, "a frame sent from the new address opened its flow, with the interface's next check a minute away")
+    }
+
+    /// A reading of a tunnel can lack one of its addresses for a moment. The namer keeps
+    /// such an address, and so does the kernel filter, which is built from the namer's
+    /// addresses: built from the one reading, it dropped what this Mac sent from the address.
+    func testATunnelsFilterKeepsAnAddressOneReadingLacks() throws {
+        let v4 = IPAddress(bytes: [10, 8, 0, 2]), v6 = IPAddress(bytes: [0xfd, 0] + [UInt8](repeating: 0, count: 13) + [2])
+        // How many of the next readings find the tunnel without its IPv4 address, and how
+        // many have been made since.
+        let readings = OSAllocatedUnfairLock<(lacking: Int, since: Int)>(initialState: (0, 0))
+        let tunnel = FakeCapture(linkType: PacketCapture.linkNull)
+        let vpn = Sniffer(open: { _ in tunnel },
+                          host: Sniffer.Host(primaryInterface: { "utun4" }, hardwareAddress: { _ in nil },
+                                             addresses: { _ in
+                                                 readings.withLock { r in
+                                                     r.since += 1
+                                                     guard r.lacking > 0 else { return [v4, v6] }
+                                                     r.lacking -= 1
+                                                     return [v6]
+                                                 }
+                                             }, interfaceCheckEvery: 0.05),
+                          onEvents: { _ in }, onStatus: { _ in })
+        defer { vpn.stop() }
+        vpn.start()
+        XCTAssertTrue(eventually { tunnel.installed.count == 1 })
+        readings.withLock { $0 = (2, 0) }
+        XCTAssertTrue(eventually { readings.withLock { $0.since } >= 8 }, "the two readings without the address were made, and others after them")
+        let syn: [UInt8] = [2, 0, 0, 0, 0x45, 0, 0, 40, 0, 0, 0, 0, 64, 6, 0, 0] + v4.bytes + Self.remote.bytes
+            + [0xc3, 0x50, 0x01, 0xbb, 0, 0, 0, 1, 0, 0, 0, 0, 0x50, 0x02, 0xff, 0xff, 0, 0, 0, 0]
+        for (number, filter) in tunnel.installed.enumerated() {
+            XCTAssertEqual(CaptureFilterTests.Interpreter.run(filter, on: syn), CaptureFilter.snapLength, "filter \(number + 1) passes a SYN from the address")
+        }
+        XCTAssertEqual(tunnel.installed.count, 1, "and none was built without it")
     }
 
     /// An opener that does not return until the test lets it, as a broker request that is slow

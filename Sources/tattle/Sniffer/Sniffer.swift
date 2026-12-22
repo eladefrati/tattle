@@ -26,7 +26,13 @@ final class Sniffer: @unchecked Sendable {
         /// One interface's addresses.
         var addresses: @Sendable (String) -> Set<IPAddress> = { localAddresses(of: $0) }
         var resolvers: @Sendable () -> Set<IPAddress> = { systemResolvers() }
+        /// How often the default route, the gateway's hardware address and the resolvers are
+        /// read under an open capture, and the route during a wait to open one.
         var interfaceCheckEvery: TimeInterval = 5
+        /// How often the interface's hardware address and its addresses are read under an
+        /// open capture. When they change the kernel filter drops what this Mac sends until
+        /// it is rebuilt, and nothing dropped there can prompt a reading.
+        var addressCheckEvery: TimeInterval = 1
         /// The wait before reopening after the first failed read, where the route is still
         /// on the interface; it doubles at each one that follows, up to `retryAfter`.
         var readRetryAfter: TimeInterval = 1
@@ -133,7 +139,8 @@ final class Sniffer: @unchecked Sendable {
             // Stopped while the broker was answering: the descriptor is dropped unused.
             guard !shouldStop() else { break }
             lastFailure = nil
-            let direction = direction(for: capture, interface: interface, gatewayAtGroupAddress: gatewayAtGroupAddress(capture, interface: interface))
+            let addresses = host.addresses(interface)
+            let direction = direction(for: capture, interface: interface, addresses: addresses, gatewayAtGroupAddress: gatewayAtGroupAddress(capture, interface: interface))
             var kernel = KernelFilter()
             installFilter(on: capture, direction: direction, interface: interface, kernel: &kernel)
             onStatus(.capturing(interface: interface))
@@ -141,7 +148,7 @@ final class Sniffer: @unchecked Sendable {
             // tell when capture was on.
             Log.sniffer.notice("capturing on \(interface, privacy: .public), link type \(capture.dataLinkType), \(capture.isFromBroker ? "through the broker" : "from the device", privacy: .public)")
             let opened = Date()
-            switch captureLoop(capture, interface: interface, direction: direction, kernel: kernel, shouldStop: shouldStop) {
+            switch captureLoop(capture, interface: interface, addresses: addresses, direction: direction, kernel: kernel, shouldStop: shouldStop) {
             case .stopped:
                 break
             case .moved:
@@ -191,7 +198,7 @@ final class Sniffer: @unchecked Sendable {
     /// Whether a gateway of the interface answers at a broadcast or multicast hardware address,
     /// so that what this Mac sends past the link is addressed to one (ADR-0006). Read from the
     /// system's neighbour table when a capture opens and at each check of the interface, never
-    /// for a packet. False while no gateway's address can be read, and on a link whose frames
+    /// for a packet or at a check of its addresses alone. False while no gateway's address can be read, and on a link whose frames
     /// carry no hardware address.
     private func gatewayAtGroupAddress(_ capture: any CaptureSource, interface: String) -> Bool {
         guard capture.dataLinkType == PacketCapture.linkEthernet else { return false }
@@ -202,14 +209,16 @@ final class Sniffer: @unchecked Sendable {
         return atGroup
     }
 
-    /// How the kernel filter tells this interface's outbound packets, as the interface is now.
-    private func direction(for capture: any CaptureSource, interface: String, gatewayAtGroupAddress: Bool) -> CaptureFilter.Direction {
+    /// How the kernel filter tells this interface's outbound packets: by the interface's
+    /// hardware address as it is now, or on a link without one by `addresses`, the ones the
+    /// namer holds as this Mac's.
+    private func direction(for capture: any CaptureSource, interface: String, addresses: Set<IPAddress>, gatewayAtGroupAddress: Bool) -> CaptureFilter.Direction {
         if capture.dataLinkType == PacketCapture.linkEthernet, let mac = host.hardwareAddress(interface) {
             return .hardwareAddress(mac, gatewayAtGroupAddress: gatewayAtGroupAddress)
         }
         // Only this interface's: every address costs instructions, and a packet captured
         // here leaves from one of them. Sorted, so an unchanged set compares equal.
-        return .sourceAddresses(host.addresses(interface).map(\.bytes).sorted { $0.lexicographicallyPrecedes($1) })
+        return .sourceAddresses(addresses.map(\.bytes).sorted { $0.lexicographicallyPrecedes($1) })
     }
 
     /// One capture's kernel filter, as far as this side knows it.
@@ -254,11 +263,11 @@ final class Sniffer: @unchecked Sendable {
     }
 
     /// Reads until the interface changes, the device fails, or stop is called.
-    private func captureLoop(_ capture: any CaptureSource, interface: String, direction: CaptureFilter.Direction, kernel: KernelFilter, shouldStop: () -> Bool) -> CaptureEnd {
+    private func captureLoop(_ capture: any CaptureSource, interface: String, addresses: Set<IPAddress>, direction: CaptureFilter.Direction, kernel: KernelFilter, shouldStop: () -> Bool) -> CaptureEnd {
         /// The interface as last read, which the namer has whatever the kernel made of its filter.
         var direction = direction
         var kernel = kernel
-        var namer = FlowNamer(localAddresses: host.addresses(interface), resolvers: host.resolvers(),
+        var namer = FlowNamer(localAddresses: addresses, resolvers: host.resolvers(),
                               hardwareAddress: direction.hardwareAddress, gatewayAtGroupAddress: direction.gatewayAtGroupAddress)
         // Every way out drops the namer, and with it the flows whose handshake was not read.
         defer {
@@ -266,6 +275,7 @@ final class Sniffer: @unchecked Sendable {
             if !events.isEmpty { onEvents(events) }
         }
         var lastInterfaceCheck = Date()
+        var lastAddressCheck = Date()
         var lastAddressRefresh = Date()
         var lastHardwareCheck = Date.distantPast
         var lastExpire = Date.distantPast
@@ -282,6 +292,7 @@ final class Sniffer: @unchecked Sendable {
                         namer.updateResolvers(host.resolvers())
                         lastAddressRefresh = Date()
                         Log.sniffer.debug("refreshed local addresses on an unknown packet")
+                        follow(capture, interface: interface, direction: &direction, kernel: &kernel, namer: &namer, readingGateway: false)
                     }
                     // A frame under this Mac's address from a hardware address that is not the
                     // interface's as last read: another host's, or this Mac's own after the
@@ -308,36 +319,44 @@ final class Sniffer: @unchecked Sendable {
                 namer.updateLocalAddresses(host.addresses(interface))
                 namer.updateResolvers(host.resolvers())
                 lastAddressRefresh = now
+                follow(capture, interface: interface, direction: &direction, kernel: &kernel, namer: &namer, readingGateway: false)
             }
-            if now.timeIntervalSince(lastInterfaceCheck) >= host.interfaceCheckEvery {
+            let interfaceCheckDue = now.timeIntervalSince(lastInterfaceCheck) >= host.interfaceCheckEvery
+            if interfaceCheckDue {
                 lastInterfaceCheck = now
                 if let current = host.primaryInterface(), current != interface {
                     Log.sniffer.info("default route moved to \(current, privacy: .public); reopening")
                     return .moved
                 }
-                follow(capture, interface: interface, direction: &direction, kernel: &kernel, namer: &namer, readingGateway: true)
+            }
+            if interfaceCheckDue || now.timeIntervalSince(lastAddressCheck) >= host.addressCheckEvery {
+                lastAddressCheck = now
                 // An address the interface has gained is this Mac's from here on; a packet
-                // sent from it tells sooner, a reply sent to it does not. It comes with a
-                // network whose resolvers the system names a moment later, and once the
-                // address is known no packet prompts a reading, so they are read each time.
-                // The address it had on the network before goes after two checks without it.
+                // sent from it tells sooner, a reply sent to it does not. The address it had
+                // on the network before goes after two checks without it.
                 namer.followLocalAddresses(host.addresses(interface))
-                namer.updateResolvers(host.resolvers())
+                follow(capture, interface: interface, direction: &direction, kernel: &kernel, namer: &namer, readingGateway: interfaceCheckDue)
+                // A new address comes with a network whose resolvers the system names a
+                // moment later, and once the address is known no packet prompts a reading,
+                // so they are read at each check of the interface.
+                if interfaceCheckDue { namer.updateResolvers(host.resolvers()) }
             }
         }
         return .stopped
     }
 
-    /// Brings the kernel filter and the namer to the interface's addresses as they are now. A
-    /// rotated private Wi-Fi address or a renumbered tunnel would make the filter class every
-    /// outbound packet as inbound and drop it. The gateway's hardware address is read again
-    /// only at a check of the interface: a packet can prompt the other call, and a host on the
-    /// network must not be able to prompt a reading of the neighbour table. The namer follows
+    /// Brings the kernel filter and the namer to the interface's hardware address as it is
+    /// now, and the filter to the namer's addresses: after every change to those, so that the
+    /// two tell direction alike. A rotated private Wi-Fi address or a renumbered tunnel would
+    /// make the filter class every outbound packet as inbound and drop it. The gateway's
+    /// hardware address is read again only at a check of the interface: a packet can prompt
+    /// this call, and a host on the network must not be able to prompt a reading of the
+    /// neighbour table. The namer follows
     /// the interface whether or not the kernel takes the new filter, and a filter the kernel
     /// refused, at the open or since, is given to it again here.
     private func follow(_ capture: any CaptureSource, interface: String, direction known: inout CaptureFilter.Direction, kernel: inout KernelFilter, namer: inout FlowNamer, readingGateway: Bool) {
         let atGroup = readingGateway ? gatewayAtGroupAddress(capture, interface: interface) : known.gatewayAtGroupAddress
-        let direction = direction(for: capture, interface: interface, gatewayAtGroupAddress: atGroup)
+        let direction = direction(for: capture, interface: interface, addresses: namer.localAddresses, gatewayAtGroupAddress: atGroup)
         if direction != known {
             Log.sniffer.notice("\(interface, privacy: .public) changed its addresses, or its gateway's; rebuilding the kernel filter")
             namer.updateHardwareAddress(direction.hardwareAddress, gatewayAtGroupAddress: direction.gatewayAtGroupAddress)
