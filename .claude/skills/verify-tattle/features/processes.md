@@ -232,7 +232,8 @@ Preconditions:
   the path and no `Signed by` or `Team`. An unsigned or ad hoc signed file renamed over a
   program read as that file's own state: at those commits only a file that names a signer
   was checked. An ad hoc signed file is checked since, by its code's hash, which is
-  unit-tested (`RunningCodeTests`) and not yet seen in the app.
+  unit-tested (`RunningCodeTests`) and not yet seen in the app; a process the kernel holds
+  no hash for, unsigned code included, reads as such a file's own state.
   Publishers' apps left untouched read as on `main`. Not seen in the app: a publisher's binary
   swapped in (every Developer ID binary on the test Mac reads `invalid signature` outside its
   bundle) and an app updated in place, both resting on

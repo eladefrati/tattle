@@ -110,6 +110,49 @@ final class RunningCodeTests: XCTestCase {
         XCTAssertEqual(cache.signature(of: pid, at: path)?.codeHash, CodeSignature.read(path: two).codeHash, "a process that has ended reads as its file")
     }
 
+    /// A universal file as the compiler leaves it: the linker signs the arm64 slice ad hoc and
+    /// leaves the x86_64 one unsigned. Run as x86_64, the process is unsigned code of a file
+    /// that reads ad hoc signed, and nothing has touched the file.
+    func testAnUntouchedUniversalFileRunAsItsUnsignedSliceReadsAsItsFile() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "tattle-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: "/usr/bin/cc"), "no compiler here")
+        func ran(_ tool: String, _ arguments: [String]) throws -> Bool {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: tool)
+            process.arguments = arguments
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            return waitForExit(process) && process.terminationStatus == 0
+        }
+        try XCTSkipUnless(try ran("/usr/bin/arch", ["-x86_64", "/usr/bin/true"]), "x86_64 code does not run here")
+        let source = folder.appending(path: "tool.c"), tool = folder.appending(path: "tool")
+        try Data("#include <unistd.h>\nint main(void) { sleep(600); return 0; }\n".utf8).write(to: source)
+        try XCTSkipUnless(try ran("/usr/bin/cc", ["-arch", "arm64", "-arch", "x86_64", "-o", tool.path, source.path]), "the compiler builds no universal file here")
+        let file = CodeSignature.read(path: tool.path)
+
+        let native = try ran("/usr/bin/arch", ["-arm64", "/usr/bin/true"]) ? ["-arm64"] : []
+        for architecture in native + ["-x86_64"] {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/arch")
+            process.arguments = [architecture, tool.path]
+            try process.run()
+            defer { if process.isRunning { kill(process.processIdentifier, SIGKILL) } }
+            let pid = process.processIdentifier
+            // arch replaces itself with the tool, which takes a moment under translation.
+            let deadline = Date().addingTimeInterval(30)
+            while ProcessTable.pidPath(pid).map({ URL(fileURLWithPath: $0).lastPathComponent }) != "tool", Date() < deadline { usleep(20_000) }
+            let path = try XCTUnwrap(ProcessTable.pidPath(pid))
+            XCTAssertEqual(URL(fileURLWithPath: path).lastPathComponent, "tool")
+
+            let reading = SignatureCache().reading(of: pid, at: path)
+            XCTAssertFalse(reading.differsFromFile, "\(architecture): the file is as it was when the process started")
+            XCTAssertEqual(reading.signature, file, architecture)
+            XCTAssertEqual(CodeIdentity.of(reading.signature, path: path), CodeIdentity.of(file, path: path), architecture)
+        }
+    }
+
     func testTheKernelSaysWhatAProcessRuns() throws {
         let own = try XCTUnwrap(RunningCode.state(of: getpid()))
         XCTAssertEqual(own.path, ProcessTable.pidPath(getpid()))
@@ -382,7 +425,9 @@ final class RunningCodeTests: XCTestCase {
         XCTAssertEqual(machine.signer(of: 7), other, "without the kernel's hash nothing says otherwise")
         XCTAssertEqual(machine.checks, 2)
         machine.code = RunningCode.State(path: machine.file.path, status: 1)
-        XCTAssertNil(machine.signer(of: 7), "unsigned code is not a signed file")
+        XCTAssertEqual(machine.signer(of: 7), other, "nor does unsigned code, for which the kernel holds no hash")
+        XCTAssertFalse(machine.cache.reading(of: 7, at: machine.file.path).differsFromFile)
+        XCTAssertEqual(machine.checks, 2)
         machine.ended = [7]
         XCTAssertEqual(machine.signer(of: 7), other, "a process that has ended reads as its file")
         XCTAssertEqual(machine.checks, 2)

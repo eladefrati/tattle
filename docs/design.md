@@ -63,8 +63,10 @@ macOS is asked for the running code by pid (`SecCodeCopyGuestWithAttributes`) an
 against the file (`SecCodeCheckValidity`), once per process, running code and version of the
 file. A file that names no signer and carries a code hash (ad hoc signed) is the process's
 code when the kernel holds that hash for the process; where the hashes differ the same check
-is made, since the process may run another slice of the file. Two unsigned files have
-nothing to tell them apart by.
+is made, since the process may run another slice of the file. Where the kernel holds no hash
+for the process the file is taken as its code: that is so of unsigned code, which the
+x86_64 slice of a universal file is when only the linker signed the file, in its arm64
+slice. Two unsigned files have nothing to tell them apart by.
 Where the lookup or the check fails, the file says nothing of the process, which shows
 no signer and takes no identity for the knowledge base from it: a program that renamed a
 signed file over its own path, and an app updated in place until it is started again. Its

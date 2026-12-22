@@ -102,7 +102,7 @@ final class SignatureCache: @unchecked Sendable {
     /// file: anywhere else a running program can rename a signed file over its own, and would
     /// read as its signer, or as the code an answer was kept for under that hash. An app
     /// updated in place fails the same way until it is started again. Two unsigned files have
-    /// nothing to tell them apart by.
+    /// nothing to tell them apart by, nor has unsigned code from a file that names no signer.
     func signature(of pid: Int32, at path: String) -> CodeSignature? { reading(of: pid, at: path).signature }
 
     func reading(of pid: Int32, at path: String) -> ProcessReading {
@@ -155,17 +155,19 @@ final class SignatureCache: @unchecked Sendable {
     private func runs(_ pid: Int32, _ entry: Entry, isSettled: Bool, at path: String) -> Runs? {
         guard let code = running(pid) else { return .itsFile }
         guard isSettled, code.path == path else { return nil }
-        // Unsigned code is not a file that names a signer or carries a code hash, and with no
-        // hash for it a check would be made every time.
-        if code.isUnsigned { return .anotherFile }
         // A file that names no signer has only its code's hash to lend: the kernel's hash for
         // the process says whether it is that code, and where it differs the check says
         // whether the process runs another slice of the file. Without the kernel's hash
-        // nothing says it is not.
+        // nothing says it is not, and the kernel holds none for unsigned code: a universal
+        // file as a compiler leaves it is signed in its arm64 slice alone, and its x86_64
+        // slice runs unsigned from the file as it is.
         if !entry.signature.namesSigner {
             guard let hash = code.hash else { return .itsFile }
             if hash.map({ String(format: "%02x", $0) }).joined() == entry.signature.codeHash { return .itsFile }
         }
+        // Unsigned code is not a file that names a signer, and with no hash for it a check
+        // would be made every time.
+        if code.isUnsigned { return .anotherFile }
         // Without the kernel's hash nothing says the code is the code last checked.
         if code.hash != nil, let kept = lock.withLock({ verdicts[pid] }), kept.code == code, kept.versions == entry.versions {
             return Runs(matches: kept.matches, code)
