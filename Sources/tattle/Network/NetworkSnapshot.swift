@@ -24,6 +24,9 @@ struct ConnectionOwner: Equatable, Sendable {
     var isForeignToApp = false
     /// What tells the process's code from another's of its name (`ProcessEntry.identity`).
     var identity: CodeIdentity?
+    /// The user the process runs as. A socket keeps the user that created it, and a process
+    /// of another user can hold it. Nil when the process was not read.
+    var uid: UInt32?
     /// When the process started, its command line and the hash of the code the kernel held
     /// for it, as they were when the owner was read: what tells that its pid has since become
     /// another process's, or runs another program from the same path (`unresolved`). Each is
@@ -121,7 +124,7 @@ struct ConnectionOwner: Equatable, Sendable {
             processName: entry.name, program: entry.program, path: entry.path, interpreter: entry.interpreter, app: app,
             signature: own, interpreterSignature: interpreter, appSignature: appSignature,
             isForeignToApp: app?.holdsForeign(entry.path, signed: interpreter ?? own, bundle: appSignature) ?? false,
-            identity: entry.identity(executable: signed),
+            identity: entry.identity(executable: signed), uid: entry.uid,
             started: entry.started, arguments: entry.arguments, codeHash: codeHash)
     }
 }
@@ -265,7 +268,7 @@ struct LiveConnection: Equatable, Sendable, Identifiable {
             facts.append(.signedBy(signature, as: label))
             if let team = signature.teamIdentifier { facts.append(Fact(name: teamLabel, value: team)) }
         }
-        facts.append(.runsAs(connection.uid))
+        facts.append(.runsAs(owner.uid ?? connection.uid))
         return facts
     }
 

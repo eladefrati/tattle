@@ -307,6 +307,20 @@ final class NetworkSnapshotTests: XCTestCase {
         XCTAssertTrue(told.isSuperset(of: ["Protocol", "Reach"]), "\(told)")
     }
 
+    /// A socket keeps the user that created it, and another user's process can hold it: a
+    /// login session's daemon runs as the user, on a socket root's listener accepted.
+    func testRunsAsIsTheProcesssUserNotTheSockets() {
+        var accepted = connection(700, "203.0.113.5")
+        accepted.uid = 0
+        let session = ProcessEntry(pid: 700, parentPid: 1, uid: 501, name: "sshd-session", path: "/usr/libexec/sshd-session", started: t0)
+        let owner = ConnectionOwner.resolve(pid: 700, in: [700: session], runningApp: { _ in nil }, responsible: { _ in nil }, signature: { _ in nil })
+        func runsAs(_ owner: ConnectionOwner) -> String? {
+            LiveConnection(connection: accepted, owner: owner, isNew: false).facts(now: t0).first { $0.name == "Runs as" }?.value
+        }
+        XCTAssertEqual(runsAs(owner), Fact.runsAs(501).value)
+        XCTAssertEqual(runsAs(.unknown), Fact.runsAs(0).value, "the socket's, for a process that could not be read")
+    }
+
     /// A process that set its own title is asked about, from its Network row, by the key its
     /// Processes row gives: the program alone. The row keeps the title.
     func testATitledProgramsConnectionsAreExplainedByItsProgram() throws {
