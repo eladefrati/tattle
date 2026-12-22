@@ -1,3 +1,4 @@
+import AppKit
 import GRDB
 import XCTest
 @testable import tattle
@@ -103,6 +104,27 @@ final class ConnectionStoreTests: XCTestCase {
         let next = try AppDatabase(at: url)
         XCTAssertEqual(try next.writer.read { try String.fetchOne($0, sql: "PRAGMA journal_mode") }, "wal")
         XCTAssertEqual(try ConnectionStore(database: next).count(), 1)
+    }
+
+    /// Until the database is closed, its latest changes can be in the log alone. When the app
+    /// quits they are folded into the file, which then holds them by itself.
+    @MainActor
+    func testQuittingFoldsTheLogIntoTheFile() throws {
+        let url = try historyFile()
+        /// The rows a copy of the file has without the log beside it.
+        func rowsInTheFileAlone() throws -> Int {
+            let copy = try historyFile()
+            try FileManager.default.copyItem(at: url, to: copy)
+            return try DatabaseQueue(path: copy.path).read { try ConnectionRecord.fetchCount($0) }
+        }
+        let state = try AppState(database: try AppDatabase(at: url), socketTable: { [] })
+        try state.connections.open(ConnectionRecord(connection(100, "17.1.1.1"), processName: "Safari"))
+        XCTAssertEqual(try rowsInTheFileAlone(), 0)
+
+        NotificationCenter.default.post(name: NSApplication.willTerminateNotification, object: nil)
+        XCTAssertEqual(try rowsInTheFileAlone(), 1)
+        withExtendedLifetime(state) {}
+        XCTAssertEqual(try ConnectionStore(database: AppDatabase(at: url)).count(), 1)
     }
 
     func testOpenCloseAndHistory() throws {

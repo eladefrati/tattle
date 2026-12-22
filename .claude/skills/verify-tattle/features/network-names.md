@@ -355,8 +355,8 @@ Preconditions:
   journal): the first launch switched it to WAL and ran `v8-connection-flow-index`, the rows
   kept, the index on its four columns, the lookup's plan on `connection_flow`, and a named
   connection's row `example.com | http`. `Quit Tattle` left 3.9 MB in `tattle.sqlite-wal` and
-  `tattle.sqlite` as it was at launch: the app does not close the database on quit, so the log
-  is not folded in at exit. The rest is from the first version of `c5cb5ec`, whose
+  `tattle.sqlite` as it was at launch: the app did not yet close the database on quit, so the
+  log was not folded in at exit. The rest is from the first version of `c5cb5ec`, whose
   index also listed `id`, a commit no longer in the history. Run `2026-11-10T105220`, with a copy of the release build's history
   (211,609 rows) in place of the dev copy's data: the first launch switched it to WAL and ran
   `v8-connection-flow-index`, 507 ms from process start to the startup log line against 296 ms

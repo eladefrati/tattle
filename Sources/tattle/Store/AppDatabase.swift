@@ -44,6 +44,12 @@ struct AppDatabase: Sendable {
         }
     }
 
+    /// Closes the file, which folds the write-ahead log into it unless another process has it
+    /// open. A read or a write after this throws.
+    func close() throws {
+        try writer.close()
+    }
+
     /// An in-memory database for tests.
     static func inMemory() throws -> AppDatabase {
         let queue = try DatabaseQueue()

@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Observation
 
 /// Everything that lives for the whole run: the database and what is built on it.
@@ -29,6 +29,7 @@ final class AppState {
     /// Deletes expired unconfirmed answers while the app runs, which can be weeks: a lookup
     /// ignores one, but until it is deleted its text stays in the database.
     private let pruning: Task<Void, Never>
+    private let database: AppDatabase
 
     /// The sampler and the network readings keep running with the panel closed, for the menu
     /// bar label and the history. The panel reads them through these, which do not touch the
@@ -40,6 +41,7 @@ final class AppState {
         database: AppDatabase, socketTable: @escaping @Sendable () throws -> [SocketEntry] = { try SocketTable.read() },
         pruneInterval: Duration = .seconds(3600)
     ) throws {
+        self.database = database
         rules = try RuleStore(database: database)
         connections = ConnectionStore(database: database)
         settings = try AppSettings(store: SettingsStore(database: database))
@@ -64,7 +66,21 @@ final class AppState {
                 }
             }
         }
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(appWillTerminate), name: NSApplication.willTerminateNotification, object: nil)
     }
 
     deinit { pruning.cancel() }
+
+    /// AppKit posts this on the main thread and exits once it returns. What writes to the
+    /// database stops first.
+    @objc private func appWillTerminate() {
+        network.stop()
+        pruning.cancel()
+        do {
+            try database.close()
+        } catch {
+            Log.app.error("closing the database at quit failed: \(error, privacy: .public)")
+        }
+    }
 }
