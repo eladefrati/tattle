@@ -391,12 +391,16 @@ Preconditions:
   the rest TCP to the router's port 53, one per window as the driver's `dig +tcp` is, and to
   the test Mac's port 22. That shows no difference for processes that live 47 ms or more, and nothing
   about ones that exit sooner.
-- Owners of processes that exit within a reading, simulated on the test Mac (debug build, not the app):
-  a helper connects to a loopback listener and exits 26 to 42 ms later; 20 ms after the accept
-  one reading is taken, with the helper's socket rewritten to a private address. The simulation
+- Owners of processes that exit within a reading, simulated (debug build, not the app):
+  a helper connects to a loopback listener and exits 26 to 42 ms later; at the accept the
+  flow's opened event is delivered as the sniffer delivers its events, and the reading the
+  observer makes for it is waited for, with the helper's socket rewritten to a private
+  address. The simulation
   is `QuickExitSimulationTests`, which runs only when `TATTLE_SIM_HELPER` names the helper built
   from `Tests/quick-exit-helper.c`; compare two revisions in copies of each (`git archive`),
-  alternating which runs first. Main had no reading seam at `45b8658`, so its side ran the same
+  alternating which runs first. The runs below, on the test Mac, are of the simulation as it
+  was before it delivered the event: it took one reading itself, 20 ms after the accept, so
+  they say nothing of when the observer reads. Main had no reading seam at `45b8658`, so its side ran the same
   test with that commit's reading (the socket table and the whole process list in one task,
   then `fold`) in place of `poll()`. The reading by owner is not detectably worse than that sweep. The runs, newest
   first, each against `45b8658`:

@@ -6,13 +6,19 @@ import XCTest
 /// How often the Network tab loses the owner of a connection whose process exits within
 /// milliseconds, which a change to its reading is judged by (`network-names.md` in the
 /// verify-tattle skill). A helper (`Tests/quick-exit-helper.c`) connects to a loopback listener
-/// and exits a set time later. The accept stands in for the sniffer seeing the opening, and one
-/// reading is taken the prompt poll's delay after it, with the helper's socket made to look like a
+/// and exits a set time later. The accept stands in for the sniffer seeing the opening: the
+/// flow's opened event is delivered as the sniffer delivers its events, and the reading the
+/// observer makes for it is waited for, with the helper's socket made to look like a
 /// connection on the local network. Prints, for each lifetime, how many of the helper's rows read
 /// `pid <n>`, were named without a path (the helper exited after its record was taken, so only
-/// the kernel's name for it was read), read `unknown process`, were named, or were missing; it
+/// the kernel's name for it was read), read `unknown process`, were named, or were missing (the
+/// socket had closed by the reading), and how long after the event the rows were there; it
 /// asserts nothing about them, since the counts depend on the machine and its load. Runs only when `TATTLE_SIM_HELPER` names the built helper;
-/// `TATTLE_SIM_RUNS` sets the runs per lifetime (20) and `TATTLE_SIM_LABEL` the printed label.
+/// `TATTLE_SIM_RUNS` sets the runs per lifetime (20), `TATTLE_SIM_LIFETIMES` the lifetimes in
+/// milliseconds, separated by commas (26,29,32,35,38,42), and `TATTLE_SIM_LABEL` the printed label.
+/// With `TATTLE_SIM_SECOND` set to a number of milliseconds, each run first starts a helper that
+/// outlives it, delivers its event and waits that long, so the helper counted is a later flow of
+/// a burst, opening after the observer has begun on the first.
 final class QuickExitSimulationTests: XCTestCase {
     @MainActor
     func testOwnersOfProcessesThatExitQuickly() async throws {
@@ -22,6 +28,8 @@ final class QuickExitSimulationTests: XCTestCase {
         }
         let runs = Int(environment["TATTLE_SIM_RUNS"] ?? "") ?? 20
         let label = environment["TATTLE_SIM_LABEL"] ?? "this build"
+        let lifetimes = environment["TATTLE_SIM_LIFETIMES"].map { $0.split(separator: ",").compactMap { Int($0) } } ?? [26, 29, 32, 35, 38, 42]
+        let secondAfter = environment["TATTLE_SIM_SECOND"].flatMap { Int($0) }
 
         let listener = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         defer { Darwin.close(listener) }
@@ -36,32 +44,74 @@ final class QuickExitSimulationTests: XCTestCase {
         let port = UInt16(bigEndian: address.sin_port)
 
         let database = try AppDatabase.inMemory()
+        // A sniffer with no interface to capture on opens nothing; its events are the ones
+        // delivered here.
+        var deliver: (@Sendable ([FlowEvent]) -> Void)?
         let observer = NetworkObserver(store: ConnectionStore(database: database), rules: try RuleStore(database: database),
                                        settings: try AppSettings(store: SettingsStore(database: database)),
-                                       socketTable: { Self.onLocalNetwork(try SocketTable.read(), port: port) })
-        // The first reading takes every socket as already open; the second settles the rest.
+                                       socketTable: { Self.onLocalNetwork(try SocketTable.read(), port: port) },
+                                       sniffer: { onEvents, onStatus in
+                                           deliver = onEvents
+                                           return Sniffer(open: { _ in throw CaptureError.open(errno: EACCES) }, host: Sniffer.Host(primaryInterface: { nil }),
+                                                          onEvents: onEvents, onStatus: onStatus)
+                                       })
+        // No reading on a timer: only those the openings start.
+        observer.start(every: .seconds(86400))
+        defer { observer.stop() }
+        let opened = try XCTUnwrap(deliver)
+        // The first reading, which starting begins, takes every socket as already open and
+        // reads all their owners; a reading asked for while it runs is put off until it ends.
+        // So wait for it, then for one begun after it, which settles the rest.
+        let ready = Date().addingTimeInterval(120)
+        while observer.snapshot == nil, Date() < ready { try await Task.sleep(for: .milliseconds(5)) }
+        let first = try XCTUnwrap(observer.snapshot?.takenAt, "the first reading did not end in two minutes")
+        while observer.snapshot?.takenAt == first, Date() < ready {
+            await observer.poll()
+            try await Task.sleep(for: .milliseconds(5))
+        }
         await observer.poll()
-        await observer.poll()
-        for lifetime in [26, 29, 32, 35, 38, 42] {
+        for lifetime in lifetimes {
             var exited = 0, pathless = 0, unknown = 0, named = 0, missing = 0, failed = 0
-            for _ in 0..<runs {
+            var waits: [Double] = []
+            /// Starts a helper, takes its connection and delivers its opened event.
+            func open(lifetime: Int) -> (pid: pid_t, connection: Int32)? {
                 var pid: pid_t = 0
                 let argv = [strdup(helper), strdup(String(port)), strdup(String(lifetime)), nil]
                 defer { argv.forEach { free($0) } }
-                guard posix_spawn(&pid, helper, nil, nil, argv, environ) == 0 else {
-                    failed += 1
-                    continue
-                }
+                guard posix_spawn(&pid, helper, nil, nil, argv, environ) == 0 else { return nil }
                 var waiting = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
                 guard Darwin.poll(&waiting, 1, 2000) == 1 else {
-                    failed += 1
                     waitpid(pid, nil, 0)
+                    return nil
+                }
+                var peer = sockaddr_in()
+                var peerSize = socklen_t(MemoryLayout<sockaddr_in>.size)
+                let connection = withUnsafeMutablePointer(to: &peer) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.accept(listener, $0, &peerSize) } }
+                opened([FlowEvent(key: FlowKey(proto: .tcp, localPort: UInt16(bigEndian: peer.sin_port), remote: IPAddress(bytes: [10, 99, 0, 1]), remotePort: port),
+                                  kind: .opened)])
+                return (pid, connection)
+            }
+            for _ in 0..<runs {
+                let first = secondAfter == nil ? nil : open(lifetime: 300)
+                defer {
+                    if let first {
+                        Darwin.close(first.connection)
+                        waitpid(first.pid, nil, 0)
+                    }
+                }
+                if let secondAfter { try await Task.sleep(for: .milliseconds(secondAfter)) }
+                guard let (pid, connection) = open(lifetime: lifetime) else {
+                    failed += 1
                     continue
                 }
-                let connection = Darwin.accept(listener, nil, nil)
-                try await Task.sleep(for: NetworkObserver.promptPollDelay)
-                await observer.poll()
+                // The reading the event starts shows the helper's row, if any reading does.
+                let delivered = Date()
+                let deadline = delivered.addingTimeInterval(0.25)
+                while observer.snapshot?.connections.contains(where: { $0.connection.pid == pid }) != true, Date() < deadline {
+                    try await Task.sleep(for: .milliseconds(1))
+                }
                 if let owner = observer.snapshot?.connections.first(where: { $0.connection.pid == pid })?.owner {
+                    waits.append(Date().timeIntervalSince(delivered) * 1000)
                     if owner == .unknown {
                         unknown += 1
                     } else if owner.processName == "pid \(pid)" {
@@ -80,7 +130,9 @@ final class QuickExitSimulationTests: XCTestCase {
                 if status != 0 { failed += 1 }
                 try await Task.sleep(for: .milliseconds(30))
             }
-            print("SIM \(label) lifetime \(lifetime) ms: runs \(runs), pid-N \(exited), no path \(pathless), unknown \(unknown), named \(named), missing \(missing), helper failures \(failed)")
+            waits.sort()
+            let row = waits.isEmpty ? "none" : String(format: "%.0f to %.0f ms, median %.0f", waits[0], waits[waits.count - 1], waits[waits.count / 2])
+            print("SIM \(label) lifetime \(lifetime) ms: runs \(runs), pid-N \(exited), no path \(pathless), unknown \(unknown), named \(named), missing \(missing), helper failures \(failed), row after \(row)")
         }
     }
 
