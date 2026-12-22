@@ -183,6 +183,17 @@ final class RedactorTests: XCTestCase {
         XCTAssertEqual(cut("/Users/username/dev//Users/Shared"), "<home>/<folders>/Shared", "no account")
         XCTAssertEqual(cut("/Volumes//Users/someone"), "/Volumes/<volume>/<other-user>", "the disk is called Users, or the path starts again")
         XCTAssertEqual(cut("/System//Volumes/Spare/Users/other/dev/x"), "/System/Volumes/<volume>/Users/<other-user>/<folders>/x")
+        // A path that starts where software is installed and leaves it by ".." is cut where it
+        // leads. The passes over text do not read a name straight after a dot.
+        XCTAssertEqual(cut("/Applications/../Users/other/dev/acme/x"), "/Users/<other-user>/<folders>/x")
+        XCTAssertEqual(redactor.redact([.path("/Applications/../Users/other/dev/acme/x")], as: .launchItem), "/Users/<other-user>/<folders>/x")
+        XCTAssertEqual(cut("/usr/local/../../Users/other"), "/Users/<other-user>")
+        XCTAssertEqual(cut("/opt/../../Users/username/dev/acme/x"), "<home>/<folders>/x", "nothing is above the top")
+        XCTAssertEqual(cut("/Library/.././Volumes/Spare Disk//Client/x"), "/Volumes/<volume>/<folders>/x")
+        XCTAssertEqual(cut("/System/Volumes/Data/../../../Users/other/dev/acme/x"), "/Users/<other-user>/<folders>/x")
+        XCTAssertEqual(cut("/Applications/../Users/other/mnt//Volumes/ClientNAS"), "/Users/<other-user>/<folders>/Volumes/<volume>", "still read as it is written")
+        XCTAssertEqual(cut("/Applications/../opt/acme/bin/tool"), "/Applications/../opt/acme/bin/tool", "where software is installed")
+        XCTAssertEqual(cut("/Users/other/a/../../../opt/acme/tool"), "/Users/<other-user>/<folders>/tool", "under an account as it is written")
         // The home further in, on a disk mounted in a folder.
         XCTAssertEqual(cut("/Users/username/mnt/Volumes/Spare/Users/username/Volumes/ClientNAS"), "<home>/<folders>/Volumes/<volume>")
 

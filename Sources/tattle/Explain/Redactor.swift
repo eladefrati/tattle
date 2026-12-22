@@ -150,17 +150,30 @@ struct Redactor: Sendable {
     /// is where software is installed and goes out whole.
     ///
     /// The path's parts are the file system's: a repeated or a trailing slash and a "." part
-    /// name nothing.
+    /// name nothing. A ".." part is followed only where the path would go out whole with it
+    /// read as a folder's name: "/Applications/../Users/other/dev/x" is in an account.
     func cut(path: String) -> String {
         guard path.hasPrefix("/") else { return path }
+        let parts = path.split(separator: "/").filter { $0 != "." }
+        if let cut = cut(path, readAs: parts) { return cut }
+        guard parts.contains("..") else { return path }
+        var followed: [Substring] = []
+        for part in parts {
+            if part == ".." { _ = followed.popLast() } else { followed.append(part) }
+        }
+        return cut(path, readAs: followed) ?? path
+    }
+
+    /// The path cut, read as going through `parts`, each one a piece of `path`. Nil where that
+    /// is where software is installed.
+    private func cut(_ path: String, readAs parts: [Substring]) -> String? {
         let same = { (a: String, b: String) in a.caseInsensitiveCompare(b) == .orderedSame }
         let homeParts = home.split(separator: "/").map(String.init)
-        let written = path.split(separator: "/").filter { $0 != "." }
-        let all = written.map(String.init)
+        let all = parts.map(String.init)
         var rest = all[...]
         // The path up to one of its parts, as it is written and as the file system reads it.
         func leads(to index: Int) -> [String] {
-            [String(path[..<written[index].startIndex]), "/" + all[..<index].map { $0 + "/" }.joined()]
+            [String(path[..<parts[index].startIndex]), "/" + all[..<index].map { $0 + "/" }.joined()]
         }
         // Whether the path goes on through the home folder, in any case, as APFS reads a path.
         func dropHome() -> Bool {
@@ -195,7 +208,7 @@ struct Redactor: Sendable {
                 rest = rest.dropFirst(2)
                 isAccount = true
             } else if !isPersonal {
-                return path
+                return nil
             }
         }
         var kept: [String] = []
