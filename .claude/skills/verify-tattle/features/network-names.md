@@ -34,7 +34,12 @@ there is no name. History keeps the outcome: `name` and `nameSource` (`sni`, `qu
   by`; one of Apple's developer tools reads `Signed by unnamed code`. History keeps both, in
   `signer` and `appSigner`. A row whose connections have different signers names none. A
   process that replaces itself with another program is read again for its next connections,
-  even when that program then deletes its file.
+  even when that program then deletes its file, or runs from the same path: another script
+  under the same interpreter, told by the command line (the user's own processes only; a
+  program that only sets or changes its title is not read again, but an interpreter that ran
+  a script and then shows a title is, once), or another file put at the path, told by the
+  kernel's hash of the code (signed code only). So is a pid given to another process, told by
+  when it started.
 - `net-foreign`: a file in an app's bundle that the app's signer did not sign keeps the row
   from naming that signer and from holding any answer given for the app; what the app only
   launches does not. A row whose reading names no signer (`ad hoc signed`, `unsigned`) keeps
@@ -155,6 +160,9 @@ Preconditions:
   in place of `nc`, where `dropper` is your own program that unlinks `argv[0]`, then connects
   and sleeps. The same query: one pid, `exec.sh | script, not signed | 18095` and `dropper | |
   18096`, with no signer. Row `dropper, 1 on this network, 1`, with no signer either.
+- **One that keeps its executable.** The same agent with `exec /bin/bash <dir>/next.sh $1` in
+  place of `nc`, where `next.sh` does `exec 3<>/dev/tcp/$1/18096; sleep 300`. The same query:
+  one pid, `exec.sh | script, not signed | 18095` and `next.sh | script, not signed | 18096`.
 
 - **A connection's direction.** With the broker. `$V connect named`, then its row: detail
   headed `<terminal> to example.com`, with `Destination` and `First contact`. A row open since
@@ -446,6 +454,9 @@ Preconditions:
 - A row whose connections differ, a file put in a bundle and a process that replaces itself
   proven 2026-11-08 on the test Mac, dev copy at `5c51a9e`, run `2026-11-08T122412`; the bundle's own
   executable in run `2026-11-08T122957`. Copied to `build/verify/runs/test-mac-2026-11-08/`.
+- Not driven in the app: a process that replaces itself and keeps its executable, a file
+  replaced at its path and started again, and a pid given to another process. They rest on
+  `NetworkSnapshotTests` (`testAnOwnerIsReadAgainWhenItsPid...`).
 - A process whose new program deletes its file proven 2026-11-08 on the test Mac, dev copy at
   `b35ef02`, run `2026-11-08T141229`, copied to `build/verify/runs/test-mac-2026-11-08/`.
 - The three known connections after the review fixes of 2026-11-10, proven that day on the

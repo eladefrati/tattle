@@ -1,4 +1,5 @@
 import GRDB
+import os
 import XCTest
 @testable import tattle
 
@@ -262,13 +263,19 @@ final class NetworkSnapshotTests: XCTestCase {
         XCTAssertNil(owner(811).groupIdentity)
     }
 
+    /// What a pid runs now, by the answers given; the rest cannot be read.
+    private func running(executable: @escaping @Sendable (Int32) -> String? = { _ in nil },
+                         commandName: @escaping @Sendable (Int32) -> String? = { _ in nil }) -> RunningProcesses {
+        RunningProcesses(executable: executable, commandName: commandName, started: { _ in nil }, arguments: { _, _ in nil }, codeHash: { _ in nil })
+    }
+
     /// A process that replaces itself with another program keeps its pid: the connections it
     /// opens next are the new program's. One whose path cannot be read is left as it is.
     func testAnOwnerIsReadAgainWhenItsPidRunsAnotherExecutable() {
         let owners: [Int32: ConnectionOwner] = [1: ConnectionOwner(processName: "a", path: "/x/a"), 2: ConnectionOwner(processName: "b", path: "/x/b"),
                                                 3: ConnectionOwner(processName: "c", path: "/x/c")]
         let running: [Int32: String] = [1: "/x/new", 2: "/x/b", 4: "/x/d"]
-        XCTAssertEqual(ConnectionOwner.unresolved(opened: [1, 2, 3, 4], known: owners, executable: { running[$0] }, commandName: { _ in nil }), [1, 4])
+        XCTAssertEqual(ConnectionOwner.unresolved(opened: [1, 2, 3, 4], known: owners, running: self.running(executable: { running[$0] })), [1, 4])
     }
 
     /// A program whose file is gone has no path, and neither has a tool upgraded in place or a
@@ -282,7 +289,7 @@ final class NetworkSnapshotTests: XCTestCase {
             5: ConnectionOwner(processName: "long", path: "/x/a-very-long-executable-name"),
         ]
         let names: [Int32: String] = [1: "dropper", 2: "tool", 4: "dropper", 5: "a-very-long-exec"]
-        XCTAssertEqual(ConnectionOwner.unresolved(opened: [1, 2, 3, 4, 5], known: owners, executable: { _ in nil }, commandName: { names[$0] }), [1])
+        XCTAssertEqual(ConnectionOwner.unresolved(opened: [1, 2, 3, 4, 5], known: owners, running: running(commandName: { names[$0] })), [1])
     }
 
     /// A host's answer is shown on every connection to that host, so the model is told about
@@ -434,6 +441,7 @@ final class NetworkSnapshotTests: XCTestCase {
         private var tableReads = 0
         private var tablesBeingRead = 0
         private var mostTablesAtOnce = 0
+        private var codeHashes: [Int32: Data] = [:]
 
         init(_ processes: [ProcessEntry], unreadable: Bool = false) {
             self.processes = Dictionary(processes.map { ($0.pid, $0) }, uniquingKeysWith: { a, _ in a })
@@ -441,6 +449,11 @@ final class NetworkSnapshotTests: XCTestCase {
         }
 
         func start(_ entries: [ProcessEntry]) { lock.withLock { entries.forEach { processes[$0.pid] = $0 } } }
+
+        /// The hash of the code the kernel holds for a process.
+        func setCodeHash(_ hash: Data, of pid: Int32) { lock.withLock { codeHashes[pid] = hash } }
+
+        func codeHash(of pid: Int32) -> Data? { lock.withLock { codeHashes[pid] } }
 
         func endWhenTaken(_ pid: Int32, ending pids: [Int32]) { lock.withLock { endingWhenTaken[pid] = pids } }
 
@@ -506,19 +519,21 @@ final class NetworkSnapshotTests: XCTestCase {
         /// whose file is gone, named as the kernel names it.
         var running: RunningProcesses {
             RunningProcesses(executable: { pid in self.lock.withLock { self.processes[pid]?.path } },
-                             commandName: { pid in self.lock.withLock { self.processes[pid]?.name } })
+                             commandName: { pid in self.lock.withLock { self.processes[pid]?.name } },
+                             started: { pid in self.lock.withLock { self.processes[pid]?.started } },
+                             arguments: { pid, _ in self.lock.withLock { self.processes[pid]?.arguments } },
+                             codeHash: { pid in self.codeHash(of: pid) })
         }
     }
 
     @MainActor
-    private func observer(in world: World, database: AppDatabase? = nil, running: RunningProcesses = .kernel,
-                          signature: @escaping @Sendable (String) -> CodeSignature? = { _ in nil }) throws -> NetworkObserver {
+    private func observer(in world: World, database: AppDatabase? = nil, signature: @escaping @Sendable (String) -> CodeSignature? = { _ in nil }) throws -> NetworkObserver {
         let database = try database ?? AppDatabase.inMemory()
         return NetworkObserver(store: ConnectionStore(database: database), rules: try RuleStore(database: database),
                                settings: try AppSettings(store: SettingsStore(database: database)),
                                socketTable: { world.readTable() },
                                processRecords: { world.records() },
-                               running: running, signature: signature)
+                               running: world.running, signature: signature)
     }
 
     private func socket(_ pid: Int32, localPort: UInt16) -> SocketEntry {
@@ -598,7 +613,7 @@ final class NetworkSnapshotTests: XCTestCase {
     @MainActor
     func testAnOwnerThatStartedAProgramWhoseFileIsGoneIsReadAgain() async throws {
         let world = World([entry(9_000_071, 1, "/bin/bash")])
-        let observer = try observer(in: world, running: world.running)
+        let observer = try observer(in: world)
         world.table = [socket(9_000_071, localPort: 40000)]
         await observer.poll()
         XCTAssertEqual(observer.snapshot?.connections.first?.owner.processName, "bash")
@@ -609,6 +624,131 @@ final class NetworkSnapshotTests: XCTestCase {
         let owners = Dictionary((observer.snapshot?.connections ?? []).map { ($0.connection.localPort, $0.owner) }, uniquingKeysWith: { a, _ in a })
         XCTAssertEqual(owners[40001]?.processName, "dropper", "the connection it opens next is the new program's")
         XCTAssertEqual(owners[40000]?.processName, "bash", "the one it had keeps who opened it")
+    }
+
+    @MainActor
+    private func ownersByLocalPort(_ observer: NetworkObserver) -> [UInt16: ConnectionOwner] {
+        Dictionary((observer.snapshot?.connections ?? []).map { ($0.connection.localPort, $0.owner) }, uniquingKeysWith: { a, _ in a })
+    }
+
+    /// A pid is given again once its process is gone, and the next process can run the same
+    /// program for another app: when it started tells the two apart.
+    @MainActor
+    func testAnOwnerIsReadAgainWhenItsPidIsAnotherProcessRunningTheSameProgram() async throws {
+        let world = World([entry(9_000_081, 9_000_082, "/x/helper"), entry(9_000_082, 1, "/Applications/Slack.app/Contents/MacOS/Slack")])
+        let observer = try observer(in: world)
+        world.table = [socket(9_000_081, localPort: 40000)]
+        await observer.poll()
+        XCTAssertEqual(ownersByLocalPort(observer)[40000]?.app?.name, "Slack")
+
+        var next = entry(9_000_081, 9_000_083, "/x/helper")
+        next.started = t0 + 60
+        world.start([next, entry(9_000_083, 1, "/Applications/Zoom.app/Contents/MacOS/Zoom")])
+        world.table = [socket(9_000_081, localPort: 40000), socket(9_000_081, localPort: 40001)]
+        await observer.poll()
+        XCTAssertEqual(ownersByLocalPort(observer)[40001]?.app?.name, "Zoom", "the later process's connection is its own app's")
+        XCTAssertEqual(ownersByLocalPort(observer)[40000]?.app?.name, "Slack", "the earlier one's keeps who opened it")
+    }
+
+    /// A process that replaces itself can keep its executable, as a shell that goes on to run
+    /// another script does: its command line tells what it runs now.
+    @MainActor
+    func testAnOwnerIsReadAgainWhenItsPidRunsAnotherScriptWithTheSameExecutable() async throws {
+        let world = World([listed(9_000_091, 1, "/bin/bash", ["/bin/bash", "/x/a.sh"])])
+        let observer = try observer(in: world)
+        world.table = [socket(9_000_091, localPort: 40000)]
+        await observer.poll()
+        XCTAssertEqual(ownersByLocalPort(observer)[40000]?.processName, "a.sh")
+
+        world.start([listed(9_000_091, 1, "/bin/bash", ["/bin/bash", "/x/b.sh"])])
+        world.table = [socket(9_000_091, localPort: 40000), socket(9_000_091, localPort: 40001)]
+        await observer.poll()
+        XCTAssertEqual(ownersByLocalPort(observer)[40001]?.processName, "b.sh", "the connection it opens next is the new script's")
+        XCTAssertEqual(ownersByLocalPort(observer)[40000]?.processName, "a.sh")
+    }
+
+    /// A process that sets its own title changes its command line and runs what it ran: its
+    /// connections stay its row's, under the name they were first read with.
+    @MainActor
+    func testAnOwnerWhoseProcessOnlyChangedItsTitleIsNotReadAgain() async throws {
+        let pid: Int32 = 9_000_141
+        let world = World([listed(pid, 1, "/opt/pg/bin/postgres", ["/opt/pg/bin/postgres", "-D", "/data"])])
+        let observer = try observer(in: world)
+        world.table = [socket(pid, localPort: 40000)]
+        await observer.poll()
+        for (port, title) in [(UInt16(40001), "postgres: appuser payroll idle"), (40002, "postgres: appuser payroll SELECT")] {
+            world.start([listed(pid, 1, "/opt/pg/bin/postgres", [title, ""])])
+            world.table.append(socket(pid, localPort: port))
+            await observer.poll()
+        }
+        XCTAssertEqual(observer.snapshot?.groups.map(\.name), ["postgres"], "one row")
+        XCTAssertEqual(world.readPids, [pid], "read once")
+    }
+
+    /// An interpreter's title could be another script's, so one that ran a script and then
+    /// shows a title is read again, and its later connections go by the title.
+    @MainActor
+    func testAnOwnerThatRanAScriptAndNowShowsATitleIsReadAgain() async throws {
+        let pid: Int32 = 9_000_151
+        let world = World([listed(pid, 1, "/opt/bin/node", ["/opt/bin/node", "/x/app.js"])])
+        let observer = try observer(in: world)
+        world.table = [socket(pid, localPort: 40000)]
+        await observer.poll()
+        world.start([listed(pid, 1, "/opt/bin/node", ["app worker", ""])])
+        world.table.append(socket(pid, localPort: 40001))
+        await observer.poll()
+        XCTAssertEqual(ownersByLocalPort(observer)[40000]?.processName, "app.js")
+        XCTAssertEqual(ownersByLocalPort(observer)[40001]?.processName, "app worker")
+    }
+
+    /// What the kernel says of a process that goes on running its program is the same from
+    /// one reading to the next: its start time, its command line and the hash of its code.
+    @MainActor
+    func testTheKernelsAnswersForAProcessStillRunningItsProgramDoNotReadItAgain() async throws {
+        let me = getpid()
+        let path = try XCTUnwrap(ProcessTable.pidPath(me))
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        let world = World([])
+        let database = try AppDatabase.inMemory()
+        let observer = NetworkObserver(store: ConnectionStore(database: database), rules: try RuleStore(database: database),
+                                       settings: try AppSettings(store: SettingsStore(database: database)),
+                                       socketTable: { world.readTable() },
+                                       signature: { file in
+                                           if file == path { reads.withLock { $0 += 1 } }
+                                           return nil
+                                       })
+        world.table = [socket(me, localPort: 40000)]
+        await observer.poll()
+        let first = reads.withLock { $0 }
+        XCTAssertGreaterThan(first, 0, "this process's own file is read for its owner")
+        XCTAssertNotNil(observer.snapshot?.connections.first?.owner.started)
+        XCTAssertNotNil(observer.snapshot?.connections.first?.owner.arguments)
+
+        world.table.append(socket(me, localPort: 40001))
+        await observer.poll()
+        XCTAssertEqual(observer.snapshot?.connections.count, 2)
+        XCTAssertEqual(reads.withLock { $0 }, first, "and not again for its next connection")
+    }
+
+    /// A file replaced at its path and started again by the process that ran it keeps the pid,
+    /// the path and the command line: the kernel's hash of the code it runs tells.
+    @MainActor
+    func testAnOwnerIsReadAgainWhenItsPidRunsAnotherFileFromTheSamePath() async throws {
+        let pid: Int32 = 9_000_101
+        let world = World([listed(pid, 1, "/x/tool", ["/x/tool"])])
+        world.setCodeHash(Data([1]), of: pid)
+        let observer = try observer(in: world, signature: { _ in
+            CodeSignature(signer: .developerID(name: world.codeHash(of: pid) == Data([1]) ? "First" : "Second"))
+        })
+        world.table = [socket(pid, localPort: 40000)]
+        await observer.poll()
+        XCTAssertEqual(ownersByLocalPort(observer)[40000]?.signature?.summary, "First")
+
+        world.setCodeHash(Data([2]), of: pid)
+        world.table = [socket(pid, localPort: 40000), socket(pid, localPort: 40001)]
+        await observer.poll()
+        XCTAssertEqual(ownersByLocalPort(observer)[40001]?.signature?.summary, "Second", "the connection it opens next is the new file's")
+        XCTAssertEqual(ownersByLocalPort(observer)[40000]?.signature?.summary, "First")
     }
 
     @MainActor

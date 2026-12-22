@@ -192,8 +192,18 @@ struct RunningProcesses: Sendable {
     var executable: @Sendable (Int32) -> String?
     /// The kernel's name for the pid's process. Nil when it has exited.
     var commandName: @Sendable (Int32) -> String?
+    /// When the pid's process started (`ProcessTable.started`). Nil when it has exited.
+    var started: @Sendable (Int32) -> Date?
+    /// The process's command line, readable for the user's own processes only, with the
+    /// buffer the caller keeps from one call to the next (`ProcessTable.arguments`).
+    var arguments: @Sendable (Int32, inout [UInt8]) -> [String]?
+    /// The hash of the code the kernel holds for the process (`RunningCode.State.hash`). Nil
+    /// for unsigned code, and for a process the kernel will not describe.
+    var codeHash: @Sendable (Int32) -> Data?
 
-    static let kernel = RunningProcesses(executable: { ProcessTable.pidPath($0) }, commandName: { ProcessTable.commandName($0) })
+    static let kernel = RunningProcesses(
+        executable: { ProcessTable.pidPath($0) }, commandName: { ProcessTable.commandName($0) }, started: { ProcessTable.started($0) },
+        arguments: { ProcessTable.arguments(pid: $0, scratch: &$1) }, codeHash: { RunningCode.state(of: $0)?.hash })
 }
 
 /// Reads every process without privileges. The list, parent, user and start time come

@@ -304,36 +304,40 @@ final class NetworkObserver {
 
     /// Reads the socket table and, in the same moment, the lines of the owners to resolve: a
     /// process can exit within milliseconds of opening a connection, so its line is read before
-    /// the main actor or any signature read can hold it up.
+    /// the main actor or any signature read can hold it up. The kernel's hash of each one's
+    /// code is read before its line: a process that replaces itself in between then keeps a
+    /// hash that is not its owner's, and is read again at its next connection.
     private func read() async {
         let now = Date()
         // Readings never overlap, so the tracker and the owners are as the fold will find them.
         let (socketTable, processRecords, running, tracker) = (socketTable, processRecords, running, tracker)
         let owners = owners.filter { ownersToReadAgain[$0.key] == nil }
-        let reading: (entries: [SocketEntry], unresolved: Set<Int32>, lines: ProcessLines?)
+        let reading: (entries: [SocketEntry], unresolved: Set<Int32>, codeHashes: [Int32: Data], lines: ProcessLines?)
         do {
             reading = try await Task.detached(priority: .utility) {
                 let entries = try socketTable()
                 let opened = tracker.openingPids(entries)
-                guard !opened.isEmpty else { return (entries, [], ProcessLines()) }
+                guard !opened.isEmpty else { return (entries, [], [:], ProcessLines()) }
                 let records = processRecords()
-                let unresolved = ConnectionOwner.unresolved(opened: opened, known: owners, executable: running.executable, commandName: running.commandName)
-                return (entries, unresolved, records?.lines(unresolved))
+                let unresolved = ConnectionOwner.unresolved(opened: opened, known: owners, running: running)
+                var codeHashes: [Int32: Data] = [:]
+                for pid in unresolved { codeHashes[pid] = running.codeHash(pid) }
+                return (entries, unresolved, codeHashes, records?.lines(unresolved))
             }.value
         } catch {
             self.error = String(describing: error)
             return
         }
-        await fold(entries: reading.entries, unresolved: reading.unresolved, lines: reading.lines, now: now)
+        await fold(entries: reading.entries, unresolved: reading.unresolved, codeHashes: reading.codeHashes, lines: reading.lines, now: now)
     }
 
     /// Takes one reading of the table into the tracker, the history and the snapshot.
-    private func fold(entries: [SocketEntry], unresolved: Set<Int32>, lines: ProcessLines?, now: Date) async {
+    private func fold(entries: [SocketEntry], unresolved: Set<Int32>, codeHashes: [Int32: Data], lines: ProcessLines?, now: Date) async {
         let changes = tracker.update(entries: entries, at: now, outboundSeen: { names.openingSeen($0, at: now) })
 
-        // Owners are resolved once per pid and executable, off the main thread, from the lines
-        // read with the table. A pid whose connections all closed is forgotten so a reused pid
-        // is resolved afresh. An owner that rests on a reading that was not settled is the owner
+        // Owners are resolved once per process and program (`ConnectionOwner.unresolved`), off
+        // the main thread, from the lines read with the table. A pid whose connections all
+        // closed is forgotten. An owner that rests on a reading that was not settled is the owner
         // of the connections opening now, and is read again for the next, a few times at most.
         if !unresolved.isEmpty {
             let (signature, executable, readAgain, readings) = (signature, executable, ownersToReadAgain, Self.ownerReadings)
@@ -355,7 +359,7 @@ final class NetworkObserver {
                     result[pid] = ConnectionOwner.resolve(
                         pid: pid, in: lines.entries,
                         runningApp: { NSRunningApplication(processIdentifier: $0)?.bundleURL?.path },
-                        responsible: { lines.responsible[$0] },
+                        responsible: { lines.responsible[$0] }, codeHash: codeHashes[pid],
                         executable: { process, path in
                             let reading = executable(process, path)
                             if !reading.isSettled { isSettled = false }

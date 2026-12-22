@@ -24,6 +24,13 @@ struct ConnectionOwner: Equatable, Sendable {
     var isForeignToApp = false
     /// What tells the process's code from another's of its name (`ProcessEntry.identity`).
     var identity: CodeIdentity?
+    /// When the process started, its command line and the hash of the code the kernel held
+    /// for it, as they were when the owner was read: what tells that its pid has since become
+    /// another process's, or runs another program from the same path (`unresolved`). Each is
+    /// nil where it could not be read.
+    var started: Date?
+    var arguments: [String]?
+    var codeHash: Data?
 
     /// The app when there is one, else the process: what the row is filed under.
     var displayName: String { app?.name ?? processName }
@@ -47,26 +54,53 @@ struct ConnectionOwner: Equatable, Sendable {
 
     static let unknown = ConnectionOwner(processName: "unknown process")
 
-    /// The pids among `opened` whose owner has to be read: one not known yet, or one that has
-    /// replaced itself with another program, which keeps its pid. A running program whose file
-    /// is gone has no path, and neither has a tool upgraded in place: the kernel's name for the
-    /// process tells them apart. Of a pid that has exited, what is known is better than nothing.
-    static func unresolved(opened: Set<Int32>, known: [Int32: ConnectionOwner], executable: (Int32) -> String?, commandName: (Int32) -> String?) -> Set<Int32> {
-        opened.filter { pid in
+    /// The pids among `opened` whose owner has to be read: one not known yet, one that has
+    /// replaced itself with another program, which keeps its pid, or one given to another
+    /// process since. A running program whose file is gone has no path, and neither has a tool
+    /// upgraded in place: the kernel's name for the process tells them apart. With the same
+    /// path, another start time is another process, another command line is another script
+    /// or another run of the program, unless only the process's title for itself changed
+    /// (`isOnlyAnotherTitle`), and another code hash is another file put at the path; what
+    /// could not be read then or cannot be read now tells nothing, so a process of another
+    /// user that starts its program again with other arguments is not noticed. Of a pid that
+    /// has exited, what is known is better than nothing.
+    static func unresolved(opened: Set<Int32>, known: [Int32: ConnectionOwner], running: RunningProcesses) -> Set<Int32> {
+        var scratch: [UInt8] = []
+        return opened.filter { pid in
             guard let owner = known[pid] else { return true }
-            if let path = executable(pid) { return path != owner.path }
-            guard let known = owner.path, let name = commandName(pid) else { return false }
-            return name != ProcessTable.commandName(ofExecutable: known)
+            if let path = running.executable(pid) {
+                if path != owner.path { return true }
+            } else {
+                guard let known = owner.path, let name = running.commandName(pid) else { return false }
+                if name != ProcessTable.commandName(ofExecutable: known) { return true }
+            }
+            if let then = owner.started, let now = running.started(pid), now != then { return true }
+            if let then = owner.arguments, let now = running.arguments(pid, &scratch), now != then,
+               !isOnlyAnotherTitle(now, after: then, path: owner.path) { return true }
+            if let then = owner.codeHash, let now = running.codeHash(pid), now != then { return true }
+            return false
         }
+    }
+
+    /// Whether a command line that differs from an earlier one of the same executable is the
+    /// process's title for itself, set or changed (`ProcessEntry.program`): a title of the
+    /// program the earlier one named, with no script on either. Such a process runs what it
+    /// ran, and its owner keeps the name it was first read with.
+    private static func isOnlyAnotherTitle(_ arguments: [String], after earlier: [String], path: String?) -> Bool {
+        let before = ProcessEntry.name(path: path, arguments: earlier, command: "")
+        let now = ProcessEntry.name(path: path, arguments: arguments, command: "")
+        guard let program = now.program, now.script == nil, before.script == nil else { return false }
+        return program == before.program ?? before.name
     }
 
     /// Resolves a pid against a process list, attributing helpers to their app the same
     /// way the Processes tab does, and reads what it runs as that tab does. `byPid` is named
     /// without signatures; `executable` reads the executable of each process the owner's line
-    /// passes through, for its pid and path, and `signature` the app bundle.
+    /// passes through, for its pid and path, and `signature` the app bundle. `codeHash` is the
+    /// hash of the code the kernel held for the process before its entry was read.
     static func resolve(
         pid: Int32, in byPid: [Int32: ProcessEntry], runningApp: (Int32) -> String?,
-        responsible: (Int32) -> Int32? = ResponsibleProcess.pid(for:),
+        responsible: (Int32) -> Int32? = ResponsibleProcess.pid(for:), codeHash: Data? = nil,
         executable: (Int32, String) -> CodeSignature?, signature: (String) -> CodeSignature?
     ) -> ConnectionOwner {
         // The list carries no signatures, so the owner and the ancestors its app comes from
@@ -87,7 +121,8 @@ struct ConnectionOwner: Equatable, Sendable {
             processName: entry.name, program: entry.program, path: entry.path, interpreter: entry.interpreter, app: app,
             signature: own, interpreterSignature: interpreter, appSignature: appSignature,
             isForeignToApp: app?.holdsForeign(entry.path, signed: interpreter ?? own, bundle: appSignature) ?? false,
-            identity: entry.identity(executable: signed))
+            identity: entry.identity(executable: signed),
+            started: entry.started, arguments: entry.arguments, codeHash: codeHash)
     }
 }
 
