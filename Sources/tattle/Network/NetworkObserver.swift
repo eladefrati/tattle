@@ -389,7 +389,6 @@ final class NetworkObserver {
             let isNew = LiveConnection.isFirstContact(connection, known: &known)
             opened.append(LiveConnection(connection: connection, owner: owner, isNew: isNew, outcome: names.outcome(for: connection)))
         }
-        record(opened: opened, closed: changes.closed, now: now)
 
         let openPids = Set(tracker.live.values.map(\.pid))
         owners = owners.filter { openPids.contains($0.key) }
@@ -413,44 +412,46 @@ final class NetworkObserver {
             }
             return row
         }
-        record(named: named)
+        record(opened: opened, named: named, closed: changes.closed, now: now)
         snapshot = NetworkSnapshot(connections: live, takenAt: now)
     }
 
-    /// Puts on history the owners read after their connections opened.
-    private func record(named: [LiveConnection]) {
-        do {
-            for live in named {
-                try store.setOwner(ConnectionRecord(live))
+    /// Writes one reading to history: the connections that opened, the owners read after
+    /// their connections opened, and the connections that closed. Each write stands alone,
+    /// so one that fails leaves the rest to be made; the last failure is what is shown, and
+    /// the log says how many there were. A refresh or a pruning that fails is tried again at
+    /// the next reading.
+    private func record(opened: [LiveConnection], named: [LiveConnection], closed: [Connection], now: Date) {
+        var failures = 0
+        var last: Error?
+        func write(_ change: () throws -> Void) {
+            do {
+                try change()
+            } catch {
+                failures += 1
+                last = error
             }
-        } catch {
-            self.error = String(describing: error)
-            Log.app.error("connection owner write failed: \(error, privacy: .public)")
         }
-    }
-
-    private func record(opened: [LiveConnection], closed: [Connection], now: Date) {
-        do {
-            for live in opened {
-                try store.open(ConnectionRecord(live))
-            }
-            for connection in closed {
-                try store.close(key: connection.id, lastSeen: connection.lastSeen, ended: connection.ended ?? now)
-            }
-            if now.timeIntervalSince(lastTouch) > 60 {
+        for live in opened { write { try store.open(ConnectionRecord(live)) } }
+        for live in named { write { try store.setOwner(ConnectionRecord(live)) } }
+        for connection in closed {
+            write { try store.close(key: connection.id, lastSeen: connection.lastSeen, ended: connection.ended ?? now) }
+        }
+        if now.timeIntervalSince(lastTouch) > 60 {
+            write {
                 try store.touch(keys: Array(tracker.live.keys), at: now)
                 lastTouch = now
             }
-            if now.timeIntervalSince(lastPrune) > 3600 {
+        }
+        if now.timeIntervalSince(lastPrune) > 3600 {
+            write {
                 let cutoff = now.addingTimeInterval(-Double(settings.retentionDays) * 86400)
                 let pruned = try store.prune(endedBefore: cutoff)
                 if pruned > 0 { Log.app.info("pruned \(pruned) connections older than \(self.settings.retentionDays) days") }
                 lastPrune = now
             }
-            error = nil
-        } catch {
-            self.error = String(describing: error)
-            Log.app.error("connection history write failed: \(error, privacy: .public)")
         }
+        error = last.map { String(describing: $0) }
+        if let last { Log.app.error("\(failures) connection history writes failed, the last with: \(last, privacy: .public)") }
     }
 }

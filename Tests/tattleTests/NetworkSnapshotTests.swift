@@ -553,8 +553,8 @@ final class NetworkSnapshotTests: XCTestCase {
                                running: world.running, signature: signature)
     }
 
-    private func socket(_ pid: Int32, localPort: UInt16) -> SocketEntry {
-        SocketEntry(proto: .tcp, isIPv6: false, localAddress: "192.168.1.5", localPort: localPort, remoteAddress: "17.1.1.1", remotePort: 443,
+    private func socket(_ pid: Int32, localPort: UInt16, remote: String = "17.1.1.1") -> SocketEntry {
+        SocketEntry(proto: .tcp, isIPv6: false, localAddress: "192.168.1.5", localPort: localPort, remoteAddress: remote, remotePort: 443,
                     tcpState: SocketEntry.tcpEstablished, pid: pid, effectivePid: 0, uid: 501)
     }
 
@@ -793,6 +793,37 @@ final class NetworkSnapshotTests: XCTestCase {
         XCTAssertEqual(observer.snapshot?.connections.first?.owner.processName, "tool", "the same table, with no new connection")
         let history = try ConnectionStore(database: database).history(remoteAddress: "17.1.1.1")
         XCTAssertEqual(history.map(\.processName), ["tool"], "and its history row")
+    }
+
+    /// Each history write stands alone: one that fails is said, and the reading's other
+    /// connections are still opened and closed in history.
+    @MainActor
+    func testAHistoryWriteThatFailsLeavesTheReadingsOtherWritesToBeMade() async throws {
+        let database = try AppDatabase.inMemory()
+        try await database.writer.write { db in
+            try db.execute(sql: """
+                CREATE TRIGGER refused BEFORE INSERT ON connection WHEN NEW.remoteAddress = '17.1.1.9'
+                BEGIN SELECT RAISE(ABORT, 'refused'); END
+                """)
+        }
+        let store = ConnectionStore(database: database)
+        let world = World([entry(9_000_121, 1, "/x/tool")])
+        let observer = try observer(in: world, database: database)
+        world.table = [socket(9_000_121, localPort: 40000, remote: "17.1.1.9"), socket(9_000_121, localPort: 40001, remote: "17.1.1.2"),
+                       socket(9_000_121, localPort: 40002, remote: "17.1.1.3")]
+        await observer.poll()
+        XCTAssertEqual(try store.count(), 2, "the two the database took")
+        XCTAssertEqual(observer.snapshot?.connections.count, 3, "the list has all three")
+        XCTAssertEqual(observer.error?.contains("refused"), true, "the failure is said")
+
+        world.table = [socket(9_000_121, localPort: 40003, remote: "17.1.1.9")]
+        await observer.poll()
+        XCTAssertEqual(try store.history(remoteAddress: "17.1.1.2").map { $0.ended != nil }, [true], "a close after a failed open is still written")
+        XCTAssertEqual(try store.history(remoteAddress: "17.1.1.3").map { $0.ended != nil }, [true])
+
+        world.table = []
+        await observer.poll()
+        XCTAssertNil(observer.error, "a reading whose writes all succeed says nothing")
     }
 
     @MainActor
