@@ -349,6 +349,14 @@ struct ConnectionGroup: Equatable, Sendable, Identifiable {
         }
         return facts
     }
+
+    /// What the row's detail asks about. The same key as the Processes tab, so an explanation
+    /// of the program given there is shown here and the other way round.
+    func explainRequest(gone: Bool) -> ExplainRequest {
+        let identity = identity
+        return ExplainRequest(kind: .process, key: explainKey, facts: facts(gone: gone), isApplesProgram: isApplesProgram, identity: identity,
+                              pids: identity == nil ? Set(connections.map(\.connection.pid)) : [])
+    }
 }
 
 struct NetworkSnapshot: Equatable, Sendable {

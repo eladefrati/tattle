@@ -1336,19 +1336,19 @@ final class ExplainerTests: XCTestCase {
     func testAnAnswerNotKeptStaysOnlyForTheCodeItWasGivenFor() {
         let answer = Rule(kind: .process, pattern: "node", purpose: "x", source: .llm)
         let nothing = ExplainRequest(kind: .process, key: "node")
-        XCTAssertEqual(ExplainSection.unkept(answer, givenFor: nil, request: nothing), answer)
-        XCTAssertNil(ExplainSection.unkept(answer, givenFor: nil, request: ExplainRequest(kind: .process, key: "node", identity: "team:A:x")),
+        XCTAssertEqual(ExplainSection.unkept(answer, givenFor: nothing, request: nothing), answer)
+        XCTAssertNil(ExplainSection.unkept(answer, givenFor: nothing, request: ExplainRequest(kind: .process, key: "node", identity: "team:A:x")),
                      "the row now holds one program")
-        XCTAssertNil(ExplainSection.unkept(answer, givenFor: nil, request: ExplainRequest(kind: .process, key: "other")))
+        XCTAssertNil(ExplainSection.unkept(answer, givenFor: nothing, request: ExplainRequest(kind: .process, key: "other")))
 
-        let unreadable: CodeIdentity = CodeIdentity(text: "unsigned:/x/a", contentFile: "/x/a")
-        XCTAssertEqual(ExplainSection.unkept(answer, givenFor: unreadable, request: ExplainRequest(kind: .process, key: "node", identity: unreadable)), answer,
+        let unreadable = ExplainRequest(kind: .process, key: "node", identity: CodeIdentity(text: "unsigned:/x/a", contentFile: "/x/a"))
+        XCTAssertEqual(ExplainSection.unkept(answer, givenFor: unreadable, request: unreadable), answer,
                        "not kept because its file cannot be read, and the same code still")
         XCTAssertNil(ExplainSection.unkept(answer, givenFor: unreadable, request: ExplainRequest(kind: .process, key: "node", identity: .script(at: "/x/b"))))
 
         var kept = answer
         kept.id = 1
-        XCTAssertNil(ExplainSection.unkept(kept, givenFor: nil, request: nothing), "the knowledge base speaks for a kept one")
+        XCTAssertNil(ExplainSection.unkept(kept, givenFor: nothing, request: nothing), "the knowledge base speaks for a kept one")
     }
 
     /// Forget's buttons stand at the row's leading edge, the ones that ask and keep at its
@@ -1410,7 +1410,7 @@ final class ExplainerTests: XCTestCase {
         let kept = try await onCampus.lookup(host)
         XCTAssertEqual(kept?.purpose, "old", "nothing is deleted")
 
-        let unkept = ExplainSection.unkept(new, givenFor: nil, request: host)
+        let unkept = ExplainSection.unkept(new, givenFor: host, request: host)
         XCTAssertEqual(ExplainSection.shown(kept: kept, unkept: unkept)?.purpose, "new")
         XCTAssertEqual(ExplainSection.shown(kept: kept, unkept: nil)?.purpose, "old", "the kept one is back once the view holds no newer one")
         XCTAssertEqual(ExplainSection.shown(kept: nil, unkept: unkept), new)

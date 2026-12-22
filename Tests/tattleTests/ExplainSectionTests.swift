@@ -35,18 +35,28 @@ private final class HeldProvider: ExplainProvider, @unchecked Sendable {
 /// accessibility elements.
 @MainActor
 private final class HostedSection {
-    private let host: NSView
+    private struct Page: View {
+        var request: ExplainRequest
+        let state: AppState
+
+        var body: some View { ExplainSection(request: request, whyHere: nil, state: state).frame(width: 432) }
+    }
+
+    private let host: NSHostingView<Page>
     private let window: NSWindow
 
     init(_ request: ExplainRequest, state: AppState) {
         // SwiftUI builds its accessibility elements only for an app that is being read.
         NSApplication.shared.accessibilitySetValue(true, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
-        host = NSHostingView(rootView: ExplainSection(request: request, whyHere: nil, state: state).frame(width: 432))
+        host = NSHostingView(rootView: Page(request: request, state: state))
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 432, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
         host.layoutSubtreeIfNeeded()
     }
+
+    /// What the open detail asks about after a refresh.
+    func refresh(_ request: ExplainRequest) { host.rootView.request = request }
 
     /// Takes the section off its window, as going back from the detail does.
     func close() {
@@ -90,7 +100,10 @@ final class ExplainSectionTests: XCTestCase {
     private func wait(for what: String, _ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
         let deadline = Date().addingTimeInterval(5)
         while !condition() {
-            guard Date() < deadline else { return XCTFail("never: \(what)", file: file, line: line) }
+            guard Date() < deadline else {
+                XCTFail("never: \(what)", file: file, line: line)
+                throw CancellationError()
+            }
             try await Task.sleep(for: .milliseconds(20))
         }
     }
@@ -168,5 +181,43 @@ final class ExplainSectionTests: XCTestCase {
         }
         provider.answer("the answer")
         for section in sections { try await wait(for: "the answer", { section.texts.contains("the answer") }) }
+    }
+
+    /// A Network row is filed by name, so when `sh -c x` closes its connections and `sh -c y`
+    /// opens one, the row holds other code, which nothing identifies either.
+    func testAnAnswerAboutCodeNothingIdentifiesGoesWhenTheRowsProcessesAreOthers() async throws {
+        func row(_ pids: Int32...) throws -> ExplainRequest {
+            let now = Date(timeIntervalSince1970: 1_700_000_000)
+            let connections = pids.map { pid in
+                LiveConnection(connection: Connection(
+                    id: "\(pid)", proto: .tcp, pid: pid, uid: 501, localPort: 50000, remoteAddress: "203.0.113.5", remotePort: 443,
+                    isIPv6: false, scope: .remote, tcpState: 4, firstSeen: now, lastSeen: now, ended: nil, preExisting: false, direction: .outbound),
+                    owner: ConnectionOwner(processName: "sh"), isNew: false)
+            }
+            return try XCTUnwrap(NetworkSnapshot(connections: connections, takenAt: now).groups.first).explainRequest(gone: false)
+        }
+        let section = open(try row(100))
+        try await wait(for: "Explain", { section.isEnabled("Explain") == true })
+        section.press("Explain")
+        try await wait(for: "the call", { provider.calls == 1 })
+        provider.answer("about 100")
+        try await wait(for: "the answer", { section.texts.contains("about 100") })
+
+        section.refresh(try row(100, 200))
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertTrue(section.texts.contains("about 100"), "its process is still there")
+
+        section.refresh(try row(200))
+        try await wait(for: "no answer", { section.texts.contains("No explanation yet.") })
+
+        // The same while the model is answering.
+        try await waitOutADoubleClick()
+        section.press("Explain")
+        try await wait(for: "the second call", { provider.calls == 2 })
+        section.refresh(try row(300))
+        try await Task.sleep(for: .milliseconds(100))
+        provider.answer("about 200")
+        try await wait(for: "the call to end", { section.isEnabled("Explain") == true || section.isEnabled("Ask again") == true })
+        XCTAssertFalse(section.texts.contains("about 200"))
     }
 }

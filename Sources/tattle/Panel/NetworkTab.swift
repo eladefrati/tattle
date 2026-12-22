@@ -222,11 +222,7 @@ struct ConnectionGroupDetail: View {
                        gone: gone ? "No open connections now" : nil) {
                 if let path { RevealButton(path: path) }
             }
-            // The same key as the Processes tab, so an explanation of the program
-            // given there is shown here and the other way round.
-            ExplainSection(request: ExplainRequest(kind: .process, key: group.explainKey, facts: facts,
-                                                     isApplesProgram: group.isApplesProgram, identity: group.identity),
-                           whyHere: group.whyHere(gone: gone), state: state)
+            ExplainSection(request: group.explainRequest(gone: gone), whyHere: group.whyHere(gone: gone), state: state)
             CountsCard(facts: facts.filter { !Self.headerFacts.contains($0.name) })
             VStack(alignment: .leading, spacing: 6) {
                 SectionTitle(title: "Connections")

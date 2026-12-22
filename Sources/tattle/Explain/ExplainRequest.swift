@@ -12,6 +12,9 @@ struct ExplainRequest: Equatable, Sendable {
     /// What tells the item's code from another's by the same key (`CodeIdentity`). Nil for a
     /// host, which is its own name, and for code nothing tells apart.
     var identity: CodeIdentity?
+    /// The processes it is about, when it is code nothing tells apart and they can be replaced
+    /// by others of the name while a detail is open. Never sent.
+    var pids: Set<Int32>
 
     /// What an answer is about: the item and its code, without the facts, which change from
     /// one reading to the next.
@@ -23,12 +26,19 @@ struct ExplainRequest: Equatable, Sendable {
 
     var subject: Subject { Subject(kind: kind, key: key, identity: identity) }
 
-    init(kind: Rule.Kind, key: String, facts: [Fact] = [], isApplesProgram: Bool = false, identity: CodeIdentity? = nil) {
+    /// Whether an answer to this request is about what `other` asks about: the same subject,
+    /// and one of its processes still there.
+    func isAboutSameItem(as other: ExplainRequest) -> Bool {
+        subject == other.subject && (pids == other.pids || !pids.isDisjoint(with: other.pids))
+    }
+
+    init(kind: Rule.Kind, key: String, facts: [Fact] = [], isApplesProgram: Bool = false, identity: CodeIdentity? = nil, pids: Set<Int32> = []) {
         self.kind = kind
         self.key = Rule.normalize(key, for: kind)
         self.facts = facts
         self.isApplesProgram = isApplesProgram
         self.identity = identity
+        self.pids = pids
     }
 }
 

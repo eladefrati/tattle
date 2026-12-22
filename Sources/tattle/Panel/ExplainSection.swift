@@ -10,11 +10,11 @@ struct ExplainSection: View {
     let whyHere: String?
     let state: AppState
     @State private var rule: Rule?
-    /// The code `rule` was asked about, when the answer was the model's in this view.
-    @State private var answered: CodeIdentity?
+    /// What `rule` was the answer to, when it was the model's in this view.
+    @State private var answered: ExplainRequest?
     /// The item on screen. A running task sees the `request` it started with, so an answer
     /// that arrives late is checked against this.
-    @State private var shown: ExplainRequest.Subject?
+    @State private var shown: ExplainRequest?
     @State private var busy = false
     @State private var error: String?
     /// Forget was pressed once: the next press deletes the kept answer.
@@ -204,8 +204,8 @@ struct ExplainSection: View {
 
     private func load() async {
         // Another item, or other code under the name: the press was about the answer before.
-        if shown != request.subject { forgetting = false }
-        shown = request.subject
+        if shown?.isAboutSameItem(as: request) != true { forgetting = false }
+        shown = request
         // Asked for before this view opened, or in another open detail.
         if !busy, let call = state.explainer.call(for: request) { show(call) }
         let unkept = Self.unkept(rule, givenFor: answered, request: request)
@@ -229,8 +229,8 @@ struct ExplainSection: View {
 
     /// The answer given here and not kept (no id), for as long as the view holds the code it
     /// was given for.
-    static func unkept(_ rule: Rule?, givenFor identity: CodeIdentity?, request: ExplainRequest) -> Rule? {
-        guard let rule, rule.id == nil, rule.pattern == request.key, identity == request.identity else { return nil }
+    static func unkept(_ rule: Rule?, givenFor asked: ExplainRequest?, request: ExplainRequest) -> Rule? {
+        guard let rule, rule.id == nil, let asked, asked.isAboutSameItem(as: request) else { return nil }
         return rule
     }
 
@@ -240,17 +240,17 @@ struct ExplainSection: View {
     private func show(_ call: Task<Rule, Error>) {
         busy = true
         error = nil
-        let asked = request.subject
+        let asked = request
         Task {
             defer { busy = false }
             do {
                 let answer = try await call.value
-                guard shown == asked else { return }
+                guard let shown, asked.isAboutSameItem(as: shown) else { return }
                 rule = answer
-                answered = asked.identity
+                answered = asked
             } catch RuleStoreError.alreadyConfirmed {
                 // Confirmed in another open detail while the model answered: that answer stands.
-                guard shown == asked else { return }
+                guard let shown, asked.isAboutSameItem(as: shown) else { return }
                 await load()
             } catch {
                 self.error = describe(error)
