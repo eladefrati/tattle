@@ -22,7 +22,7 @@ final class PortsObserver {
     init(loadServices: @escaping @Sendable () -> ServiceNames = { ServiceNames.load() },
          socketTable: @escaping @Sendable () throws -> [SocketEntry] = { try SocketTable.read() },
          // Listed without their signatures: each listener's is read when it is named.
-         processes: @escaping @Sendable () throws -> [ProcessEntry] = { try ProcessTable.list(signature: { _, _ in nil }) }) {
+         processes: @escaping @Sendable () throws -> [ProcessEntry] = { try ProcessTable.list(reading: { _, _ in nil }) }) {
         self.loadServices = loadServices
         self.socketTable = socketTable
         self.processes = processes

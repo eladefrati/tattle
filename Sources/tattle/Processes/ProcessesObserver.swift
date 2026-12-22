@@ -37,11 +37,10 @@ final class ProcessesObserver {
         let continuesPrevious = isContinuingReadings
         let result = await Task.detached(priority: .userInitiated) { () -> Result<ProcessSnapshot, Error> in
             do {
-                let entries = try ProcessTable.read(signature: signatures.signature(of:at:))
+                let entries = try ProcessTable.read(reading: signatures.reading(of:at:))
                 return .success(ProcessSnapshot.build(
                     entries: entries, previous: previous, continuesPrevious: continuesPrevious,
-                    signature: signatures.signature(at:), executable: signatures.reading(of:at:),
-                    runningApp: Self.runningAppBundle(pid:)))
+                    bundleSignature: signatures.signature(at:), runningApp: Self.runningAppBundle(pid:)))
             } catch {
                 return .failure(error)
             }

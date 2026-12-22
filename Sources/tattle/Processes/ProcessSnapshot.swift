@@ -349,16 +349,16 @@ struct ProcessSnapshot: Equatable, Sendable {
     func item(pid: Int32) -> ProcessItem? { items.first { $0.pid == pid } }
     func group(id: String) -> ProcessGroup? { groups.first { $0.id == id } }
 
-    /// Attributes and rolls up. `signature` is called per app bundle path, and `executable`
-    /// per process, with its pid and its executable's path; the observer passes a cached
-    /// reader's two readings, tests pass tables. `runningApp` gives the
+    /// Attributes and rolls up. Each entry carries its executable's signature
+    /// (`ProcessEntry.fileSignature`); `bundleSignature` is called per app bundle path, and the
+    /// observer passes a cached reader's, tests a table. `runningApp` gives the
     /// bundle Launch Services opened a pid from, for the processes whose path does not
     /// say: Chromium browsers run their main process from a code-sign clone of the
     /// bundle under a .app.bundle name. CPU shares come from the difference against
     /// `previous`, when `continuesPrevious` says nothing separates the two readings.
     static func build(
         entries: [ProcessEntry], previous: ProcessSnapshot?, continuesPrevious: Bool = true,
-        signature: (String) -> CodeSignature?, executable: (Int32, String) -> SignatureCache.ProcessReading,
+        bundleSignature: (String) -> CodeSignature?,
         runningApp: (Int32) -> String? = { _ in nil },
         mainExecutable: (AppBundle) -> String? = { Bundle(path: $0.path)?.executablePath },
         responsible: (Int32) -> Int32? = ResponsibleProcess.pid(for:), takenAt: Date = Date()
@@ -372,8 +372,6 @@ struct ProcessSnapshot: Equatable, Sendable {
         items.reserveCapacity(entries.count)
         var apps: [Int32: AppBundle?] = [:]
         for entry in entries {
-            let reading = entry.path.map { executable(entry.pid, $0) }
-            let executableSignature = reading?.signature
             var cpu: Double?
             if let before = earlier[entry.pid], abs(before.started.timeIntervalSince(entry.started)) < 1,
                let now = entry.usage?.cpuSeconds, let then = before.usage?.cpuSeconds {
@@ -385,11 +383,11 @@ struct ProcessSnapshot: Equatable, Sendable {
                 uid: entry.uid, name: entry.name, path: entry.path, program: entry.program, interpreter: entry.interpreter,
                 workingDirectory: entry.workingDirectory, started: entry.started,
                 usage: entry.usage, cpu: cpu,
-                signature: entry.codeSignature(executable: executableSignature),
-                interpreterSignature: entry.interpreterSignature(executable: executableSignature),
+                signature: entry.codeSignature(executable: entry.fileSignature),
+                interpreterSignature: entry.interpreterSignature(executable: entry.fileSignature),
                 app: app(of: entry.pid, in: { byPid[$0] }, runningApp: runningApp, responsible: responsible, memo: &apps),
-                identity: entry.identity(executable: executableSignature),
-                differsFromFile: reading?.differsFromFile ?? false))
+                identity: entry.identity(executable: entry.fileSignature),
+                differsFromFile: entry.differsFromFile))
         }
 
         let itemsByPid = Dictionary(items.map { ($0.pid, $0) }, uniquingKeysWith: { a, _ in a })
@@ -402,7 +400,7 @@ struct ProcessSnapshot: Equatable, Sendable {
                 var identity: CodeIdentity?
                 switch key.kind {
                 case .app(let bundle):
-                    groupSignature = bundle.signature(reading: signature)
+                    groupSignature = bundle.signature(reading: bundleSignature)
                     identity = CodeIdentity.of(groupSignature, path: bundle.path)
                 case .process:
                     groupSignature = key.root?.signature

@@ -591,8 +591,7 @@ final class ProcessSnapshotTests: XCTestCase {
         })
         func build() throws -> ProcessSnapshot {
             ProcessSnapshot.build(
-                entries: try ProcessTable.read(signature: cache.signature(of:at:)), previous: nil,
-                signature: cache.signature(at:), executable: cache.reading(of:at:))
+                entries: try ProcessTable.read(reading: cache.reading(of:at:)), previous: nil, bundleSignature: cache.signature(at:))
         }
         let snapshot = try build()
         XCTAssertFalse(reads.all.isEmpty, "the first build reads the signatures")

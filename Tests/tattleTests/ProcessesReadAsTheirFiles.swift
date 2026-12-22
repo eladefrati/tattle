@@ -12,9 +12,20 @@ extension ProcessSnapshot {
         mainExecutable: (AppBundle) -> String? = { Bundle(path: $0.path)?.executablePath },
         responsible: (Int32) -> Int32? = ResponsibleProcess.pid(for:), takenAt: Date = Date()
     ) -> ProcessSnapshot {
-        build(entries: entries, previous: previous, continuesPrevious: continuesPrevious,
-              signature: signature, executable: { SignatureCache.ProcessReading(signature: signature($1)) }, runningApp: runningApp,
+        build(entries: entries.map { entry in entry.read { SignatureCache.ProcessReading(signature: signature($1)) } },
+              previous: previous, continuesPrevious: continuesPrevious, bundleSignature: signature, runningApp: runningApp,
               mainExecutable: mainExecutable, responsible: responsible, takenAt: takenAt)
+    }
+}
+
+extension ProcessEntry {
+    /// The entry as the table lists it with `reading`, but for its name, which stays as it is.
+    func read(_ reading: (Int32, String) -> SignatureCache.ProcessReading) -> ProcessEntry {
+        guard let path else { return self }
+        var entry = self
+        let file = reading(pid, path)
+        (entry.fileSignature, entry.differsFromFile) = (file.signature, file.differsFromFile)
+        return entry
     }
 }
 
@@ -40,11 +51,11 @@ extension ProcessTable {
     static func read(
         fallback: ([Int32]) -> [Int32: ProcessUsage] = ProcessUsageFallback.read, signature: (String) -> CodeSignature?
     ) throws -> [ProcessEntry] {
-        try read(fallback: fallback, signature: { signature($1) })
+        try read(fallback: fallback, reading: { SignatureCache.ProcessReading(signature: signature($1)) })
     }
 
     static func list(signature: (String) -> CodeSignature?) throws -> [ProcessEntry] {
-        try list(signature: { signature($1) })
+        try list(reading: { SignatureCache.ProcessReading(signature: signature($1)) })
     }
 }
 

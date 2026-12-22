@@ -70,14 +70,16 @@ struct ConnectionOwner: Equatable, Sendable {
         executable: (Int32, String) -> CodeSignature?, signature: (String) -> CodeSignature?
     ) -> ConnectionOwner {
         // The list carries no signatures, so the owner and the ancestors its app comes from
-        // are named here by theirs.
-        func named(_ pid: Int32) -> ProcessEntry? {
-            byPid[pid].map { $0.named(signature: $0.executableSignature(executable)) }
+        // are named here by theirs. The owner's is read once, so that its name and its signer
+        // come from one reading.
+        guard let listed = byPid[pid] else { return ConnectionOwner(processName: "pid \(pid)") }
+        let signed = listed.executableSignature(executable)
+        let entry = listed.named(signature: signed)
+        func named(_ other: Int32) -> ProcessEntry? {
+            other == pid ? entry : byPid[other].map { $0.named(signature: $0.executableSignature(executable)) }
         }
-        guard let entry = named(pid) else { return ConnectionOwner(processName: "pid \(pid)") }
         var memo: [Int32: AppBundle?] = [:]
         let app = ProcessSnapshot.app(of: pid, in: named, runningApp: runningApp, responsible: responsible, memo: &memo)
-        let signed = entry.executableSignature(executable)
         let own = entry.codeSignature(executable: signed)
         let interpreter = entry.interpreterSignature(executable: signed)
         let appSignature = app?.signature(reading: signature)

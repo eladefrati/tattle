@@ -443,9 +443,9 @@ final class RunningCodeTests: XCTestCase {
     private func value(_ name: String, in facts: [Fact]) -> String? { facts.first { $0.name == name }?.value }
 
     func testProcessesShowNoSignerForAProcessItsFileDoesNotVouchFor() throws {
-        let entries = processes.values.map { $0.named(signature: $0.executableSignature(executable)) }.sorted { $0.pid < $1.pid }
+        let entries = processes.values.map { $0.named(signature: $0.executableSignature(executable)).read(reading) }.sorted { $0.pid < $1.pid }
         let snapshot = ProcessSnapshot.build(
-            entries: entries, previous: nil, signature: { self.signatures[$0] }, executable: reading,
+            entries: entries, previous: nil, bundleSignature: { self.signatures[$0] },
             mainExecutable: { _ in "\(self.app)/Contents/MacOS/Slack" }, responsible: { _ in nil })
 
         for pid: Int32 in [100, 300] {
@@ -482,15 +482,17 @@ final class RunningCodeTests: XCTestCase {
     func testProcessesSayNothingOfAFileThatWasNotFoundToDiffer() throws {
         let other = CodeSignature(signer: .developerID(name: "EXAMPLE DEVELOPER"), identifier: "other", teamIdentifier: "EXAMPLE123")
         for unread in [SignatureCache.ProcessReading(), SignatureCache.ProcessReading(isSettled: false)] {
-            let snapshot = ProcessSnapshot.build(
-                entries: processes.values.sorted { $0.pid < $1.pid }, previous: nil, signature: { self.signatures[$0] },
-                executable: { pid, path in
+            let entries = processes.values.map {
+                $0.read { pid, path in
                     switch pid {
                     case 101: SignatureCache.ProcessReading(signature: other)
                     case 300: unread
                     default: SignatureCache.ProcessReading(signature: self.signatures[path])
                     }
-                },
+                }
+            }
+            let snapshot = ProcessSnapshot.build(
+                entries: entries.sorted { $0.pid < $1.pid }, previous: nil, bundleSignature: { self.signatures[$0] },
                 mainExecutable: { _ in "\(self.app)/Contents/MacOS/Slack" }, responsible: { _ in nil })
             XCTAssertNil(snapshot.item(pid: 300)?.signerText, "\(unread)")
             XCTAssertNil(snapshot.group(id: "pid:300")?.signerText, "\(unread)")
@@ -500,9 +502,9 @@ final class RunningCodeTests: XCTestCase {
             XCTAssertNil(row.signerText)
         }
 
+        let entries = processes.values.map { $0.read { pid, path in pid == 101 ? SignatureCache.ProcessReading(signature: other) : self.reading(pid, path) } }
         let both = ProcessSnapshot.build(
-            entries: processes.values.sorted { $0.pid < $1.pid }, previous: nil, signature: { self.signatures[$0] },
-            executable: { pid, path in pid == 101 ? SignatureCache.ProcessReading(signature: other) : self.reading(pid, path) },
+            entries: entries.sorted { $0.pid < $1.pid }, previous: nil, bundleSignature: { self.signatures[$0] },
             mainExecutable: { _ in "\(self.app)/Contents/MacOS/Slack" }, responsible: { _ in nil })
         XCTAssertEqual(both.item(pid: 100)?.signerText, "changed on disk since it started")
         XCTAssertNil(both.group(id: app)?.signerText, "the app updated in place, with a file its signer did not sign beside it")
@@ -542,6 +544,51 @@ final class RunningCodeTests: XCTestCase {
         let script = owner(400)
         XCTAssertEqual(script.signature?.signer, .script)
         XCTAssertNil(script.interpreterSignature)
+    }
+
+    /// A file read as Apple's shell the first time and as a publisher's program from then on, as
+    /// one that changes between two readings is.
+    private final class ChangingFile: @unchecked Sendable {
+        static let shell = CodeSignature(signer: .apple, identifier: "com.apple.zsh")
+        static let program = CodeSignature(signer: .developerID(name: "EXAMPLE DEVELOPER"), identifier: "agent", teamIdentifier: "EXAMPLE123")
+        private let lock = NSLock()
+        private var count = 0
+        var reads: Int { lock.withLock { count } }
+        func signature() -> CodeSignature {
+            lock.withLock {
+                count += 1
+                return count == 1 ? Self.shell : Self.program
+            }
+        }
+    }
+
+    /// What a process is named after and who signed it come from one reading of its file.
+    func testProcessesNameAndSignAProcessByOneReading() throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        process.arguments = ["30"]
+        try process.run()
+        defer { process.terminate() }
+        let pid = process.processIdentifier
+        let file = ChangingFile()
+        let entries = try ProcessTable.read(fallback: { _ in [:] }, reading: { process, _ in
+            process == pid ? SignatureCache.ProcessReading(signature: file.signature()) : nil
+        })
+        let snapshot = ProcessSnapshot.build(entries: entries, previous: nil, bundleSignature: { _ in nil })
+        let item = try XCTUnwrap(snapshot.item(pid: pid))
+        XCTAssertNotNil(item.interpreter, "named as the shell it was first read as")
+        XCTAssertEqual(item.interpreterSignature, ChangingFile.shell, "and signed as that shell")
+        XCTAssertEqual(file.reads, 1)
+    }
+
+    func testNetworkNamesAndSignsAnOwnerByOneReading() {
+        let entry = ProcessEntry(pid: 500, parentPid: 1, uid: 501, name: "agent", path: "/bin/agent", arguments: ["agent", "/opt/job.sh"], started: .distantPast)
+        let file = ChangingFile()
+        let owner = ConnectionOwner.resolve(pid: 500, in: [500: entry], runningApp: { _ in nil }, responsible: { _ in nil },
+                                            executable: { _, _ in file.signature() }, signature: { _ in nil })
+        XCTAssertEqual(owner.processName, "job.sh", "named as the shell's script")
+        XCTAssertEqual(owner.interpreterSignature?.identifier, ChangingFile.shell.identifier, "and signed as that shell")
+        XCTAssertEqual(file.reads, 1)
     }
 
     /// A process table of one agent, a socket table the test fills, and readings of the agent

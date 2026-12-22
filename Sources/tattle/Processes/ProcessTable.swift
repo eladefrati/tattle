@@ -34,6 +34,13 @@ struct ProcessEntry: Equatable, Sendable, Identifiable {
     var workingDirectory: String?
     var started: Date
     var usage: ProcessUsage?
+    /// The executable's signature as it was read to name the process, so that what the process
+    /// is called and who signed it come from one reading. Nil for an entry listed without it,
+    /// and when the file at its path is not the code it runs.
+    var fileSignature: CodeSignature?
+    /// That reading found the file at its path not to be the code it runs
+    /// (`SignatureCache.ProcessReading`).
+    var differsFromFile = false
 
     var id: Int32 { pid }
 
@@ -195,13 +202,13 @@ enum ProcessTable {
     }
 
     /// Every process with its usage. `fallback` is asked once for the pids libproc
-    /// would not answer for; the default spawns `ps`, tests pass a table. `signature` is
-    /// called per process, with its pid and its executable's path, to know Apple's
-    /// interpreters by their signing identifier.
+    /// would not answer for; the default spawns `ps`, tests pass a table. `reading` is
+    /// called once per process, with its pid and its executable's path, to know Apple's
+    /// interpreters by their signing identifier; the entry keeps what it gives.
     static func read(
-        fallback: ([Int32]) -> [Int32: ProcessUsage] = ProcessUsageFallback.read, signature: (Int32, String) -> CodeSignature?
+        fallback: ([Int32]) -> [Int32: ProcessUsage] = ProcessUsageFallback.read, reading: (Int32, String) -> SignatureCache.ProcessReading?
     ) throws -> [ProcessEntry] {
-        var entries = try list(signature: signature)
+        var entries = try list(reading: reading)
         let uid = getuid()
         var missing: [Int32] = []
         for index in entries.indices {
@@ -222,11 +229,11 @@ enum ProcessTable {
 
     /// The kernel's process list. Zombies are left out: they hold nothing and are gone
     /// as soon as their parent notices.
-    static func list(signature: (Int32, String) -> CodeSignature?) throws -> [ProcessEntry] {
+    static func list(reading: (Int32, String) -> SignatureCache.ProcessReading?) throws -> [ProcessEntry] {
         // One argmax-sized scratch buffer for the command lines: allocating a
         // megabyte per process made a sweep of 1,600 take over a second.
         var scratch: [UInt8] = []
-        return try kernelRecords().compactMap { entry($0, scratch: &scratch, signature: signature) }
+        return try kernelRecords().compactMap { entry($0, scratch: &scratch, reading: reading) }
     }
 
     private static func kernelRecords() throws -> [kinfo_proc] {
@@ -261,7 +268,7 @@ enum ProcessTable {
         for record in records where Int32(record.kp_proc.p_stat) != SZOMB { byPid[record.kp_proc.p_pid] = record }
         return ProcessRecords { pids in
             var scratch: [UInt8] = []
-            return lines(of: pids, in: byPid, parent: { $0.kp_eproc.e_ppid }, entry: { entry($0, scratch: &scratch, signature: { _, _ in nil }) },
+            return lines(of: pids, in: byPid, parent: { $0.kp_eproc.e_ppid }, entry: { entry($0, scratch: &scratch, reading: { _, _ in nil }) },
                          responsible: ResponsibleProcess.pid(for:))
         }
     }
@@ -297,7 +304,7 @@ enum ProcessTable {
         return lines
     }
 
-    private static func entry(_ info: kinfo_proc, scratch: inout [UInt8], signature: (Int32, String) -> CodeSignature?) -> ProcessEntry? {
+    private static func entry(_ info: kinfo_proc, scratch: inout [UInt8], reading: (Int32, String) -> SignatureCache.ProcessReading?) -> ProcessEntry? {
         guard Int32(info.kp_proc.p_stat) != SZOMB else { return nil }
         let pid = info.kp_proc.p_pid
         let command = commandName(of: info)
@@ -305,15 +312,16 @@ enum ProcessTable {
         // KERN_PROCARGS2 refuses other users' processes, so only ask for our own.
         let own = pid > 0 && info.kp_eproc.e_ucred.cr_uid == getuid()
         let arguments = own ? self.arguments(pid: pid, scratch: &scratch) : nil
+        let file = path.flatMap { reading(pid, $0) }
         let named = ProcessEntry.name(
-            path: path, arguments: arguments, command: command, signature: path.flatMap { signature(pid, $0) },
+            path: path, arguments: arguments, command: command, signature: file?.signature,
             startedByLaunchd: info.kp_eproc.e_ppid == 1)
         return ProcessEntry(
             pid: pid, parentPid: info.kp_eproc.e_ppid, uid: info.kp_eproc.e_ucred.cr_uid,
             name: named.name, path: path, program: named.program, interpreter: named.interpreter, runsUnnamedCode: named.runsUnnamedCode,
             script: named.script, arguments: arguments,
             workingDirectory: own ? workingDirectory(pid: pid) : nil,
-            started: started(of: info))
+            started: started(of: info), fileSignature: file?.signature, differsFromFile: file?.differsFromFile ?? false)
     }
 
     /// The current directory, through PROC_PIDVNODEPATHINFO, which answers only for the
