@@ -62,7 +62,8 @@ struct ProcessEntry: Equatable, Sendable, Identifiable {
         var runsUnnamedCode = false
         if let path {
             let identity = LaunchedCode.Identity(path: path, signature: signature)
-            switch LaunchedCode.running(executable: path, arguments: arguments.map { Array($0.dropFirst()) }, identity: identity) {
+            switch LaunchedCode.running(executable: path, arguments: arguments.map { Array($0.dropFirst()) }, identity: identity,
+                                        startedAs: arguments?.first) {
             case .script(let script, let name): return (scriptName(script), name, false, script, nil)
             case .inline(let name, _), .unnamed(let name):
                 interpreter = name

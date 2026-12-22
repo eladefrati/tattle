@@ -119,6 +119,8 @@ final class LaunchedCodeTests: XCTestCase {
             (deno, ["run", "--inspect", "--watch", "-r", "src/main.ts"], "src/main.ts"),
             (deno, ["serve", "--port", "8080", "--host", "0.0.0.0", "/x/server.ts"], "/x/server.ts"),
             (deno, ["-q", "-L", "debug", "run", "--", "a.ts"], "a.ts"),
+            (deno, ["run", "--preload", "./setup.ts", "uploader.ts"], "uploader.ts"),
+            (deno, ["run", "--import", "./setup.ts", "uploader.ts"], "uploader.ts"),
             (deno, ["/x/a.ts"], "/x/a.ts"),
             (dotnet, ["/x/app.dll", "serve"], "/x/app.dll"),
             (dotnet, ["--roll-forward", "Major", "--fx-version", "9.0.0", "/x/App.DLL"], "/x/App.DLL"),
@@ -157,6 +159,51 @@ final class LaunchedCodeTests: XCTestCase {
         let unread = ProcessEntry.name(path: deno, arguments: nil, command: "deno")
         XCTAssertEqual(unread.interpreter, "deno", "what another account's arguments would name is not known")
         XCTAssertTrue(unread.runsUnnamedCode)
+    }
+
+    /// A process that sets its title writes it over its arguments. Where the title is as long
+    /// as they were, the kernel gives the first of the process's environment as the arguments
+    /// after it; a shorter one leaves them empty. Nothing on such a line is a script's path:
+    /// the process reads as its program, under the title, as any program that sets one.
+    func testARuntimeWhoseLineIsItsTitleReadsAsTheProgram() throws {
+        let title = "my-upload-server-of-long-name-longer"
+        let environment = ["AAA_TOKEN=s3cret.from-the-environment", "SHELL=/bin/zsh", "ENTRY=/srv/app.ts", "APP=/srv/app.dll", "INIT=/srv/init.lua"]
+        let runtimes = ["/opt/homebrew/bin/bun", "/opt/homebrew/bin/deno", "/usr/local/share/dotnet/dotnet", "/opt/homebrew/bin/lua", "/opt/homebrew/bin/lua5.4"]
+        for path in runtimes {
+            let file = URL(fileURLWithPath: path).lastPathComponent
+            for first in environment + [""] {
+                let line = [title, first] + environment.filter { $0 != first } + [""]
+                let named = ProcessEntry.name(path: path, arguments: line, command: file)
+                XCTAssertEqual(named.name, title, "\(file) \(first)")
+                XCTAssertNil(named.script, "\(file) \(first)")
+                XCTAssertNil(named.interpreter, "\(file) \(first)")
+                XCTAssertFalse(named.runsUnnamedCode, "\(file) \(first)")
+
+                // The row, the key its answer is kept under and its identity are the program's.
+                let signature = CodeSignature(signer: .developerID(name: "EXAMPLE DEVELOPER"), identifier: file, teamIdentifier: "EXAMPLE123")
+                let entry = ProcessEntry(pid: 7, parentPid: 1, uid: 501, name: file, path: path, arguments: line, workingDirectory: "/srv",
+                                         started: Date(timeIntervalSince1970: 1_700_000_000))
+                let owner = ConnectionOwner.resolve(pid: 7, in: [7: entry], runningApp: { _ in nil }, responsible: { _ in nil },
+                                                    executable: { _, _ in signature }, signature: { _ in nil })
+                XCTAssertEqual(owner.processName, title, "\(file) \(first)")
+                XCTAssertEqual(owner.explainKey, title, "\(file) \(first)")
+                XCTAssertEqual(owner.signature?.signer, signature.signer, "\(file) \(first)")
+                XCTAssertEqual(owner.identity, CodeIdentity.of(signature, path: path), "\(file) \(first)")
+            }
+        }
+
+        // The line a process was started with is read as it stands, by any name the runtime goes by.
+        let started: [(String, [String], String)] = [
+            ("/opt/homebrew/Cellar/deno/2.9.8/bin/deno", ["deno", "run", "-A", "app.ts"], "app.ts"),
+            ("/opt/homebrew/bin/deno", ["/opt/homebrew/bin/deno", "/x/a.ts"], "/x/a.ts"),
+            ("/opt/homebrew/bin/bun", ["bun", "run", "/x/a.ts"], "/x/a.ts"),
+            ("/usr/local/share/dotnet/dotnet", ["dotnet", "/x/app.dll"], "/x/app.dll"),
+            ("/opt/homebrew/Cellar/lua/5.4.8/bin/lua5.4", ["lua", "/x/a.lua"], "/x/a.lua"),
+            ("/opt/homebrew/bin/lua", ["LUA5.4", "/x/a.lua"], "/x/a.lua"),
+        ]
+        for (path, line, script) in started {
+            XCTAssertEqual(ProcessEntry.name(path: path, arguments: line, command: "").script, script, "\(line)")
+        }
     }
 
     /// lua is an interpreter only: its options from the manual's "Lua Standalone".

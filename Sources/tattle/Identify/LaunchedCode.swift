@@ -93,18 +93,36 @@ enum LaunchedCode: Equatable, Sendable {
     /// What a running process runs: its executable's code, unless the executable is an
     /// interpreter, a runtime given a script, or one of Apple's developer tools. A wrapper has
     /// by then replaced itself with the program or started it as a process of its own.
-    /// `arguments` follow argv[0], nil when they cannot be read.
-    static func running(executable: String, arguments: [String]?, identity: Identity) -> LaunchedCode {
+    /// `arguments` follow argv[0], nil when they cannot be read. `startedAs` is argv[0] where
+    /// the line is a running process's own, which the process can have written over.
+    static func running(executable: String, arguments: [String]?, identity: Identity, startedAs: String? = nil) -> LaunchedCode {
         let name = (executable as NSString).lastPathComponent
         if swiftTools.contains(identity.name.lowercased()) {
             guard let arguments else { return .unnamed(interpreter: name) }
             if let code = swift(name, arguments: arguments) { return code }
         } else if let grammar = grammar(of: identity.name, in: interpreters) {
+            if grammar.isProgramUnderATitle, isTitle(startedAs, of: executable) { return .program(executable) }
             return interpreted(by: name, arguments: arguments, grammar)
         } else if let grammar = grammar(of: identity.name, in: runtimes) {
+            if isTitle(startedAs, of: executable) { return .program(executable) }
             return hosted(by: executable, arguments: arguments, grammar)
         }
         return identity.isDeveloperTool ? .unnamed(interpreter: name) : .program(executable)
+    }
+
+    /// Whether the first word of a running process's line is not the name its executable is
+    /// started under, its file name give or take a version ("lua" for lua5.4), in any folder:
+    /// the process has set its title, or was started under a name of the starter's choosing.
+    /// A title is written over the arguments, and where it is as long as they were the kernel
+    /// gives what follows them in their place, the first of the process's environment. So
+    /// what comes after such a word is not known to be an argument, and no path read there
+    /// is a script's.
+    private static func isTitle(_ first: String?, of executable: String) -> Bool {
+        guard let first else { return false }
+        func program(_ path: String) -> String {
+            String((path as NSString).lastPathComponent.lowercased().reversed().drop { $0.isNumber || $0 == "." }.reversed())
+        }
+        return program(first) != program(executable)
     }
 
     /// What a command line starts: through any wrappers (`nohup`, `caffeinate`, `env`) to
@@ -553,6 +571,9 @@ enum LaunchedCode: Equatable, Sendable {
         /// Whether a runtime's first operand is a script file, and not one of its commands, a
         /// name or a URL.
         var isScriptFile: @Sendable (String) -> Bool = { _ in true }
+        /// A running process of this interpreter whose line starts with a title (`isTitle`)
+        /// reads as the program, as every runtime's does.
+        var isProgramUnderATitle = false
         /// What comes before the command a wrapper runs: `script`'s transcript file, `login`'s
         /// user, `env`'s assignments.
         var operandsBeforeCommand = OperandsBeforeCommand.none
@@ -681,11 +702,12 @@ enum LaunchedCode: Equatable, Sendable {
         "expect": Grammar(options: ["-c": .code, "-f": .file, "-b": .file, "-D": .value], grouped: false),
         "awk": Grammar(options: ["-f": .file, "-v": .value, "-F": .value], operandIsScript: false, operandIsCode: true),
         // After `-e` code, lua also runs a script the line names: read as the code alone.
-        "lua": Grammar(options: ["-e": .code, "-l": .value]),
+        "lua": Grammar(options: ["-e": .code, "-l": .value], isProgramUnderATitle: true),
     ]
 
     /// Runtimes that are also programs of their own: given a script file they run it as an
     /// interpreter does, and given one of their commands they run their own code (`hosted`).
+    /// A running one whose line starts with a title (`isTitle`) reads as the program.
     private static let runtimes: [String: Grammar] = [
         // Options from Bun's own declarations (`src/runtime/cli/Arguments.rs`); one whose value
         // is optional takes it only after "=". Bun runs an absolute path or one that starts with
@@ -712,13 +734,15 @@ enum LaunchedCode: Equatable, Sendable {
                 || ["js", "jsx", "ts", "tsx", "mjs", "cjs", "mts", "cts"].contains((word as NSString).pathExtension)
         }),
         // Options from `deno run --help` and `deno serve --help` (2.9); one shown as `[=VALUE]`
-        // takes its value only in the same word. `deno run` runs a file, or else a task of that
-        // name, a package or a URL: a word with a ":" or with neither a "/" nor an extension is
-        // not read as a file.
+        // takes its value only in the same word. `--import` is `--preload` under a name the
+        // help does not list. `deno run` runs a file, or else a task of that name, a package
+        // or a URL: a word with a ":" or with neither a "/" nor an extension is not read as a
+        // file.
         "deno": Grammar(options: [
             "--ext": .value, "--import-map": .value, "--node-modules-linker": .value, "-c": .value, "--config": .value,
             "--lock": .valueIfNotAnOption, "--cert": .value, "--min-dep-age": .value, "--inspect-publish-uid": .value,
-            "--location": .value, "--seed": .value, "--preload": .value, "--require": .value, "--conditions": .value,
+            "--location": .value, "--seed": .value, "--preload": .value, "--import": .value, "--require": .value,
+            "--conditions": .value,
             "-L": .value, "--log-level": .value, "--port": .value, "--host": .value,
             "-r": .attachedValue, "-P": .attachedValue, "-R": .attachedValue, "-W": .attachedValue, "-I": .attachedValue,
             "-N": .attachedValue, "-E": .attachedValue, "-S": .attachedValue,
