@@ -84,7 +84,8 @@ struct CodeIdentity: Hashable, Sendable {
 enum LaunchedVersion: Equatable, Sendable {
     /// The line itself, which holds the code.
     case line
-    /// The file the line reaches, a program or a script.
+    /// The file the line reaches: a program, a script, or the file a shell's inline code
+    /// starts by running, whose line holds the rest.
     case file(String)
     /// Nothing: the line does not say where its code is.
     case unknown

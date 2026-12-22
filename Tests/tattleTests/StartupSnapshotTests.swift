@@ -786,7 +786,8 @@ final class StartupSnapshotTests: XCTestCase {
         XCTAssertNotEqual(whole, try identity("/bin/sh", ["-c /x/job", "--dry-run"], reading: apple))
         XCTAssertEqual(whole, try identity("/bin/sh", ["-c", "/x/job --dry-run"], reading: apple))
         // Answers are kept under these: the hash of the words joined by spaces.
-        XCTAssertEqual(try identity("/bin/sh", ["-c", "/x/job", "--dry-run"], reading: apple), CodeIdentity.command("/bin/sh -c /x/job --dry-run"))
+        XCTAssertEqual(try identity("/bin/sh", ["-c", "/x/job", "--dry-run"], reading: apple),
+                       CodeIdentity.command("/bin/sh -c /x/job --dry-run", file: "/x/job"))
         let unsigned: (String) -> CodeSignature? = { _ in CodeSignature(signer: .unsigned) }
         XCTAssertEqual(try identity("/x/My Agent", [], reading: unsigned), CodeIdentity.command("/x/My Agent", file: "/x/My Agent"))
     }
@@ -831,6 +832,57 @@ final class StartupSnapshotTests: XCTestCase {
         for (program, arguments) in held {
             XCTAssertEqual(try identity(program, arguments, reading: apple), CodeIdentity.command(([program] + arguments).joined(separator: " ")), "\(program) \(arguments)")
         }
+    }
+
+    /// A shell's code that starts by running a file holds only that file's name: the answer is
+    /// for the file as it was, and goes when the file changes. Code whose first word the shell
+    /// rewrites, or does not find by that path, stays known by the line alone.
+    func testInlineCodeThatStartsByRunningAFileIsKnownByThatFilesContentToo() throws {
+        let apple: (String) -> CodeSignature? = { CodeSignature(signer: .apple, identifier: "com.apple." + URL(fileURLWithPath: $0).lastPathComponent) }
+        let calls: [(String, [String])] = [
+            ("/bin/sh", ["-c", "/x/agent"]),
+            ("/bin/sh", ["-c", "/x/agent --daemon"]),
+            ("/bin/sh", ["-c", "/x/agent && /x/other"]),
+            ("/bin/bash", ["-ec", "/x/agent"]),
+            ("/bin/zsh", ["-c", "/x/agent", "name"]),
+            ("/usr/bin/nohup", ["/bin/sh", "-c", "/x/agent"]),
+        ]
+        for (program, arguments) in calls {
+            let identity = try XCTUnwrap(try identity(program, arguments, reading: apple), "\(program) \(arguments)")
+            XCTAssertEqual(identity.contentFile, "/x/agent", "\(program) \(arguments)")
+            XCTAssertTrue(identity.text.hasPrefix("command:"), "still the line's: \(identity.text)")
+        }
+        XCTAssertEqual(try identity("/bin/sh", ["-c", "/x/agent"], reading: apple), CodeIdentity.command("/bin/sh -c /x/agent", file: "/x/agent"))
+
+        let lineOnly: [(String, [String])] = [
+            ("/bin/sh", ["-c", "cd /x && ./agent"]),
+            ("/bin/sh", ["-c", "exec /x/agent"]),
+            ("/bin/sh", ["-c", "$HOME/agent"]),
+            ("/bin/sh", ["-c", "/x/$NAME"]),
+            ("/bin/sh", ["-c", "/x/agent;/x/other"]),
+            ("/bin/sh", ["-c", "'/x/my agent'"]),
+            ("/bin/sh", ["-c", "/x/my\\ agent"]),
+            ("/bin/sh", ["-c", "/x/agent*"]),
+            ("/bin/sh", ["-c", "/x/agents/"]),
+            ("/bin/sh", ["-c", "-e", "/x/agent"]),
+            // One of Apple's programs where macOS installs them is not pinned to one build.
+            ("/bin/sh", ["-c", "/bin/sleep 100"]),
+            ("/bin/sh", ["-c", "/usr/bin/sudo -n /x/agent"]),
+            ("/usr/bin/python3", ["-c", "/x/agent"]),
+            ("/usr/bin/perl", ["-e", "/x/agent"]),
+        ]
+        for (program, arguments) in lineOnly {
+            let identity = try XCTUnwrap(try identity(program, arguments, reading: apple), "\(program) \(arguments)")
+            XCTAssertNil(identity.contentFile, "\(program) \(arguments)")
+        }
+
+        var rooted = job("a", program: "/bin/sh")
+        rooted.arguments = ["-c", "/x/agent"]
+        rooted.rootDirectory = "/jail"
+        let item = try XCTUnwrap(StartupSnapshot.build(launchd: LaunchdReader.Result(items: [rooted], appleCount: 0, unreadable: []), loginItems: [],
+                                                       state: LaunchctlState(), signature: apple).items.first)
+        XCTAssertNil(item.identity?.contentFile, "under another root the path names another file")
+        XCTAssertEqual(item.signature?.signer, .unnamed)
     }
 
     /// Only macOS installs a program in those folders, and an update rebuilds it: the line says

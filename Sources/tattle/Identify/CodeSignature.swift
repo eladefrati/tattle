@@ -139,7 +139,11 @@ struct CodeSignature: Equatable, Sendable {
             let isUnread = changesRoot && read?.signer != .apple
             return (signature, isUnread ? .unknown : .of(program: path, signature: signature))
         case .script(let path, _): return (CodeSignature(signer: .script), .file(path))
-        case .inline: return (CodeSignature(signer: .unnamed), .line)
+        case .inline(_, let calls):
+            // The file the code starts by running says its version as a program's does. Under
+            // another root folder its path names another file.
+            let version = changesRoot ? nil : calls.map { LaunchedVersion.of(program: $0, signature: reading($0)) }
+            return (CodeSignature(signer: .unnamed), version ?? .line)
         case .standardInput: return (CodeSignature(signer: .script), .unknown)
         case .unnamed: return (CodeSignature(signer: .unnamed), .unknown)
         case .undetermined: return (nil, .unknown)

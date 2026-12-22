@@ -12,8 +12,9 @@ enum LaunchedCode: Equatable, Sendable {
     case program(String)
     /// An interpreter running a script file, at the path the command line gives.
     case script(path: String, interpreter: String)
-    /// An interpreter running code the command line holds (`-c`, `-e`, awk's program).
-    case inline(interpreter: String)
+    /// An interpreter running code the command line holds (`-c`, `-e`, awk's program). `calls`
+    /// is the file a shell's code starts by running (`calledFile`), nil when it names none.
+    case inline(interpreter: String, calls: String? = nil)
     /// An interpreter running code the command line neither holds nor names as a file: a
     /// module, class or server by name, a package by its folder, or in arguments that cannot
     /// be read; or one of Apple's developer tools, which runs code from where it is told.
@@ -402,11 +403,24 @@ enum LaunchedCode: Equatable, Sendable {
         switch scan(arguments, grammar) {
         case .file(let path): return scriptFile(path, interpreter: name)
         case .operand(let index) where grammar.operandIsScript: return scriptFile(arguments[index], interpreter: name)
-        case .operand where grammar.operandIsCode, .code: return .inline(interpreter: name)
+        case .code(let next):
+            return .inline(interpreter: name, calls: grammar.codeIsCommands ? calledFile(in: arguments, at: next) : nil)
+        case .operand where grammar.operandIsCode: return .inline(interpreter: name)
         case .operand, .named: return .unnamed(interpreter: name)
         case .standardInput: return .standardInput(interpreter: name)
         case .nothing: return grammar.readsStandardInput ? .standardInput(interpreter: name) : .unnamed(interpreter: name)
         }
+    }
+
+    /// The file a shell's code starts by running: the first word of the code at `index`, when
+    /// it is an absolute path the shell takes as written. Nil for a word that holds anything a
+    /// shell expands, quotes or ends a command at, for a folder, and when the word after the
+    /// option is not the code (another option). What the rest of the code runs is not read.
+    private static func calledFile(in arguments: [String], at index: Int) -> String? {
+        guard index < arguments.count, let word = arguments[index].split(whereSeparator: \.isWhitespace).first else { return nil }
+        let isLiteral = word.allSatisfy { $0.isLetter || $0.isNumber || "/._-+,:@%".contains($0) }
+        guard word.hasPrefix("/"), isLiteral, case .script(let path, _) = scriptFile(String(word), interpreter: "") else { return nil }
+        return path
     }
 
     /// The script file at `path`, which a folder is not: "node ." runs the package in its
@@ -490,6 +504,9 @@ enum LaunchedCode: Equatable, Sendable {
         /// Without code named, the interpreter reads standard input; make reads the makefile
         /// in its working directory.
         var readsStandardInput = true
+        /// The code the command line holds is a shell's commands, whose first word can name a
+        /// file to run.
+        var codeIsCommands = false
         /// What comes before the command a wrapper runs: `script`'s transcript file, `login`'s
         /// user, `env`'s assignments.
         var operandsBeforeCommand = OperandsBeforeCommand.none
@@ -500,7 +517,9 @@ enum LaunchedCode: Equatable, Sendable {
     }
 
     private enum Found {
-        case code, named, standardInput, file(String), operand(Int), nothing
+        /// Code in the command line, with the index of the word after the option's.
+        case code(next: Int)
+        case named, standardInput, file(String), operand(Int), nothing
     }
 
     /// The first option that decides what runs, else the first operand.
@@ -515,7 +534,7 @@ enum LaunchedCode: Equatable, Sendable {
         }
         func taking(_ takes: Takes, attached: Substring?) -> Found? {
             switch takes {
-            case .code: return .code
+            case .code: return .code(next: index)
             case .named: return .named
             case .standardInput: return .standardInput
             case .file: return value(attached: attached).map(Found.file) ?? Found.nothing
@@ -561,9 +580,10 @@ enum LaunchedCode: Equatable, Sendable {
     /// bash's `-O` takes a shell option; zsh's is a flag of its own (CORRECT_ALL).
     private static let bash = Grammar(options: [
         "-c": .code, "-s": .standardInput, "-o": .value, "-O": .value, "--rcfile": .value, "--init-file": .value,
-    ], plusOptions: true)
-    private static let zsh = Grammar(options: ["-c": .code, "-s": .standardInput, "-o": .value, "--emulate": .value], plusOptions: true)
-    private static let shell = Grammar(options: ["-c": .code, "-s": .standardInput, "-o": .value], plusOptions: true)
+    ], plusOptions: true, codeIsCommands: true)
+    private static let zsh = Grammar(
+        options: ["-c": .code, "-s": .standardInput, "-o": .value, "--emulate": .value], plusOptions: true, codeIsCommands: true)
+    private static let shell = Grammar(options: ["-c": .code, "-s": .standardInput, "-o": .value], plusOptions: true, codeIsCommands: true)
     /// The swift driver's options, and the frontend's around a script it runs.
     private static let swiftOptions = Grammar(options: [
         "-e": .code, "-D": .value, "-F": .value, "-I": .value, "-L": .value, "-j": .value,
