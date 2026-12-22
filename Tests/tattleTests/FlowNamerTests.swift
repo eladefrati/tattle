@@ -220,6 +220,45 @@ final class FlowNamerTests: XCTestCase {
                        [FlowEvent(key: key, kind: .named("example.org", .http))])
     }
 
+    /// A request's headers can end in a later segment than they start in. A Host line counts
+    /// once its line end has come, and a request has no Host header only once its headers
+    /// have ended without one, or run past `HTTP.headLimit`.
+    func testAnHTTPRequestOverSeveralSegmentsIsReadWhole() {
+        let key = FlowKey(proto: .tcp, localPort: 50000, remote: peer, remotePort: 80)
+        let named = FlowEvent(key: key, kind: .named("example.com", .http))
+        /// What each segment of a request, sent in order, makes the namer say.
+        func events(_ segments: [String], cutAfterLast uncaptured: Int = 0) -> [[FlowEvent]] {
+            var n = namer()
+            _ = n.observe(tcp(port: 80, flags: 0x02, seq: 1), at: t0)
+            var seq: UInt32 = 2
+            return segments.enumerated().map { index, text in
+                var segment = tcp(port: 80, flags: 0x18, seq: seq, Array(text.utf8))
+                if index == segments.count - 1 { segment.uncaptured = uncaptured }
+                seq += UInt32(text.utf8.count + segment.uncaptured)
+                return n.observe(segment, at: t0 + 0.01)
+            }
+        }
+
+        XCTAssertEqual(events(["GET / HTTP/1.1\r\nHost: exam", "ple.com\r\n\r\n"]), [[], [named]], "the Host line cut by its segment")
+        XCTAssertEqual(events(["GET / HTTP/1.1\r\nHost: example.com\r", "\nAccept: */*\r\n\r\n"]), [[], [named]], "cut inside the line end")
+        XCTAssertEqual(events(["GET / HTTP/1.1\r\nAccept: */*\r\n", "Host: example.com\r\n\r\n"]), [[], [named]], "the Host line in the second segment")
+        XCTAssertEqual(events(["GET / HT", "TP/1.1\r\nHost: example.com\r\n"]), [[], [named]], "the request line cut")
+        XCTAssertEqual(events(["GET / HTTP/1.1\r\nHost: example.com\r\nAccept: */*"]), [[named]], "a whole Host line needs no more")
+        XCTAssertEqual(events(["GET / HTTP/1.1\r\nAccept: */*\r\n", "\r\nHost: example.com\r\n"]),
+                       [[], [FlowEvent(key: key, kind: .unnamed(.noServerName))]], "the headers ended without one")
+        XCTAssertEqual(events(["GET / HTTP/1.1\r\nHost: exam"], cutAfterLast: 9),
+                       [[FlowEvent(key: key, kind: .unnamed(.gap))]], "the rest of the line was not captured")
+
+        let filler = "X-Filler: " + String(repeating: "a", count: 1014) + "\r\n"
+        XCTAssertEqual(events(["GET / HTTP/1.1\r\n" + filler, filler + "Host: example.com\r\n\r\n"]),
+                       [[], [FlowEvent(key: key, kind: .unnamed(.noServerName))]], "no Host line in the first \(HTTP.headLimit) bytes")
+
+        var late = namer()
+        _ = late.observe(tcp(port: 80, flags: 0x02, seq: 1), at: t0)
+        XCTAssertEqual(late.observe(tcp(port: 80, flags: 0x18, seq: 2, Array("GET / HTTP/1.1\r\nHost: exam".utf8)), at: t0), [])
+        XCTAssertEqual(late.expire(now: t0 + FlowNamer.finalizeAfter), [FlowEvent(key: key, kind: .unnamed(.timeout))], "the rest never came")
+    }
+
     private func tlsOutcome(_ sni: [UInt8]) -> FlowEvent.Kind? {
         var n = namer()
         _ = n.observe(tcp(flags: 0x02, seq: 1), at: t0)

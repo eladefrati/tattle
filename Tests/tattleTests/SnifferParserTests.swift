@@ -347,16 +347,43 @@ final class SnifferParserTests: XCTestCase {
         }
     }
 
+    private static func outcome(_ result: HTTP.RequestResult) -> String {
+        switch result {
+        case .needMore: "needMore"
+        case .notRequest: "notRequest"
+        case .request(let request): "request(\(request.host ?? "nil"), hasHostHeader: \(request.hasHostHeader))"
+        }
+    }
+
+    private static func http(_ text: String) -> String { outcome(HTTP.request(Array(text.utf8)[...])) }
+
     func testHTTPHost() {
-        XCTAssertEqual(HTTP.request(Array("GET /x HTTP/1.1\r\nHost: example.org\r\nAccept: */*\r\n\r\n".utf8)[...])?.host, "example.org")
-        XCTAssertEqual(HTTP.request(Array("POST / HTTP/1.1\r\nhost:  api.example.org:8080 \r\n\r\n".utf8)[...])?.host, "api.example.org", "the port is not part of the name")
-        let late = HTTP.request(Array("GET / HTTP/1.1\r\n\r\nHost: late.example\r\n".utf8)[...])
-        XCTAssertNotNil(late, "a request")
-        XCTAssertNil(late?.host, "headers end at the blank line")
-        XCTAssertNil(HTTP.request(Array("SSH-2.0-OpenSSH\r\n".utf8)[...]))
-        let address = HTTP.request(Array("GET / HTTP/1.1\r\nHost: 17.253.144.10:8080\r\n\r\n".utf8)[...])
-        XCTAssertNotNil(address, "a request")
-        XCTAssertNil(address?.host, "an address is not a name, with a port or without")
+        XCTAssertEqual(Self.http("GET /x HTTP/1.1\r\nHost: example.org\r\nAccept: */*\r\n\r\n"), "request(example.org, hasHostHeader: true)")
+        XCTAssertEqual(Self.http("POST / HTTP/1.1\r\nhost:  api.example.org:8080 \r\n\r\n"), "request(api.example.org, hasHostHeader: true)", "the port is not part of the name")
+        XCTAssertEqual(Self.http("GET / HTTP/1.1\r\n\r\nHost: late.example\r\n"), "request(nil, hasHostHeader: false)", "headers end at the blank line")
+        XCTAssertEqual(Self.http("SSH-2.0-OpenSSH\r\n"), "notRequest")
+        XCTAssertEqual(Self.http("GET / HTTP/1.1\r\nHost: 17.253.144.10:8080\r\n\r\n"), "request(nil, hasHostHeader: true)", "an address is not a name, with a port or without")
+    }
+
+    /// A request can stop short of its headers' end, and no prefix of one may say anything
+    /// the whole does not: a line counts once its line end has come. Past `HTTP.headLimit`
+    /// bytes without a Host line the request is read as having none.
+    func testNoPrefixOfAnHTTPRequestSaysOtherwiseThanTheWhole() {
+        let upToHostLine = Array("GET /x HTTP/1.1\r\nAccept: */*\r\nHost: example.org\r\n".utf8)
+        let request = upToHostLine + Array("User-Agent: x\r\n\r\n".utf8)
+        for length in 4...request.count {
+            XCTAssertEqual(Self.outcome(HTTP.request(request.prefix(length))), length < upToHostLine.count ? "needMore" : "request(example.org, hasHostHeader: true)", "\(length) bytes")
+        }
+        let headless = Array("GET /x HTTP/1.1\r\nAccept: */*\r\n\r\n".utf8)
+        for length in 4...headless.count {
+            XCTAssertEqual(Self.outcome(HTTP.request(headless.prefix(length))), length < headless.count ? "needMore" : "request(nil, hasHostHeader: false)", "\(length) bytes")
+        }
+
+        let start = "GET / HTTP/1.1\r\nX-Filler: "
+        func padded(to length: Int, then rest: String) -> String { start + String(repeating: "a", count: length - start.utf8.count - 2) + "\r\n" + rest }
+        XCTAssertEqual(Self.http(padded(to: HTTP.headLimit - 19, then: "Host: example.org\r\n")), "request(example.org, hasHostHeader: true)", "the Host line ends at the limit")
+        XCTAssertEqual(Self.http(padded(to: HTTP.headLimit - 18, then: "Host: example.org\r\n")), "request(nil, hasHostHeader: false)", "its line end is past the limit")
+        XCTAssertEqual(Self.http(padded(to: HTTP.headLimit - 18, then: "Host: example.o")), "needMore", "short of the limit")
     }
 
     // MARK: DNS

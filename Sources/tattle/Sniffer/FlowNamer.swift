@@ -134,7 +134,9 @@ struct FlowNamer: Sendable {
         /// Named from the DNS map, a stand-in until the wire names it: a later wire name
         /// replaces it, a later failure does not.
         var dnsNamed = false
-        var tlsBuffer: [UInt8]? = []  // nil once the stream is known not to be TLS or HTTP
+        /// The stream's first bytes, a TLS handshake or an HTTP request, until they name the
+        /// flow or cannot. Nil from then on, and once the stream is known to be neither.
+        var tlsBuffer: [UInt8]? = []
         /// The sequence number of the SYN that opened a TCP flow.
         var synSeq: UInt32 = 0
         var nextSeq: UInt32 = 0
@@ -381,12 +383,21 @@ struct FlowNamer: Sendable {
 
     private func inspectTCP(_ flow: inout Flow, payload: ArraySlice<UInt8>) -> Inspection {
         guard var buffer = flow.tlsBuffer else { return .pending }
-        if buffer.isEmpty, payload.first != 0x16 {
-            flow.tlsBuffer = nil
-            guard let request = HTTP.request(payload) else { return .unnamed(.notHandshake) }
-            return request.host.map { .named($0, .http) } ?? .unnamed(request.hasHostHeader ? .noHostName : .noServerName)
-        }
         buffer.append(contentsOf: payload)
+        // The stream's first byte says which it can be: a TLS record, or a request's method.
+        guard buffer.first == 0x16 else {
+            switch HTTP.request(buffer[...]) {
+            case .request(let request):
+                flow.tlsBuffer = nil
+                return request.host.map { .named($0, .http) } ?? .unnamed(request.hasHostHeader ? .noHostName : .noServerName)
+            case .notRequest:
+                flow.tlsBuffer = nil
+                return .unnamed(.notHandshake)
+            case .needMore:
+                flow.tlsBuffer = buffer
+                return .pending
+            }
+        }
         switch TLS.clientHelloFromRecords(buffer) {
         case .hello(let sni):
             flow.tlsBuffer = nil

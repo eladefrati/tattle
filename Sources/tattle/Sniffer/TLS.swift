@@ -91,18 +91,33 @@ enum HTTP {
         let hasHostHeader: Bool
     }
 
-    static func request(_ payload: ArraySlice<UInt8>) -> Request? {
-        let head = Array(payload.prefix(2048))
-        let text = String(decoding: head, as: UTF8.self)
+    enum RequestResult {
+        /// A request whose Host line, or the end of its headers, has not come.
+        case needMore
+        case notRequest
+        case request(Request)
+    }
+
+    /// The most bytes of a request read for its Host header.
+    static let headLimit = 2048
+
+    /// Reads the start of a TCP stream, which may stop short of the request's headers' end:
+    /// a request can outgrow one segment. A line counts once its line end is in hand, so a
+    /// prefix that holds the method says nothing the whole request would not, short of
+    /// `headLimit`: a request with no Host line in that many bytes is read as having none.
+    /// A stream that stops inside the method is not read as a request.
+    static func request(_ stream: ArraySlice<UInt8>) -> RequestResult {
+        let text = String(decoding: stream.prefix(headLimit), as: UTF8.self)
         let methods = ["GET ", "POST ", "HEAD ", "PUT ", "DELETE ", "OPTIONS ", "CONNECT ", "PATCH "]
-        guard methods.contains(where: { text.hasPrefix($0) }) else { return nil }
-        for line in text.split(separator: "\r\n", omittingEmptySubsequences: false).dropFirst() {
-            if line.isEmpty { break }
+        guard methods.contains(where: { text.hasPrefix($0) }) else { return .notRequest }
+        // What follows the last line end is a line still to be completed, or nothing.
+        for line in text.split(separator: "\r\n", omittingEmptySubsequences: false).dropLast().dropFirst() {
+            if line.isEmpty { return .request(Request(host: nil, hasHostHeader: false)) }
             if line.lowercased().hasPrefix("host:") {
                 let value = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
-                return Request(host: HostName(value.utf8, allowingPort: true)?.text, hasHostHeader: true)
+                return .request(Request(host: HostName(value.utf8, allowingPort: true)?.text, hasHostHeader: true))
             }
         }
-        return Request(host: nil, hasHostHeader: false)
+        return stream.count < headLimit ? .needMore : .request(Request(host: nil, hasHostHeader: false))
     }
 }
