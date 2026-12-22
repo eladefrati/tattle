@@ -257,11 +257,11 @@ private struct QuitBar: View {
                         Button("Cancel") { armed = false }
                         Button("Force Quit \(name)") {
                             armed = false
-                            perform { try ProcessControl.forceQuit(pid: item.pid, uid: item.uid) }
+                            perform { try ProcessControl.forceQuit(pid: item.pid, uid: item.uid, started: item.started) }
                         }
                         .buttonStyle(.panelDanger)
                     } else {
-                        Button("Quit \(name)") { perform { try ProcessControl.quit(pid: item.pid, uid: item.uid) } }
+                        Button("Quit \(name)") { perform { try ProcessControl.quit(pid: item.pid, uid: item.uid, started: item.started) } }
                         Button("Force Quit\u{2026}") { armed = true }
                     }
                 }

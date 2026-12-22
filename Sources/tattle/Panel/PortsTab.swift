@@ -125,7 +125,7 @@ struct PortDetail: View {
 
     private func quit() {
         do {
-            try ProcessControl.quit(pid: item.pid, uid: item.uid)
+            try ProcessControl.quit(pid: item.pid, uid: item.uid, started: item.process?.started)
             actionError = nil
         } catch {
             actionError = String(describing: error)

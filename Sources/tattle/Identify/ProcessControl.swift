@@ -1,7 +1,10 @@
 import AppKit
 import Foundation
 
-/// Asking a process to quit. Only processes of the current user can be signalled.
+/// Asking a process to quit. Only processes of the current user can be signalled, and only the
+/// one that was listed: `started` is when the list says it started, and a pid that another
+/// process has by now, or none, gets nothing. It is nil for one that was gone before it could
+/// be listed.
 enum ProcessControl {
     enum ControlError: Error, Equatable, CustomStringConvertible {
         case notYours
@@ -25,10 +28,13 @@ enum ProcessControl {
     /// An app gets the regular quit; anything else gets SIGTERM, and so does an app the quit
     /// could not be sent to.
     @MainActor
-    static func quit(pid: Int32, uid: UInt32) throws {
+    static func quit(pid: Int32, uid: UInt32, started: Date?) throws {
         guard canQuit(uid: uid) else { throw ControlError.notYours }
-        if let app = NSRunningApplication(processIdentifier: pid), quitsAsApp(bundle: app.bundleURL?.path), app.terminate() { return }
-        guard kill(pid, SIGTERM) == 0 else { throw ControlError.failed(errno: errno) }
+        if let app = NSRunningApplication(processIdentifier: pid), quitsAsApp(bundle: app.bundleURL?.path) {
+            try confirm(pid, started: started)
+            if app.terminate() { return }
+        }
+        try signal(SIGTERM, to: pid, started: started)
     }
 
     /// Whether what Launch Services reports for a process is an app someone opened. A
@@ -37,8 +43,17 @@ enum ProcessControl {
     static func quitsAsApp(bundle: String?) -> Bool { bundle.flatMap(AppBundle.opened) != nil }
 
     /// SIGKILL: the process gets no chance to save or clean up.
-    static func forceQuit(pid: Int32, uid: UInt32) throws {
+    static func forceQuit(pid: Int32, uid: UInt32, started: Date?) throws {
         guard canQuit(uid: uid) else { throw ControlError.notYours }
-        guard kill(pid, SIGKILL) == 0 else { throw ControlError.failed(errno: errno) }
+        try signal(SIGKILL, to: pid, started: started)
+    }
+
+    private static func signal(_ signal: Int32, to pid: Int32, started: Date?) throws {
+        try confirm(pid, started: started)
+        guard kill(pid, signal) == 0 else { throw ControlError.failed(errno: errno) }
+    }
+
+    private static func confirm(_ pid: Int32, started: Date?) throws {
+        guard let started, ProcessTable.started(pid) == started else { throw ControlError.failed(errno: ESRCH) }
     }
 }

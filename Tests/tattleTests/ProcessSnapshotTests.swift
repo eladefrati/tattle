@@ -179,6 +179,40 @@ final class ProcessSnapshotTests: XCTestCase {
         XCTAssertFalse(ProcessControl.quitsAsApp(bundle: nil))
     }
 
+    /// The list is seconds old when Quit is pressed, and its pid can be another process's by then.
+    @MainActor
+    func testQuitReachesOnlyTheProcessThatWasListed() throws {
+        typealias Quit = @MainActor (Int32, Date?) throws -> Void
+        let ways: [(name: String, signal: Int32, quit: Quit)] = [
+            ("Quit", SIGTERM, { try ProcessControl.quit(pid: $0, uid: getuid(), started: $1) }),
+            ("Force Quit", SIGKILL, { try ProcessControl.forceQuit(pid: $0, uid: getuid(), started: $1) }),
+        ]
+        for way in ways {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+            process.arguments = ["30"]
+            try process.run()
+            defer { if process.isRunning { kill(process.processIdentifier, SIGKILL) } }
+            let pid = process.processIdentifier
+            let listed = try XCTUnwrap(ProcessTable.list(signature: { _ in nil }).first { $0.pid == pid }).started
+
+            for other in [listed.addingTimeInterval(-3), nil] {
+                XCTAssertThrowsError(try way.quit(pid, other), "\(way.name), the pid of a process that is gone") {
+                    XCTAssertEqual($0 as? ProcessControl.ControlError, .failed(errno: ESRCH))
+                }
+            }
+            usleep(100_000)
+            XCTAssertTrue(process.isRunning, "\(way.name) left the pid's new process alone")
+            guard process.isRunning else { continue }
+
+            try way.quit(pid, listed)
+            waitForExit(process, within: 10)
+            XCTAssertEqual(process.terminationReason, .uncaughtSignal, way.name)
+            XCTAssertEqual(process.terminationStatus, way.signal, way.name)
+            XCTAssertThrowsError(try way.quit(pid, listed), "\(way.name), gone since it was listed")
+        }
+    }
+
     func testAttributionAndRollup() {
         let snapshot = ProcessSnapshot.build(entries: machine, previous: nil, signature: sign, runningApp: running, takenAt: epoch)
         XCTAssertEqual(snapshot.items.count, machine.count)

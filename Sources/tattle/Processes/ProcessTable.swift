@@ -308,13 +308,12 @@ enum ProcessTable {
         let named = ProcessEntry.name(
             path: path, arguments: arguments, command: command, signature: path.flatMap { signature(pid, $0) },
             startedByLaunchd: info.kp_eproc.e_ppid == 1)
-        let started = info.kp_proc.p_starttime
         return ProcessEntry(
             pid: pid, parentPid: info.kp_eproc.e_ppid, uid: info.kp_eproc.e_ucred.cr_uid,
             name: named.name, path: path, program: named.program, interpreter: named.interpreter, runsUnnamedCode: named.runsUnnamedCode,
             script: named.script, arguments: arguments,
             workingDirectory: own ? workingDirectory(pid: pid) : nil,
-            started: Date(timeIntervalSince1970: Double(started.tv_sec) + Double(started.tv_usec) / 1_000_000))
+            started: started(of: info))
     }
 
     /// The current directory, through PROC_PIDVNODEPATHINFO, which answers only for the
@@ -380,12 +379,24 @@ enum ProcessTable {
 
     /// The kernel's name for a process: the file name of the program it last started, cut to
     /// `MAXCOMLEN` bytes. Nil when it has exited.
-    static func commandName(_ pid: Int32) -> String? {
+    static func commandName(_ pid: Int32) -> String? { record(of: pid).map(commandName(of:)) }
+
+    /// When the process that has `pid` now started, exactly as its entry in the list says. A pid
+    /// is given again once its process is gone; with its start time it names one process. Nil
+    /// when it has exited.
+    static func started(_ pid: Int32) -> Date? { record(of: pid).map(started(of:)) }
+
+    private static func started(of info: kinfo_proc) -> Date {
+        let started = info.kp_proc.p_starttime
+        return Date(timeIntervalSince1970: Double(started.tv_sec) + Double(started.tv_usec) / 1_000_000)
+    }
+
+    private static func record(of pid: Int32) -> kinfo_proc? {
         var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
         var info = kinfo_proc()
         var length = MemoryLayout<kinfo_proc>.stride
         guard sysctl(&mib, 4, &info, &length, nil, 0) == 0, length > 0, Int32(info.kp_proc.p_stat) != SZOMB else { return nil }
-        return commandName(of: info)
+        return info
     }
 
     /// The name the kernel gives a process running the file at `path`.
