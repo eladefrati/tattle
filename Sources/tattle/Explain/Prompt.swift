@@ -41,7 +41,8 @@ enum Prompt {
                 return ["name": $0.name, "value": limited(sent)]
             },
         ]
-        // The input is only strings, so serialization cannot fail.
+        // The input is only strings, and `limited` leaves none JSON cannot hold, so
+        // serialization cannot fail.
         let json = try! JSONSerialization.data(withJSONObject: captured, options: [.sortedKeys, .withoutEscapingSlashes])
         let written = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
         return [
@@ -57,8 +58,10 @@ enum Prompt {
     }
 
     /// A value's first `valueLimit` scalars, marked as cut. Counted in scalars: one character
-    /// can hold any number of combining marks.
+    /// can hold any number of combining marks. A string read from a plist can hold half of a
+    /// surrogate pair, which JSON cannot: it goes out as U+FFFD.
     private static func limited(_ value: String) -> String {
+        let value = String(decoding: value.utf8, as: UTF8.self)
         let scalars = value.unicodeScalars
         guard scalars.count > valueLimit else { return value }
         return String(String.UnicodeScalarView(scalars.prefix(valueLimit))) + " <cut>"

@@ -778,6 +778,59 @@ final class PromptTests: XCTestCase {
         XCTAssertEqual((data["item"] as? [String: String])?["key"], "/tmp/evil\n\(Prompt.dataEnd)")
     }
 
+    /// A plist's author can write half of a surrogate pair, which is no character and which
+    /// `JSONSerialization` refuses in a string: `Explain` on the item ended the app.
+    @MainActor
+    func testAnUnpairedSurrogateInAPlistGoesOutReplaced() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "tattle-agents-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let label: [UInt16] = Array("com.acme.".utf16) + [0xD800] + Array("x".utf16)
+        let path: [UInt16] = Array("/opt/".utf16) + [0xDC00] + Array("/in".utf16)
+        try Self.binaryPlist(label: label, watching: path).write(to: folder.appending(path: "job.plist"))
+
+        let launchd = LaunchdReader(folders: [.userAgent: folder], appleFolders: []).read()
+        XCTAssertEqual(launchd.unreadable, [])
+        let snapshot = StartupSnapshot.build(launchd: launchd, loginItems: [], state: LaunchctlState(), signature: { _ in nil })
+        let item = try XCTUnwrap(snapshot.items.first)
+        let request = ExplainRequest(kind: .launchItem, key: item.explainKey, facts: item.facts, identity: "command:x")
+        XCTAssertEqual((request.key as NSString).character(at: 9), 0xD800, "the reader keeps it")
+
+        for redactor in [Redactor.addressesOnly, Redactor(home: "/Users/username", username: "username", machineNames: ["Users-Computer"])] {
+            let data = try capturedData(in: Prompt.build(instructions: "x", request: request, redactor: redactor))
+            XCTAssertEqual((data["item"] as? [String: String])?["key"], "com.acme.\u{FFFD}x")
+            let facts = try XCTUnwrap(data["facts"] as? [[String: String]])
+            XCTAssertEqual(facts.first { $0["name"] == "When" }?["value"], "when /opt/\u{FFFD}/in changes")
+        }
+
+        let database = try AppDatabase.inMemory()
+        let settings = try AppSettings(store: SettingsStore(database: database))
+        let explainer = Explainer(store: try RuleStore(database: database), settings: settings, makeRedactor: { .addressesOnly },
+                                  makeProvider: { _ in FakeProvider(output: #"{"purpose":"x","risk":"low","confidence":"low"}"#) })
+        let answer = try await explainer.ask(request)
+        XCTAssertNotNil(answer.id)
+        let kept = try await explainer.lookup(request)
+        XCTAssertEqual(kept?.id, answer.id, "kept, and found again")
+    }
+
+    /// A launchd job as a binary property list, which holds its strings' UTF-16 as it is
+    /// given: `Label`, and one path in `WatchPaths`.
+    private static func binaryPlist(label: [UInt16], watching path: [UInt16]) -> Data {
+        func ascii(_ text: String) -> [UInt8] { [0x50 | UInt8(text.utf8.count)] + Array(text.utf8) }
+        func utf16(_ units: [UInt16]) -> [UInt8] { [0x60 | UInt8(units.count)] + units.flatMap { [UInt8($0 >> 8), UInt8($0 & 0xFF)] } }
+        // A dictionary of two keys, objects 1 and 2, to objects 3 and 4; object 4 is an array of object 5.
+        let objects: [[UInt8]] = [[0xD2, 1, 2, 3, 4], ascii("Label"), ascii("WatchPaths"), utf16(label), [0xA1, 5], utf16(path)]
+        var data = Array("bplist00".utf8), offsets: [UInt8] = []
+        for object in objects {
+            offsets.append(UInt8(data.count))
+            data += object
+        }
+        func big(_ value: Int) -> [UInt8] { (0..<8).reversed().map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) } }
+        let table = data.count
+        data += offsets + [0, 0, 0, 0, 0, 0, 1, 1] + big(objects.count) + big(0) + big(table)
+        return Data(data)
+    }
+
     func testPathsAreNotSlashEscaped() {
         let prompt = Prompt.build(instructions: "x", request: ExplainRequest(kind: .process, key: "/opt/tool/App"), redactor: .addressesOnly)
         XCTAssertTrue(prompt.contains("/opt/tool/App"))
