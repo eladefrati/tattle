@@ -104,8 +104,12 @@ enum DNS {
         }
     }
 
-    /// A name whose bytes in the stream run past the reader's end, inside the reply.
-    private enum NameError: Error { case pastRecord }
+    private enum NameError: Error {
+        /// The name's bytes in the stream run past the reader's end, inside the reply.
+        case pastRecord
+        /// The name is past 255 bytes or 64 pointers, or the reply's walk is spent.
+        case overLimit
+    }
 
     /// A name already read from some offset of the message, with the labels and pointers
     /// that reading walked and the pointers it followed.
@@ -116,9 +120,9 @@ enum DNS {
     // lies within the reader's end, a record's RDATA for a CNAME; a pointer can lead anywhere
     // in the reply. A name that runs past that end throws `NameError.pastRecord`. Nil for a name that is
     // not a host name; a label holding a dot is one, since joining would hide it. Each label
-    // and pointer spends one of the reply's `walk`. Throws for a name past RFC 1035's 255
-    // bytes or a walk past the reply's limit: the walk stops inside the name, so where it
-    // ends in the stream is unknown.
+    // and pointer spends one of the reply's `walk`. Throws `NameError.overLimit` for a name
+    // past RFC 1035's 255 bytes or a walk past the reply's limit: the walk stops inside the
+    // name, so where it ends in the stream is unknown.
     //
     // Compression has many records name one owner by a pointer to it. `known` holds the names
     // read so far in this message by the offset each starts at, so that one is decoded and
@@ -145,7 +149,7 @@ enum DNS {
                 break
             }
             walk -= 1
-            guard walk >= 0 else { throw ByteReader.ParseError.short }
+            guard walk >= 0 else { throw NameError.overLimit }
             if len & 0xc0 == 0xc0 {
                 guard pos + 1 < end else { throw short(pos + 1 < bytes.count) }
                 let target = ((len & 0x3f) << 8) | Int(bytes[pos + 1])
@@ -153,12 +157,12 @@ enum DNS {
                 jumped = true
                 pos = target
                 hops += 1
-                guard hops < 64 else { throw ByteReader.ParseError.short }
+                guard hops < 64 else { throw NameError.overLimit }
                 if labels.isEmpty {
                     if let name = known[target] {
                         walk -= name.walk
                         hops += name.hops
-                        guard walk >= 0, hops < 64 else { throw ByteReader.ParseError.short }
+                        guard walk >= 0, hops < 64 else { throw NameError.overLimit }
                         return name.name
                     }
                     starts.append((target, walk, hops))
@@ -167,7 +171,7 @@ enum DNS {
             }
             guard pos + 1 + len <= end else { throw short(pos + 1 + len <= bytes.count) }
             length += 1 + len
-            guard length <= 255 else { throw ByteReader.ParseError.short }
+            guard length <= 255 else { throw NameError.overLimit }
             labels.append(bytes[(pos + 1)..<(pos + 1 + len)])
             pos += 1 + len
         }
