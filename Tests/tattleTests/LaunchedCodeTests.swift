@@ -97,6 +97,86 @@ final class LaunchedCodeTests: XCTestCase {
         XCTAssertEqual(oneLiner.interpreter, "perl")
     }
 
+    /// bun, deno and dotnet run a script file as an interpreter does, and are programs of
+    /// their own for everything else their first word can be.
+    func testARuntimeRunsAScriptFileOrItsOwnCode() {
+        let bun = "/opt/homebrew/bin/bun", deno = "/opt/homebrew/bin/deno", dotnet = "/usr/local/share/dotnet/dotnet"
+        let scripts: [(String, [String], String)] = [
+            (bun, ["/x/a.ts", "/bin/ls"], "/x/a.ts"),
+            (bun, ["run", "/x/a.ts"], "/x/a.ts"),
+            (bun, ["--watch", "run", "./a"], "./a"),
+            (bun, ["--cwd", "/x", "index.tsx"], "index.tsx"),
+            (bun, ["-r", "/x/pre.ts", "--port=3000", "-bi", "server.mjs"], "server.mjs"),
+            // A value that is optional comes only after "=".
+            (bun, ["--inspect", "a.js"], "a.js"),
+            (bun, ["-c", "a.js"], "a.js"),
+            (bun, ["-c=bunfig.toml", "--inspect=9229", "a.js"], "a.js"),
+            (bun, ["--aot-program-file", "/x/app.aot"], "/x/app.aot"),
+            (deno, ["run", "/x/a.ts", "/bin/ls"], "/x/a.ts"),
+            (deno, ["run", "--allow-net", "-R=/x", "-W/tmp", "a.ts"], "a.ts"),
+            (deno, ["run", "-Ac", "deno.json", "--lock", "deno.lock", "main.ts"], "main.ts"),
+            (deno, ["run", "--lock", "-c", "deno.json", "main.ts"], "main.ts"),
+            (deno, ["run", "--inspect", "--watch", "-r", "src/main.ts"], "src/main.ts"),
+            (deno, ["serve", "--port", "8080", "--host", "0.0.0.0", "/x/server.ts"], "/x/server.ts"),
+            (deno, ["-q", "-L", "debug", "run", "--", "a.ts"], "a.ts"),
+            (deno, ["/x/a.ts"], "/x/a.ts"),
+            (dotnet, ["/x/app.dll", "serve"], "/x/app.dll"),
+            (dotnet, ["--roll-forward", "Major", "--fx-version", "9.0.0", "/x/App.DLL"], "/x/App.DLL"),
+            (dotnet, ["exec", "--runtimeconfig", "/x/app.runtimeconfig.json", "--depsfile", "/x/app.deps.json", "app.dll"], "app.dll"),
+        ]
+        for (program, arguments, path) in scripts {
+            XCTAssertEqual(code(program, arguments), script(path, run: program), "\(program) \(arguments)")
+        }
+        let own: [(String, [String])] = [
+            (bun, []), (bun, ["install"]), (bun, ["dev"]), (bun, ["run", "dev"]), (bun, ["run", "build.prod"]),
+            (bun, ["test", "/x/a.test.ts"]), (bun, ["build", "./index.ts"]), (bun, ["x", "cowsay"]), (bun, ["--version"]),
+            (deno, []), (deno, ["lsp"]), (deno, ["fmt", "a.ts"]), (deno, ["test", "/x/a_test.ts"]), (deno, ["task", "dev"]),
+            (deno, ["run", "dev"]), (deno, ["run", "-A", "npm:vite"]), (deno, ["run", "jsr:@std/http/file-server"]),
+            (deno, ["run", "https://example.com/x.ts"]), (deno, ["run"]),
+            (dotnet, []), (dotnet, ["build"]), (dotnet, ["run", "--project", "/x/app.csproj"]), (dotnet, ["test", "/x/a.dll"]),
+            (dotnet, ["--info"]), (dotnet, ["/x/app"]), (dotnet, ["exec", "/x/app"]),
+        ]
+        for (program, arguments) in own {
+            XCTAssertEqual(code(program, arguments), .program(program), "\(program) \(arguments)")
+            XCTAssertEqual(signer(program, arguments), .developerID(name: program), "\(program) \(arguments)")
+        }
+        for (program, arguments) in [(bun, ["-e", "1", "/x/a.ts"]), (bun, ["--print", "1"]), (deno, ["eval", "1"]), (deno, ["eval", "--ext=ts", "/x/a.ts"])] {
+            XCTAssertEqual(signer(program, arguments), .unnamed, "\(program) \(arguments)")
+        }
+        for (program, arguments) in [(bun, ["run", "-"]), (deno, ["run", "-A", "-"])] {
+            XCTAssertEqual(code(program, arguments), .standardInput(interpreter: URL(fileURLWithPath: program).lastPathComponent), "\(program) \(arguments)")
+        }
+
+        let served = ProcessEntry.name(path: deno, arguments: [deno, "run", "-A", "/x/server.ts"], command: "deno")
+        XCTAssertEqual(served.name, "server.ts")
+        XCTAssertEqual(served.interpreter, "deno")
+        XCTAssertEqual(served.script, "/x/server.ts")
+        let itself = ProcessEntry.name(path: deno, arguments: [deno, "lsp"], command: "deno")
+        XCTAssertEqual(itself.name, "deno")
+        XCTAssertNil(itself.interpreter)
+        let unread = ProcessEntry.name(path: deno, arguments: nil, command: "deno")
+        XCTAssertEqual(unread.interpreter, "deno", "what another account's arguments would name is not known")
+        XCTAssertTrue(unread.runsUnnamedCode)
+    }
+
+    /// lua is an interpreter only: its options from the manual's "Lua Standalone".
+    func testLuaRunsAScriptCodeOrItsStandardInput() {
+        let lua = "/opt/homebrew/bin/lua"
+        let scripts: [(String, [String], String)] = [
+            (lua, ["/x/a.lua", "/bin/ls"], "/x/a.lua"),
+            (lua, ["-l", "socket", "-i", "/x/a.lua"], "/x/a.lua"),
+            (lua, ["-lsocket", "-W", "--", "a.lua"], "a.lua"),
+            ("/opt/homebrew/bin/lua5.4", ["-E", "/x/a.lua"], "/x/a.lua"),
+        ]
+        for (program, arguments, path) in scripts {
+            XCTAssertEqual(code(program, arguments), script(path, run: program), "\(program) \(arguments)")
+        }
+        XCTAssertEqual(signer(lua, ["-e", "print(1)", "/x/a.lua"]), .unnamed)
+        XCTAssertEqual(signer(lua, ["-eprint(1)"]), .unnamed)
+        XCTAssertEqual(code(lua, ["-"]), .standardInput(interpreter: "lua"))
+        XCTAssertEqual(code(lua, []), .standardInput(interpreter: "lua"))
+    }
+
     func testAScriptReadsAsAScriptWhoeverSignedItsFile() {
         // A script rarely carries a signature, and no interpreter runs a signed binary as its
         // script: a signed file in the script's place was read there by mistake.

@@ -5,8 +5,9 @@ import Foundation
 /// by what it starts (`started`), and Processes names and marks a process by what it runs
 /// (`running`).
 ///
-/// The options each interpreter and wrapper takes come from its manual page. An option the
-/// tables do not list counts as taking no value.
+/// The options each interpreter and wrapper takes come from its manual page, and a runtime's
+/// (`runtimes`) from where its table says. An option the tables do not list counts as taking
+/// no value.
 enum LaunchedCode: Equatable, Sendable {
     /// A program that runs its own code.
     case program(String)
@@ -90,9 +91,9 @@ enum LaunchedCode: Equatable, Sendable {
     }
 
     /// What a running process runs: its executable's code, unless the executable is an
-    /// interpreter or one of Apple's developer tools. A wrapper has by then replaced itself
-    /// with the program or started it as a process of its own. `arguments` follow argv[0], nil
-    /// when they cannot be read.
+    /// interpreter, a runtime given a script, or one of Apple's developer tools. A wrapper has
+    /// by then replaced itself with the program or started it as a process of its own.
+    /// `arguments` follow argv[0], nil when they cannot be read.
     static func running(executable: String, arguments: [String]?, identity: Identity) -> LaunchedCode {
         let name = (executable as NSString).lastPathComponent
         if swiftTools.contains(identity.name.lowercased()) {
@@ -100,6 +101,8 @@ enum LaunchedCode: Equatable, Sendable {
             if let code = swift(name, arguments: arguments) { return code }
         } else if let grammar = grammar(of: identity.name, in: interpreters) {
             return interpreted(by: name, arguments: arguments, grammar)
+        } else if let grammar = grammar(of: identity.name, in: runtimes) {
+            return hosted(by: executable, arguments: arguments, grammar)
         }
         return identity.isDeveloperTool ? .unnamed(interpreter: name) : .program(executable)
     }
@@ -412,6 +415,32 @@ enum LaunchedCode: Equatable, Sendable {
         }
     }
 
+    /// What a runtime that is also a program of its own runs (`runtimes`): a script file, code
+    /// in the command line or its standard input, as an interpreter does. Otherwise its own
+    /// code, as any program: for one of its commands, a package's script or a task by name, a
+    /// package or a URL, and with nothing to run. What its arguments would name when they
+    /// cannot be read is not known.
+    private static func hosted(by executable: String, arguments: [String]?, _ grammar: Grammar) -> LaunchedCode {
+        let name = (executable as NSString).lastPathComponent
+        guard let arguments else { return .unnamed(interpreter: name) }
+        switch scan(arguments, grammar) {
+        case .code: return .inline(interpreter: name)
+        case .standardInput: return .standardInput(interpreter: name)
+        case .file(let path): return scriptFile(path, interpreter: name)
+        case .operand(let index):
+            let word = arguments[index]
+            switch grammar.subcommands[word] {
+            case .runs:
+                var rest = grammar
+                rest.subcommands = [:]
+                return hosted(by: executable, arguments: Array(arguments[(index + 1)...]), rest)
+            case .code: return .inline(interpreter: name)
+            case nil: return grammar.isScriptFile(word) ? scriptFile(word, interpreter: name) : .program(executable)
+            }
+        case .named, .nothing: return .program(executable)
+        }
+    }
+
     /// The file a shell's code starts by running: the first word of the code at `index`, when
     /// it is an absolute path the shell takes as written. Nil for a word that holds anything a
     /// shell expands, quotes or ends a command at, for a folder, and when the word after the
@@ -479,6 +508,9 @@ enum LaunchedCode: Equatable, Sendable {
         case file
         /// The option takes a value, in the same word or the next.
         case value
+        /// The option takes a value in the same word, or in the next when that is not an
+        /// option (`deno --lock`).
+        case valueIfNotAnOption
         /// The option takes a value only in the same word ("-i.bak"), if at all.
         case attachedValue
         /// The option takes octal digits in the same word ("-l012"), and the letters after
@@ -489,6 +521,14 @@ enum LaunchedCode: Equatable, Sendable {
     }
 
     private enum OperandsBeforeCommand { case none, one, assignments }
+
+    /// A runtime's first operand that is not what runs.
+    private enum Subcommand {
+        /// What runs is named after it, as without it (`deno run`, `dotnet exec`).
+        case runs
+        /// The words after it hold the code (`deno eval`).
+        case code
+    }
 
     private struct Grammar {
         var options: [String: Takes]
@@ -507,6 +547,11 @@ enum LaunchedCode: Equatable, Sendable {
         /// The code the command line holds is a shell's commands, whose first word can name a
         /// file to run.
         var codeIsCommands = false
+        /// A runtime's subcommands that run a script file or code.
+        var subcommands: [String: Subcommand] = [:]
+        /// Whether a runtime's first operand is a script file, and not one of its commands, a
+        /// name or a URL.
+        var isScriptFile: @Sendable (String) -> Bool = { _ in true }
         /// What comes before the command a wrapper runs: `script`'s transcript file, `login`'s
         /// user, `env`'s assignments.
         var operandsBeforeCommand = OperandsBeforeCommand.none
@@ -539,6 +584,9 @@ enum LaunchedCode: Equatable, Sendable {
             case .standardInput: return .standardInput
             case .file: return value(attached: attached).map(Found.file) ?? Found.nothing
             case .value: _ = value(attached: attached); return nil
+            case .valueIfNotAnOption:
+                if attached == nil, index < arguments.count, !arguments[index].hasPrefix("-") { index += 1 }
+                return nil
             case .attachedValue, .octal, .octalOrHex: return nil
             }
         }
@@ -631,6 +679,57 @@ enum LaunchedCode: Equatable, Sendable {
         ], operandIsScript: false, readsStandardInput: false),
         "expect": Grammar(options: ["-c": .code, "-f": .file, "-b": .file, "-D": .value], grouped: false),
         "awk": Grammar(options: ["-f": .file, "-v": .value, "-F": .value], operandIsScript: false, operandIsCode: true),
+        // After `-e` code, lua also runs a script the line names: read as the code alone.
+        "lua": Grammar(options: ["-e": .code, "-l": .value]),
+    ]
+
+    /// Runtimes that are also programs of their own: given a script file they run it as an
+    /// interpreter does, and given one of their commands they run their own code (`hosted`).
+    private static let runtimes: [String: Grammar] = [
+        // Options from Bun's own declarations (`src/runtime/cli/Arguments.rs`); one whose value
+        // is optional takes it only after "=". Bun runs an absolute path or one that starts with
+        // "./" as a file, and a name with a source file's extension too; after `run`, a script
+        // of that name in package.json would run first, which the line does not show.
+        "bun": Grammar(options: [
+            "-e": .code, "--eval": .code, "-p": .code, "--print": .code, "--aot-program-file": .file, "-c": .attachedValue,
+            "--env-file": .value, "--cwd": .value, "--main-fields": .value, "--extension-order": .value,
+            "--tsconfig-override": .value, "-d": .value, "--define": .value, "--drop": .value, "--feature": .value,
+            "-l": .value, "--loader": .value, "--jsx-factory": .value, "--jsx-fragment": .value, "--jsx-import-source": .value,
+            "--jsx-runtime": .value, "--watch-kill-signal": .value, "-r": .value, "--preload": .value, "--require": .value,
+            "--import": .value, "--cpu-prof-name": .value, "--cpu-prof-dir": .value, "--cpu-prof-interval": .value,
+            "--heap-prof-name": .value, "--heap-prof-dir": .value, "--heap-prof-interval": .value, "--install": .value,
+            "--port": .value, "-u": .value, "--origin": .value, "--conditions": .value, "--fetch-preconnect": .value,
+            "--max-http-header-size": .value, "--dns-result-order": .value, "--redirect-warnings": .value,
+            "--disable-warning": .value, "--title": .value, "--unhandled-rejections": .value, "--console-depth": .value,
+            "--user-agent": .value, "--cron-title": .value, "--cron-period": .value, "--trace-event-categories": .value,
+            "--trace-event-file-pattern": .value, "--stack-trace-limit": .value,
+            "--network-family-autoselection-attempt-timeout": .value, "--tls-keylog": .value, "--aot-graph-fd": .value,
+            "--aot-checked": .value, "--aot-decode-crash-report": .value, "-F": .value, "--filter": .value, "--shell": .value,
+            "--elide-lines": .value,
+        ], subcommands: ["run": .runs], isScriptFile: { word in
+            word.hasPrefix("/") || word.hasPrefix("./")
+                || ["js", "jsx", "ts", "tsx", "mjs", "cjs", "mts", "cts"].contains((word as NSString).pathExtension)
+        }),
+        // Options from `deno run --help` and `deno serve --help` (2.9); one shown as `[=VALUE]`
+        // takes its value only in the same word. `deno run` runs a file, or else a task of that
+        // name, a package or a URL: a word with a ":" or with neither a "/" nor an extension is
+        // not read as a file.
+        "deno": Grammar(options: [
+            "--ext": .value, "--import-map": .value, "--node-modules-linker": .value, "-c": .value, "--config": .value,
+            "--lock": .valueIfNotAnOption, "--cert": .value, "--min-dep-age": .value, "--inspect-publish-uid": .value,
+            "--location": .value, "--seed": .value, "--preload": .value, "--require": .value, "--conditions": .value,
+            "-L": .value, "--log-level": .value, "--port": .value, "--host": .value,
+            "-r": .attachedValue, "-P": .attachedValue, "-R": .attachedValue, "-W": .attachedValue, "-I": .attachedValue,
+            "-N": .attachedValue, "-E": .attachedValue, "-S": .attachedValue,
+        ], subcommands: ["run": .runs, "serve": .runs, "eval": .code], isScriptFile: { word in
+            !word.contains(":") && (word.contains("/") || !(word as NSString).pathExtension.isEmpty)
+        }),
+        // Options from Microsoft's page for the `dotnet` command: it runs an application's
+        // .dll, and any other first word is one of its commands.
+        "dotnet": Grammar(options: [
+            "--additionalprobingpath": .value, "--additional-deps": .value, "--fx-version": .value, "--roll-forward": .value,
+            "--depsfile": .value, "--runtimeconfig": .value,
+        ], grouped: false, subcommands: ["exec": .runs], isScriptFile: { ($0 as NSString).pathExtension.lowercased() == "dll" }),
     ]
 
     /// Interpreters only in a command line: a job run through java runs its jar, not Apple's

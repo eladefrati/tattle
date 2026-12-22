@@ -159,6 +159,35 @@ final class PortsSnapshotTests: XCTestCase {
         XCTAssertEqual(program.facts.first { $0.name == "Path" }?.value, "/x/server")
     }
 
+    /// A runtime that is also a program of its own runs a script file as an interpreter does:
+    /// two listeners through one runtime are two scripts, and an answer for one is not the
+    /// other's.
+    func testListenersRunThroughOneRuntimeAreTheirOwnScripts() throws {
+        let runtime = CodeSignature(signer: .developerID(name: "Runtime Inc"), identifier: "runtime", teamIdentifier: "TEAM1")
+        let lines: [(program: String, before: [String], first: String, second: String)] = [
+            ("/opt/homebrew/bin/bun", [], "/x/a.ts", "/x/b.ts"),
+            ("/opt/homebrew/bin/deno", ["run", "--allow-net"], "/x/a.ts", "/x/b.ts"),
+            ("/usr/local/share/dotnet/dotnet", [], "/x/a.dll", "/x/b.dll"),
+            ("/opt/homebrew/bin/lua", [], "/x/a.lua", "/x/b.lua"),
+        ]
+        for line in lines {
+            let processes: [Int32: ProcessEntry] = [
+                40: process(40, line.program, arguments: [line.program] + line.before + [line.first]),
+                41: process(41, line.program, arguments: [line.program] + line.before + [line.second]),
+            ]
+            let snapshot = PortsSnapshot.build(
+                entries: [entry(.tcp, "127.0.0.1", 8000, pid: 40), entry(.tcp, "127.0.0.1", 8001, pid: 41)],
+                services: .empty, processes: { processes[$0] }, signature: { _ in runtime })
+            let first = try XCTUnwrap(snapshot.items.first { $0.port == 8000 }), second = try XCTUnwrap(snapshot.items.first { $0.port == 8001 })
+            XCTAssertNotEqual(first.identity, second.identity, line.program)
+            XCTAssertEqual(first.identity, .script(at: line.first), line.program)
+            XCTAssertEqual(second.identity, .script(at: line.second), line.program)
+            XCTAssertEqual(first.processName, URL(fileURLWithPath: line.first).lastPathComponent, line.program)
+            XCTAssertEqual(first.signature?.signer, .script, line.program)
+            XCTAssertEqual(first.interpreterSignature, runtime, line.program)
+        }
+    }
+
     /// A socket's uid is whoever created it: launchd creates a socket-activated agent's as
     /// root, and a server can bind as root and drop privileges.
     func testAListenerRunsAsItsProcessNotItsSocket() throws {
