@@ -932,6 +932,17 @@ final class StartupSnapshotTests: XCTestCase {
         XCTAssertEqual(try identity("/x/My Agent", [], reading: unsigned), CodeIdentity.command("/x/My Agent", file: "/x/My Agent"))
     }
 
+    /// A space in the program's own path is in no argument: such a line reads as it did
+    /// joined by spaces, and the answers kept under that identity stay its own.
+    func testALineWhoseOnlySpacesAreInItsProgramsPathKeepsItsIdentity() throws {
+        let unsigned: (String) -> CodeSignature? = { _ in CodeSignature(signer: .unsigned) }
+        let program = "/Library/Application Support/Vendor/agent"
+        XCTAssertEqual(try identity(program, ["--daemon", "-v"], reading: unsigned), CodeIdentity.command("\(program) --daemon -v", file: program))
+        XCTAssertNotEqual(try identity(program, ["--name", "My Agent"], reading: unsigned), CodeIdentity.command("\(program) --name My Agent", file: program),
+                          "an argument with a space still tells where the words end")
+        XCTAssertNotEqual(try identity(program, ["--name", "My Agent"], reading: unsigned), try identity(program, ["--name", "My", "Agent"], reading: unsigned))
+    }
+
     private func identity(_ program: String, _ arguments: [String], reading: @escaping (String) -> CodeSignature?) throws -> CodeIdentity? {
         var item = job("a", program: program)
         item.arguments = arguments

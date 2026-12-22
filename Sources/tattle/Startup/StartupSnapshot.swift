@@ -155,11 +155,13 @@ struct StartupItem: Equatable, Sendable, Identifiable {
         }
     }
 
-    /// The words of a line as its identity holds them, so that two ways to split one text differ:
-    /// joined by NUL, which no argument can hold, when a word has a space in it. Joined by spaces
-    /// otherwise, as `runs` is: answers are kept under the identities that gives.
+    /// The words of a line as its identity holds them, so that two ways to split its arguments
+    /// differ: joined by NUL, which no argument can hold, when an argument has a space in it.
+    /// Joined by spaces otherwise, as `runs` is: answers are kept under the identities that
+    /// gives, and a space in the program's own path ("/Library/Application Support/...") is
+    /// common enough that such a line keeps its own.
     private static func identityLine(_ words: [String]) -> String {
-        words.joined(separator: words.contains { $0.contains(" ") } ? "\0" : " ")
+        words.joined(separator: words.dropFirst().contains { $0.contains(" ") } ? "\0" : " ")
     }
 
     /// The app's sentence that opens "Why it is probably here": when it runs, or what keeps it
