@@ -32,6 +32,37 @@ final class BuildTests: XCTestCase {
         }
     }
 
+    /// The signing step as make prints it for each branch, run with a stand-in codesign that fails
+    /// for the broker alone. Going on would leave the error to a later check, which names another
+    /// cause.
+    func testAFailedBrokerSigningStopsTheBuild() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "signing-\(getpid())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let codesign = directory.appending(path: "codesign"), log = directory.appending(path: "log")
+        try """
+            #!/bin/sh
+            for path; do :; done
+            echo "$path" >> "$SIGNING_LOG"
+            case "$path" in */tattle-capture-broker) exit "$BROKER_STATUS" ;; esac
+
+            """.write(to: codesign, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: codesign.path)
+
+        for identity in ["", "-"] {
+            let lines = try recipe(["SIGN_IDENTITY=\(identity)"])
+            let start = try XCTUnwrap(lines.firstIndex { $0.hasPrefix("if [ -n \"\(identity)\" ]") })
+            let step = command(lines, from: start)
+            for (status, signed) in [("0", 2), ("1", 1)] {
+                try? FileManager.default.removeItem(at: log)
+                let result = try sh(step, environment: ["PATH": "\(directory.path):/usr/bin:/bin", "SIGNING_LOG": log.path, "BROKER_STATUS": status])
+                XCTAssertEqual(result.status == 0, status == "0", "identity \"\(identity)\", codesign exits \(status) for the broker")
+                let calls = try String(contentsOf: log, encoding: .utf8).split(separator: "\n")
+                XCTAssertEqual(calls.count, signed, "identity \"\(identity)\": \(calls)")
+            }
+        }
+    }
+
     /// make app records the commit under the key Settings reads, and leaves both version
     /// numbers as the source's Info.plist holds them.
     func testEveryBuildRecordsItsCommitAndKeepsTheCommittedVersion() throws {
@@ -159,6 +190,28 @@ final class BuildTests: XCTestCase {
             XCTAssertEqual(process.terminationStatus, refused == nil ? 0 : 1, "\(file.lastPathComponent): \(message)")
             if let refused { XCTAssertTrue(message.hasSuffix(": \(refused)\n"), "\(file.lastPathComponent): \(message)") }
         }
+    }
+
+    /// The whole command that starts at `start` in make's dry run, which prints a command's
+    /// continued lines as the Makefile has them.
+    private func command(_ lines: [String], from start: Int) -> String {
+        let end = lines[start...].firstIndex { !$0.hasSuffix("\\") } ?? lines.endIndex - 1
+        return lines[start...end].joined(separator: "\n")
+    }
+
+    /// Runs one of the recipe's commands as make would, in the repository.
+    private func sh(_ command: String, environment: [String: String]? = nil) throws -> (status: Int32, errors: String) {
+        let process = Process(), errors = Pipe()
+        process.executableURL = URL(filePath: "/bin/sh")
+        process.arguments = ["-c", command]
+        process.currentDirectoryURL = repository
+        if let environment { process.environment = environment }
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = errors
+        try process.run()
+        let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        XCTAssertTrue(waitForExit(process))
+        return (process.terminationStatus, message)
     }
 
     private func run(_ path: String, _ arguments: [String], environment: [String: String]? = nil, status: Int32 = 0) throws {
