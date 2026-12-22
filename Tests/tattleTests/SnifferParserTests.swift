@@ -633,6 +633,58 @@ final class SnifferParserTests: XCTestCase {
         XCTAssertEqual(DNS.parseReply(aaaa[...])?.addresses.count, 69)
     }
 
+    /// Compression lets every record of a reply name its owner by a pointer to one name. The
+    /// name is decoded and checked as a host name once, however many records point at it, so
+    /// 99 records under the longest name there is cost little more than 99 under a short
+    /// one: under twice the time in a debug build, where decoding it at every record costs
+    /// about eleven times. The bound stands between. The time is the thread's own on a
+    /// processor, the two replies are run in turn and the best of five is kept, as in
+    /// `assertTimeGrowsInProportion`.
+    func testANameManyRecordsPointAtIsDecodedOnce() {
+        let a63 = String(repeating: "a", count: 63)
+        let longest = [a63, a63, a63, String(repeating: "b", count: 61)].joined(separator: ".")
+        func reply(_ name: String) -> [UInt8] {
+            Self.dnsReply(questions: [name], answers: (0..<99).map { .address(name, [192, 0, 2, UInt8($0)]) })
+        }
+        let replies = (long: reply(longest), short: reply("a.io"))
+        XCTAssertEqual(DNS.parseReply(replies.long[...])?.addresses.count, 99)
+        XCTAssertEqual(DNS.parseReply(replies.short[...])?.addresses.count, 99)
+        func seconds(_ bytes: [UInt8]) -> Double {
+            let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            for _ in 0..<20 { _ = DNS.parseReply(bytes[...]) }
+            return Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e9
+        }
+        var best = (long: Double.infinity, short: Double.infinity)
+        for _ in 0..<5 {
+            best.long = min(best.long, seconds(replies.long))
+            best.short = min(best.short, seconds(replies.short))
+        }
+        XCTAssertLessThan(best.long, best.short * 4, "\(best.short) s under a 6-byte name, \(best.long) s under a 255-byte one: \(best.long / best.short) times")
+    }
+
+    /// A name read before is not walked again, and still spends what walking it would: the
+    /// pointers followed to reach it count toward the 64 a name may follow, with its own.
+    func testANameReadBeforeStillCountsItsPointers() {
+        /// A question whose name is a chain of `links` pointers ending in the label "a", and
+        /// one A record whose owner reaches the question name through `indirections` pointers.
+        func reply(links: Int, indirections: Int) -> [UInt8] {
+            var bytes: [UInt8] = [0x12, 0x34, 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0]
+            let record = 12 + 2 + 4  // after the question: its name is one pointer
+            let hop = record + 2 + 10 + 4  // after the record: the pointers its owner goes through
+            let chain = hop + 2 * indirections
+            func pointer(_ offset: Int) -> [UInt8] { [0xc0 | UInt8(offset >> 8), UInt8(offset & 0xff)] }
+            bytes += pointer(chain) + [0, 1, 0, 1]
+            bytes += pointer(indirections == 0 ? 12 : hop) + [0, 1, 0, 1, 0, 0, 0x0e, 0x10, 0, 4, 192, 0, 2, 1]
+            for index in 0..<indirections { bytes += pointer(index == indirections - 1 ? 12 : hop + 2 * (index + 1)) }
+            for index in 0..<(links - 1) { bytes += pointer(chain + 2 * (index + 1)) }
+            return bytes + [1, 0x61, 0]
+        }
+        XCTAssertEqual(DNS.parseReply(reply(links: 62, indirections: 0)[...])?.addresses.count, 1, "62 pointers, then one more to reach them: 63")
+        XCTAssertNil(DNS.parseReply(reply(links: 62, indirections: 1)[...]), "64 for the record's owner")
+        XCTAssertNil(DNS.parseReply(reply(links: 63, indirections: 0)[...]), "64 for the record's owner")
+        XCTAssertNil(DNS.parseReply(reply(links: 64, indirections: 0)[...]), "64 for the question itself")
+    }
+
     // MARK: Packets
 
     func testParsesIPv4UDPOverEthernet() {

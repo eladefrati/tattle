@@ -42,13 +42,14 @@ enum DNS {
         let bytes = Array(payload)
         var r = ByteReader(bytes)
         var walk = walkLimit
+        var known: [Int: KnownName] = [:]
         do {
             let id = try r.u16()
             let flags = try r.u16()
             guard flags & 0xf800 == 0 else { return nil }  // a query, and a standard one
             guard try r.u16() == 1 else { return nil }
             try r.skip(6)
-            guard let name = try readName(bytes, &r, &walk) else { return nil }
+            guard let name = try readName(bytes, &r, &walk, &known) else { return nil }
             return Query(id: id, question: Question(name: name.text, type: try r.u16(), qclass: try r.u16()))
         } catch {
             return nil
@@ -59,6 +60,7 @@ enum DNS {
         let bytes = Array(payload)
         var r = ByteReader(bytes)
         var walk = walkLimit
+        var known: [Int: KnownName] = [:]
         do {
             let id = try r.u16()
             let flags = try r.u16()
@@ -68,12 +70,12 @@ enum DNS {
             try r.skip(4)
             // A resolver answers one question, and RFC 9619 makes more a malformed message.
             guard questions == 1 else { return nil }
-            guard let qname = try readName(bytes, &r, &walk) else { return nil }
+            guard let qname = try readName(bytes, &r, &walk, &known) else { return nil }
             let question = Question(name: qname.text, type: try r.u16(), qclass: try r.u16())
             var records: [(owner: String, address: IPAddress)] = []
             var aliases: [String: [String]] = [:]
             for _ in 0..<answers {
-                let owner = try readName(bytes, &r, &walk)
+                let owner = try readName(bytes, &r, &walk, &known)
                 let type = try r.u16()
                 try r.skip(6)
                 let rdlen = Int(try r.u16())
@@ -86,7 +88,7 @@ enum DNS {
                     var target = ByteReader(bytes, from: start, to: start + rdlen)
                     // A target that runs past its RDATA is no alias; the rest of the reply stands.
                     do {
-                        if let alias = try readName(bytes, &target, &walk) { aliases[owner.text, default: []].append(alias.text) }
+                        if let alias = try readName(bytes, &target, &walk, &known) { aliases[owner.text, default: []].append(alias.text) }
                     } catch NameError.pastRecord {}
                 }
             }
@@ -105,6 +107,10 @@ enum DNS {
     /// A name whose bytes in the stream run past the reader's end, inside the reply.
     private enum NameError: Error { case pastRecord }
 
+    /// A name already read from some offset of the message, with the labels and pointers
+    /// that reading walked and the pointers it followed.
+    private typealias KnownName = (name: HostName?, walk: Int, hops: Int)
+
     // Reads a name with RFC 1035 compression; the reader advances past the name as it
     // appears in the sequential stream, not past any pointer target. That part of the name
     // lies within the reader's end, a record's RDATA for a CNAME; a pointer can lead anywhere
@@ -113,12 +119,20 @@ enum DNS {
     // and pointer spends one of the reply's `walk`. Throws for a name past RFC 1035's 255
     // bytes or a walk past the reply's limit: the walk stops inside the name, so where it
     // ends in the stream is unknown.
-    private static func readName(_ bytes: [UInt8], _ r: inout ByteReader, _ walk: inout Int) throws -> HostName? {
+    //
+    // Compression has many records name one owner by a pointer to it. `known` holds the names
+    // read so far in this message by the offset each starts at, so that one is decoded and
+    // checked as a host name once; a name found there spends the walk and the pointers its
+    // first reading did, and the limits hold as if it were read again.
+    private static func readName(_ bytes: [UInt8], _ r: inout ByteReader, _ walk: inout Int, _ known: inout [Int: KnownName]) throws -> HostName? {
         var labels: [ArraySlice<UInt8>] = []
         var length = 1  // on the wire, the root's zero byte included
         var pos = r.pos
         var jumped = false
         var hops = 0
+        // The offsets this name is read whole from, where it starts and where a pointer led
+        // before any label, each with the walk left and the pointers followed on reaching it.
+        var starts = [(offset: pos, walk: walk, hops: hops)]
         while true {
             let end = jumped ? bytes.count : r.end
             // Past a record's end but inside the reply: the record is wrong, not the reply.
@@ -140,6 +154,15 @@ enum DNS {
                 pos = target
                 hops += 1
                 guard hops < 64 else { throw ByteReader.ParseError.short }
+                if labels.isEmpty {
+                    if let name = known[target] {
+                        walk -= name.walk
+                        hops += name.hops
+                        guard walk >= 0, hops < 64 else { throw ByteReader.ParseError.short }
+                        return name.name
+                    }
+                    starts.append((target, walk, hops))
+                }
                 continue
             }
             guard pos + 1 + len <= end else { throw short(pos + 1 + len <= bytes.count) }
@@ -148,7 +171,8 @@ enum DNS {
             labels.append(bytes[(pos + 1)..<(pos + 1 + len)])
             pos += 1 + len
         }
-        guard !labels.contains(where: { $0.contains(UInt8(ascii: ".")) }) else { return nil }
-        return HostName(Array(labels.joined(separator: [UInt8(ascii: ".")])))
+        let name = labels.contains(where: { $0.contains(UInt8(ascii: ".")) }) ? nil : HostName(Array(labels.joined(separator: [UInt8(ascii: ".")])))
+        for start in starts { known[start.offset] = (name, start.walk - walk, hops - start.hops) }
+        return name
     }
 }

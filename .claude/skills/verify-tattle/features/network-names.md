@@ -335,6 +335,15 @@ Preconditions:
   side). The fuzz review's 20 frames from the resolver through `FlowNamer` under ASan: 246 to
   0.11 ms, against 0.08 ms from another host. Scripts, inputs and runs in the chat
   `2026-11-10--fix-13-dns-name-bound--ea8fcbfb`, `artifacts/2026-11-10-dns-bound/`.
+- A name many records point at decoded once, measured 2026-12-21 on the development Mac
+  (Apple silicon) against `1a7959d`: 99 A records under one 255-byte name of four labels and
+  99 under a 6-byte name, the calling thread's processor time, best of 15 rounds of 200
+  parses a side, 3 runs.
+  The long name's reply, debug build: 3.8 to 0.11 ms, from 11 times the short name's reply to
+  1.7 times. Release build: 133 to 23 µs, from 4.0 times to 2.6. Not measured on the test
+  Mac. `testANameManyRecordsPointAtIsDecodedOnce` holds the debug build under 4 times;
+  `testANameReadBeforeStillCountsItsPointers` and `testDNSRefusesAReplyThatWalksTooManyLabels`
+  that a name found again still spends its pointers and its walk.
 - `outcome ... arrived with no live connection` debug lines are normal: the sniffer often
   names a flow before the socket table shows it.
 - The single schema proven 2026-11-11 on the test Mac, dev copy at `0ddb3ad`, a fresh data
