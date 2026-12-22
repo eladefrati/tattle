@@ -91,6 +91,8 @@ struct StartupItem: Equatable, Sendable, Identifiable {
     /// What says which version of the code its command line reaches this is.
     var codeVersion: LaunchedVersion = .unknown
     var developer: String?
+    /// The team macOS's record names: a fact only when no signature was read, which would say
+    /// whose code it is itself.
     var teamIdentifier: String?
     /// The app this item belongs to, for helpers and registered agents.
     var parent: String?
@@ -179,7 +181,7 @@ struct StartupItem: Equatable, Sendable, Identifiable {
         if let signature {
             facts.append(.signedBy(signature))
             if case .launchItem(let program?) = signature.signer { facts.append(Fact(name: "Runs Apple's", value: program)) }
-            if let team = signature.teamIdentifier ?? teamIdentifier { facts.append(Fact(name: "Team", value: team)) }
+            if let team = signature.teamIdentifier { facts.append(Fact(name: "Team", value: team)) }
         } else if let teamIdentifier {
             facts.append(Fact(name: "Team", value: teamIdentifier))
         }

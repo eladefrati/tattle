@@ -17,7 +17,7 @@ it. A detail adds facts, an explanation, and controls.
 - `st-detail`: under the name, `Signed by <signer>`, with `· Team <id>` when the signature
   has a team; facts `Runs`, `When`, `State`, `Reason` (a plist or folder that could not be
   read or listed, or a state not known), `Runs Apple's` when a launch item that is not
-  Apple's runs one of Apple's programs, `Team` when nothing is signed but macOS's record
+  Apple's runs one of Apple's programs, `Team` when no signature was read but macOS's record
   names a team, `Developer` and `Part of` from macOS's record, `Plist` with the path
   (`Folder` for a folder that could not be listed), and `Label held by` (`st-shared`);
   `Explain`, `Reveal Plist`, `Login Items Settings`.

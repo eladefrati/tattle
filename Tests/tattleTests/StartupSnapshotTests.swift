@@ -178,6 +178,22 @@ final class StartupSnapshotTests: XCTestCase {
         assertPromptValues(try XCTUnwrap(snapshot.items.first).facts, runsAs: false)
     }
 
+    /// An ad hoc signature carries no publisher's team, so the team macOS's record names for
+    /// the item says nothing of the code: it is a fact only when no signature was read.
+    func testTheRecordsTeamIsAFactOnlyWhenNoSignatureWasRead() throws {
+        let launchd = LaunchdReader.Result(items: [job("com.acme.updater")], appleCount: 0, unreadable: [])
+        let record = login("8.com.acme.updater", name: "Acme Updater", kind: .agent, url: "file:///Library/LaunchAgents/com.acme.updater.plist",
+                           team: "TEAM1", legacy: true)
+        func team(_ signature: CodeSignature?) throws -> String? {
+            let item = try XCTUnwrap(StartupSnapshot.build(launchd: launchd, loginItems: [record], state: LaunchctlState(), signature: { _ in signature }).items.first)
+            return item.facts.first { $0.name == "Team" }?.value
+        }
+        XCTAssertNil(try team(CodeSignature(signer: .adHoc)))
+        XCTAssertNil(try team(CodeSignature(signer: .unsigned)))
+        XCTAssertEqual(try team(CodeSignature(signer: .developerID(name: "Acme"), teamIdentifier: "TEAM2")), "TEAM2")
+        XCTAssertEqual(try team(nil), "TEAM1")
+    }
+
     func testALaunchItemThatIsNotApplesNeverReadsAsApple() throws {
         let apple: (String) -> CodeSignature? = { _ in CodeSignature(signer: .apple, identifier: "com.apple.x", teamIdentifier: nil) }
         let snapshot = StartupSnapshot.build(
