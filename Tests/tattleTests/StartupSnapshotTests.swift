@@ -496,8 +496,36 @@ final class StartupSnapshotTests: XCTestCase {
         XCTAssertEqual(rows(loadedFrom: b, disabled: true)[0].state, .disabled, "the override is the label's, whoever holds it")
     }
 
+    /// A job can be loaded from a plist outside the listed folders under a listed plist's
+    /// label: it is not that row's job. When launchd does not say where the job came from, the
+    /// one plist that carries the label is taken as its own.
+    func testAJobLoadedFromAPlistOutsideTheFoldersIsNotTheRows() throws {
+        let launchd = LaunchdReader.Result(items: [
+            job("com.acme.agent"), job("com.acme.daemon", scope: .daemon, plist: "/Library/LaunchDaemons/com.acme.daemon.plist"),
+        ], appleCount: 0, unreadable: [])
+        func rows(loadedFrom agent: String?, _ daemon: String?) -> [StartupItem] {
+            var state = LaunchctlState()
+            state.gui.services = ["com.acme.agent": .init(pid: 5, lastExitStatus: nil)]
+            state.gui.jobPaths["com.acme.agent"] = agent
+            state.system.services = ["com.acme.daemon": .init(pid: 6, lastExitStatus: nil)]
+            state.system.jobPaths["com.acme.daemon"] = daemon
+            return StartupSnapshot.build(launchd: launchd, loginItems: [], state: state, signature: { _ in nil }).items
+        }
+        let others = rows(loadedFrom: "/Users/username/other.plist", "(submitted by Acme[42])")
+        XCTAssertEqual(others.map(\.state), [.notLoaded, .notLoaded])
+        XCTAssertEqual(others.map(\.labelHeldBy), ["/Users/username/other.plist", "(submitted by Acme[42])"])
+        XCTAssertFalse(others[0].offersLoad, "launchd would refuse it")
+
+        for own in [rows(loadedFrom: "/Library/LaunchAgents/com.acme.agent.plist", "/Library/LaunchDaemons/com.acme.daemon.plist"),
+                    rows(loadedFrom: nil, nil)] {
+            XCTAssertEqual(own.map(\.state), [.running(pid: 5), .running(pid: 6)])
+            XCTAssertEqual(own.map(\.labelHeldBy), [nil, nil])
+        }
+    }
+
     /// An empty plist's label is its file's name, and launchd loads nothing from it: a job
-    /// beside it with that label is the only one, its state read without asking for its path.
+    /// beside it with that label is the only one, and has its state whether or not launchd says
+    /// where it came from.
     func testAnEmptyPlistSharesNoLabel() {
         let launchd = LaunchdReader.Result(items: [
             job("com.acme.agent"), job("com.acme.agent", plist: "/Users/username/Library/LaunchAgents/com.acme.agent.plist", placeholder: true),

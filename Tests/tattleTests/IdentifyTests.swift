@@ -563,6 +563,16 @@ final class LaunchctlStateTests: XCTestCase {
         XCTAssertEqual(LaunchctlState.read(pathsOf: [.gui: [label]]).gui.jobPaths[label].map { Launchctl.isSameFile($0, plist.path) }, true)
         let other = FileManager.default.temporaryDirectory.appending(path: label + ".other.plist")
         XCTAssertThrowsError(try Launchctl.unload(label: label, from: other), "another plist's job is not unloaded")
+        // A folder whose one plist carries the label of the job, which is loaded from elsewhere.
+        let folder = FileManager.default.temporaryDirectory.appending(path: label)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.copyItem(at: plist, to: folder.appending(path: "listed.plist"))
+        let listed = LaunchdReader(folders: [.userAgent: folder], appleFolders: []).read()
+        let row = try XCTUnwrap(StartupSnapshot.build(launchd: listed, loginItems: [], state: LaunchctlState.read(pathsOf: listed.labels),
+                                                      signature: { _ in nil }).items.first)
+        XCTAssertEqual(row.state, .notLoaded)
+        XCTAssertEqual(row.labelHeldBy.map { Launchctl.isSameFile($0, plist.path) }, true)
         XCTAssertNotNil(LaunchctlState.read().gui.services[label])
         try Launchctl.unload(label: label, from: plist)
         XCTAssertNil(LaunchctlState.read().gui.services[label])

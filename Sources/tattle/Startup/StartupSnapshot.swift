@@ -342,12 +342,11 @@ struct StartupSnapshot: Equatable, Sendable {
         // A loaded job runs whatever the plist says, and a disable only stops the next load.
         if let domain = job.domains.first(where: { state[$0].services[job.label] != nil }),
            let service = state[domain].services[job.label] {
-            if shared[domain]?.contains(job.label) == true {
-                // Another plist carries the label: the job is this one's only if launchd says so.
-                guard let path = state[domain].jobPaths[job.label] else {
-                    return (.unknown(reason: "Another plist carries its label, and launchd did not say which of them its loaded job came from"), nil)
-                }
+            if let path = state[domain].jobPaths[job.label] {
                 if !Launchctl.isSameFile(path, job.plistURL.path) { heldBy = path }
+            } else if shared[domain]?.contains(job.label) == true {
+                // Another plist carries the label: the job is this one's only if launchd says so.
+                return (.unknown(reason: "Another plist carries its label, and launchd did not say which of them its loaded job came from"), nil)
             }
             if heldBy == nil {
                 if let pid = service.pid { return (.running(pid: pid), nil) }
@@ -416,14 +415,23 @@ struct StartupSnapshot: Equatable, Sendable {
 }
 
 extension LaunchdReader.Result {
+    /// The labels the listed plists carry, by the domains their jobs load in: launchd's job of
+    /// one can come from a plist that is not listed, so where it came from must be asked.
+    var labels: [LaunchDomain: Set<String>] { labelCounts.mapValues { Set($0.keys) } }
+
     /// Labels more than one plist carries within a domain. launchd holds one job per label in a
-    /// domain, so which plist a loaded job of such a label came from must be asked. An empty
-    /// plist is no job: its label is only its file's name.
+    /// domain, so whose a loaded job of such a label is depends on launchd's answer alone.
     var sharedLabels: [LaunchDomain: Set<String>] {
+        labelCounts.mapValues { Set($0.filter { $0.value > 1 }.keys) }.filter { !$0.value.isEmpty }
+    }
+
+    /// How many plists carry each label within a domain. An empty plist is no job: its label is
+    /// only its file's name.
+    private var labelCounts: [LaunchDomain: [String: Int]] {
         var counts: [LaunchDomain: [String: Int]] = [:]
         for job in items where !job.isPlaceholder {
             for domain in job.domains { counts[domain, default: [:]][job.label, default: 0] += 1 }
         }
-        return counts.mapValues { Set($0.filter { $0.value > 1 }.keys) }.filter { !$0.value.isEmpty }
+        return counts
     }
 }

@@ -34,13 +34,14 @@ it. A detail adds facts, an explanation, and controls.
   `Background` and not `Aqua`; with both, or neither, both are read.
 - `st-shared`: a row is identified by its plist's path, or, for a login item not joined to a
   plist, by the identifier of macOS's record, so two plists carrying one label are two rows.
-  Where more than one plist in a domain carries a label (an empty plist does not count),
-  launchd's job of that label goes only to the row of the plist `launchctl print` says it was
-  loaded from, compared as launchd reports it. The other row is held: `not loaded` (or
+  launchd's job of a label goes only to the row of the plist `launchctl print` says it was
+  loaded from, compared as launchd reports it; that plist can be another row's or outside the
+  folders. A row whose label another plist's job has is held: `not loaded` (or
   `disabled`), the fact `Label held by <path>`, the note `Another plist's job holds this label,
   so launchd will not load this one` and no `Load`. When launchd does not say which plist,
-  both rows read `state not known` with that Reason. `Label held by` is shown on the page and
-  left out of the Explain prompt.
+  rows that share the label (an empty plist does not count) read `state not known` with that
+  Reason, and a row alone with it takes the job as its own. `Label held by` is shown on the
+  page and left out of the Explain prompt.
 - `st-unreadable`: a plist Tattle cannot read is a row of its group, `<file name>, unknown ·
   could not be read`; the detail has `Reason` and `Reveal Plist`, and no `Explain`. With Full
   Disk Access the row takes macOS's record of the plist: its name, `Runs`, signer and

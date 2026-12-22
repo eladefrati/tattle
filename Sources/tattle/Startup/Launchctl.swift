@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// What launchd currently says about its jobs, read through `launchctl print` for the
 /// user's two domains and the system one. All work without privileges. A label names a job
@@ -17,8 +18,8 @@ struct LaunchctlState: Equatable, Sendable {
         var overrides: [String: Bool] = [:]
         /// Why the domain could not be read, nil when it was: its jobs' state is then not known.
         var unread: String? = nil
-        /// Label to the plist launchd says its loaded job came from, read only for the labels
-        /// asked for: those more than one plist carries.
+        /// Label to the plist launchd says its loaded job came from, or what submitted a job
+        /// that has none. Read only for the labels asked for: those the listed plists carry.
         var jobPaths: [String: String] = [:]
 
         /// The process of an app, whose job launchd labels
@@ -43,14 +44,20 @@ struct LaunchctlState: Equatable, Sendable {
     var system = Domain()
 
     /// `pathsOf` names, per domain, the labels whose loaded job's plist is asked for, one run
-    /// each.
+    /// each. A run takes most of a tenth of a second, nearly all of it waiting, so a domain's
+    /// are made side by side.
     static func read(pathsOf labels: [LaunchDomain: Set<String>] = [:]) -> LaunchctlState {
         // One run per domain: `print` ends with the overrides `print-disabled` lists.
         func read(_ domain: LaunchDomain) -> Domain {
             var read = Self.domain(domain.name, printed: try? Launchctl.run(["print", domain.name]))
-            for label in labels[domain] ?? [] where read.services[label] != nil {
-                read.jobPaths[label] = Launchctl.loadedPath(of: label, in: domain)
+            let loaded = Array(labels[domain] ?? []).filter { read.services[$0] != nil }
+            let paths = OSAllocatedUnfairLock(initialState: [String: String]())
+            DispatchQueue.concurrentPerform(iterations: loaded.count) { index in
+                let label = loaded[index]
+                let path = Launchctl.loadedPath(of: label, in: domain)
+                paths.withLock { $0[label] = path }
             }
+            read.jobPaths = paths.withLock { $0 }
             return read
         }
         return LaunchctlState(gui: read(.gui), user: read(.user), system: read(.system))
