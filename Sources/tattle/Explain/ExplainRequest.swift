@@ -15,7 +15,7 @@ struct ExplainRequest: Equatable, Sendable {
 
     /// What an answer is about: the item and its code, without the facts, which change from
     /// one reading to the next.
-    struct Subject: Equatable, Sendable {
+    struct Subject: Hashable, Sendable {
         var kind: Rule.Kind
         var key: String
         var identity: CodeIdentity?

@@ -206,6 +206,8 @@ struct ExplainSection: View {
         // Another item, or other code under the name: the press was about the answer before.
         if shown != request.subject { forgetting = false }
         shown = request.subject
+        // Asked for before this view opened, or in another open detail.
+        if !busy, let call = state.explainer.call(for: request) { show(call) }
         let unkept = Self.unkept(rule, givenFor: answered, request: request)
         let found = try? await state.explainer.lookup(request)
         guard !Task.isCancelled else { return }
@@ -232,14 +234,17 @@ struct ExplainSection: View {
         return rule
     }
 
-    private func ask() {
+    private func ask() { show(state.explainer.startCall(request)) }
+
+    /// Waits for a call about the item and shows its answer.
+    private func show(_ call: Task<Rule, Error>) {
         busy = true
         error = nil
         let asked = request.subject
         Task {
             defer { busy = false }
             do {
-                let answer = try await state.explainer.ask(request)
+                let answer = try await call.value
                 guard shown == asked else { return }
                 rule = answer
                 answered = asked.identity

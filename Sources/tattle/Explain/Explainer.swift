@@ -13,6 +13,8 @@ final class Explainer {
     /// The last prompt sent, after redaction, verbatim. Shown in Settings.
     private(set) var lastPrompt: String?
     private let digests: FileDigests
+    /// The calls not answered yet, by what each is about.
+    @ObservationIgnored private var calls: [ExplainRequest.Subject: Task<Rule, Error>] = [:]
 
     init(
         store: RuleStore, settings: AppSettings, makeRedactor: @escaping @MainActor () -> Redactor = { .current },
@@ -52,14 +54,43 @@ final class Explainer {
     }
 
     /// Asks the model and stores its answer, unless nothing could tell a later item by this
-    /// key from this one: then the answer is returned with no id, for this view alone. That is
-    /// code with no identity, and a host the model was not shown as it is: a private address
-    /// or a name only this network resolves goes out redacted, and on another network it is
-    /// another device. Called
-    /// only from the explain button. Throws `RuleStoreError.alreadyConfirmed`, before any model
+    /// key from this one: then the answer is returned with no id, for the views waiting for it
+    /// alone. That is code with no identity, and a host the model was not shown as it is: a
+    /// private address or a name only this network resolves goes out redacted, and on another
+    /// network it is another device. Throws `RuleStoreError.alreadyConfirmed`, before any model
     /// call, when the user has confirmed the stored answer for the item: it is asked about
     /// again only after the user forgets that answer (`RuleStore.forget`).
     func ask(_ request: ExplainRequest) async throws -> Rule {
+        try await startCall(request).value
+    }
+
+    /// The call `ask` waits for: the one already in flight for the item, or a new one. It is
+    /// paid for once started, so it runs to its end whoever stops waiting. Called only from
+    /// the explain button.
+    func startCall(_ request: ExplainRequest) -> Task<Rule, Error> {
+        if let call = call(for: request) { return call }
+        let subject = request.subject
+        guard Self.isOneItem(request) else { return Task { try await answer(request) } }
+        let call = Task {
+            defer { calls[subject] = nil }
+            return try await answer(request)
+        }
+        calls[subject] = call
+        return call
+    }
+
+    /// The call in flight for the item, if there is one.
+    func call(for request: ExplainRequest) -> Task<Rule, Error>? {
+        Self.isOneItem(request) ? calls[request.subject] : nil
+    }
+
+    /// Whether two requests with this one's subject are about one item. Code nothing
+    /// identifies shares its subject with any other of its name.
+    private static func isOneItem(_ request: ExplainRequest) -> Bool {
+        request.kind == .host || request.identity != nil
+    }
+
+    private func answer(_ request: ExplainRequest) async throws -> Rule {
         var known: String?
         if let asked = request.identity { known = await stored(asked) }
         let identity = known ?? ""

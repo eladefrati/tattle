@@ -135,4 +135,38 @@ final class ExplainSectionTests: XCTestCase {
         XCTAssertTrue(section.texts.contains("first"))
         XCTAssertEqual(section.texts.filter { $0.contains("alreadyConfirmed") }, [])
     }
+
+    /// Going back does not end the call, which is paid for. The page opened again waits for it
+    /// and shows its answer, kept or not: a private address's is not.
+    func testAPageOpenedAgainDuringACallWaitsForThatCall() async throws {
+        for (index, key) in ["a.example", "192.168.1.5"].enumerated() {
+            let request = ExplainRequest(kind: .host, key: key)
+            let first = open(request)
+            try await wait(for: "Explain", { first.isEnabled("Explain") == true })
+            first.press("Explain")
+            try await wait(for: "the call", { provider.calls == index + 1 })
+            first.close()
+
+            let second = open(request)
+            try await wait(for: "Explain to wait for the call", { second.isEnabled("Explain") == false })
+            second.press("Explain")
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(provider.calls, index + 1, "one call: \(key)")
+            provider.answer("the answer")
+            try await wait(for: "the answer on \(key)", { second.texts.contains("the answer") })
+        }
+    }
+
+    /// Two programs of one name that nothing tells apart are not one item: each gets the answer
+    /// to its own prompt.
+    func testACallAboutCodeNothingIdentifiesIsNotShared() async throws {
+        let sections = [open(ExplainRequest(kind: .process, key: "sh")), open(ExplainRequest(kind: .process, key: "sh"))]
+        for (index, section) in sections.enumerated() {
+            try await wait(for: "Explain", { section.isEnabled("Explain") == true })
+            section.press("Explain")
+            try await wait(for: "its own call", { provider.calls == index + 1 })
+        }
+        provider.answer("the answer")
+        for section in sections { try await wait(for: "the answer", { section.texts.contains("the answer") }) }
+    }
 }
