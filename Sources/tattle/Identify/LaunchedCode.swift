@@ -145,7 +145,10 @@ enum LaunchedCode: Equatable, Sendable {
             guard directory.hasPrefix("/") else { return nil }
             let candidate = "\(directory)/\(command)"
             guard search.asRoot else {
-                if FileManager.default.isExecutableFile(atPath: candidate) { return candidate }
+                // A folder this user can search counts as executable, and execvp goes past it.
+                if FileVersion(path: candidate)?.isRegularFile == true, FileManager.default.isExecutableFile(atPath: candidate) {
+                    return candidate
+                }
                 continue
             }
             // Root may run a regular file with any execute bit, in any folder it reaches.

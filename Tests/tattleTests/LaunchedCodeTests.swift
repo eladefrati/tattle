@@ -192,6 +192,10 @@ final class LaunchedCodeTests: XCTestCase {
         XCTAssertEqual(signer("/usr/bin/nohup", ["ls"], environmentPath: "\(folder.path):/bin"), .developerID(name: ls.path), "on the PATH the plist sets")
         XCTAssertEqual(signer("/usr/bin/env", ["PATH=\(folder.path):/bin", "ls"]), .developerID(name: ls.path), "on the PATH env sets")
         XCTAssertEqual(signer("ls", [], environmentPath: "\(folder.path):/bin"), .developerID(name: "/bin/ls"), "launchd's own lookup ignores the job's PATH")
+        let holder = folder.appending(path: "holder")
+        try FileManager.default.createDirectory(at: holder.appending(path: "ls"), withIntermediateDirectories: true)
+        XCTAssertEqual(signer("/usr/bin/nohup", ["ls"], environmentPath: "\(holder.path):/bin"), .developerID(name: "/bin/ls"),
+                       "a folder named like the command is not the program")
         // Relative to a working directory the command line does not give.
         XCTAssertNil(signer("/usr/bin/nohup", ["bin/ls"]))
         XCTAssertNil(signer("bin/ls", []))
