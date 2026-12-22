@@ -190,7 +190,8 @@ Resolution order for any item:
    item by its key from this one: code with no identity or whose file cannot be read, and
    a host whose key went out as a placeholder (a private address, or a name only the user's
    network resolves). Asked again over a stored unconfirmed answer, it is shown in that
-   answer's place while the detail is open, and the stored one stays. There is no automatic
+   answer's place while the detail is open, unless a newer one is stored meanwhile, and the
+   stored one stays. There is no automatic
    check; confirmation is the user's. A stored
    answer, confirmed or not, can be forgotten from its detail, in two presses; the item
    then reads as it would without it and can be asked about again. The source stays

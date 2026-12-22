@@ -216,11 +216,12 @@ struct ExplainSection: View {
 
     /// The answer the view shows: the knowledge base's, or one given here and not kept. That
     /// one also stands in for the unconfirmed model answer it was asked to replace, which the
-    /// knowledge base still holds; a confirmed answer and a shipped rule speak first.
+    /// knowledge base still holds; one kept since, a confirmed answer and a shipped rule speak
+    /// first.
     static func shown(kept: Rule?, unkept: Rule?) -> Rule? {
         guard let unkept else { return kept }
-        guard let kept, kept.source != .llm || kept.confirmed != nil else { return unkept }
-        return kept
+        guard let kept else { return unkept }
+        return kept.source != .llm || kept.confirmed != nil || kept.created > unkept.created ? kept : unkept
     }
 
     /// The answer given here and not kept (no id), for as long as the view holds the code it

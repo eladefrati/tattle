@@ -1374,8 +1374,11 @@ final class ExplainerTests: XCTestCase {
         let onCampus = Explainer(store: store, settings: settings, makeRedactor: {
             Redactor(home: "/Users/username", username: "username", machineNames: [], searchDomains: ["example.edu"])
         }, makeProvider: { _ in provider })
-        let new = try await onCampus.ask(host)
+        var new = try await onCampus.ask(host)
         XCTAssertNil(new.id)
+        // A real call takes seconds. The database rounds a kept date to the millisecond, so
+        // without them the kept answer could read as the newer.
+        new.created += 1
         let kept = try await onCampus.lookup(host)
         XCTAssertEqual(kept?.purpose, "old", "nothing is deleted")
 
@@ -1389,6 +1392,18 @@ final class ExplainerTests: XCTestCase {
         XCTAssertEqual(ExplainSection.shown(kept: confirmed, unkept: unkept), confirmed)
         let shipped = Rule(kind: .host, pattern: "www.example.edu", purpose: "shipped", source: .builtin)
         XCTAssertEqual(ExplainSection.shown(kept: shipped, unkept: unkept), shipped)
+    }
+
+    /// Two details can be open on one key, a group's and its leader's. The one holding an answer
+    /// that was not kept shows an answer kept since in the other.
+    func testANewerKeptAnswerIsShownOverAnOlderOneNotKept() {
+        let unkept = Rule(kind: .host, pattern: "a.example", purpose: "unkept", source: .llm, created: Date(timeIntervalSince1970: 1_000))
+        func kept(at seconds: TimeInterval) -> Rule {
+            Rule(id: 1, kind: .host, pattern: "a.example", purpose: "kept", source: .llm, created: Date(timeIntervalSince1970: seconds))
+        }
+        XCTAssertEqual(ExplainSection.shown(kept: kept(at: 1_001), unkept: unkept)?.purpose, "kept")
+        XCTAssertEqual(ExplainSection.shown(kept: kept(at: 999), unkept: unkept)?.purpose, "unkept", "asked again over the kept one")
+        XCTAssertEqual(ExplainSection.shown(kept: kept(at: 1_000), unkept: unkept)?.purpose, "unkept")
     }
 
     /// A late answer is shown only when the item on screen is still the one asked about: a
