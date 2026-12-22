@@ -30,15 +30,19 @@ struct FileVersion: Equatable, Sendable {
 @MainActor
 final class FileDigests {
     private var known: [String: (version: FileVersion, digest: Task<String?, Never>)] = [:]
+    private var looks: [String: Task<FileVersion?, Never>] = [:]
+    private let readVersion: @Sendable (String) -> FileVersion?
     private let read: @Sendable (String) -> String?
 
-    init(read: @escaping @Sendable (String) -> String? = FileDigests.sha256(of:)) {
+    init(readVersion: @escaping @Sendable (String) -> FileVersion? = { FileVersion(path: $0) },
+         read: @escaping @Sendable (String) -> String? = FileDigests.sha256(of:)) {
+        self.readVersion = readVersion
         self.read = read
     }
 
     /// Nil for anything but a regular file that can be read.
     func digest(of path: String) async -> String? {
-        guard let version = FileVersion(path: path), version.isRegularFile else { return nil }
+        guard let version = await version(of: path), version.isRegularFile else { return nil }
         if let known = known[path], known.version == version { return await known.digest.value }
         let read = read
         let digest = Task.detached(priority: .utility) { read(path) }
@@ -47,6 +51,18 @@ final class FileDigests {
         // A file that could not be read can be readable later, once its folder is allowed.
         if value == nil, known[path]?.version == version { known[path] = nil }
         return value
+    }
+
+    /// The file's version now. Even this much of a file on a network disk that has stopped
+    /// answering does not return, so it is read off the main thread, and by one look at a time.
+    private func version(of path: String) async -> FileVersion? {
+        if let look = looks[path] { return await look.value }
+        let readVersion = readVersion
+        let look = Task.detached(priority: .utility) { readVersion(path) }
+        looks[path] = look
+        let version = await look.value
+        looks[path] = nil
+        return version
     }
 
     /// Through one buffer, so a large file costs time and no memory. Opened without blocking:

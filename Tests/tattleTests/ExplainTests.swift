@@ -1,6 +1,7 @@
 import AppKit
 import SystemConfiguration
 import XCTest
+import os
 @testable import tattle
 
 extension Redactor {
@@ -1294,6 +1295,32 @@ final class ExplainerTests: XCTestCase {
         XCTAssertNil(first)
         let second = await digests.digest(of: file.path)
         XCTAssertEqual(second, "digest")
+    }
+
+    /// A file on a network disk that has stopped answering holds even the look at its version,
+    /// for as long as the disk is gone. A detail looks again at every refresh.
+    func testAFileThatDoesNotAnswerHoldsNeitherTheMainThreadNorAThreadPerLook() async throws {
+        let looks = OSAllocatedUnfairLock<[Bool]>(initialState: [])
+        let answers = DispatchSemaphore(value: 0)
+        let digests = FileDigests(readVersion: { path in
+            looks.withLock { $0.append(Thread.isMainThread) }
+            _ = answers.wait(timeout: .now() + 2)
+            return FileVersion(path: path)
+        }, read: { _ in "digest" })
+        let file = try temporaryFile("one")
+        let waiting = (0..<3).map { _ in Task { await digests.digest(of: file.path) } }
+        let deadline = Date().addingTimeInterval(5)
+        while looks.withLock({ $0.isEmpty }), Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(looks.withLock { $0 }, [false], "one look, off the main thread")
+        for _ in waiting { answers.signal() }
+        for look in waiting {
+            let digest = await look.value
+            XCTAssertEqual(digest, "digest")
+        }
+        let later = await digests.digest(of: file.path)
+        XCTAssertEqual(later, "digest")
+        XCTAssertEqual(looks.withLock { $0.count }, 2, "a look that ended is not reused")
     }
 
     func testAnAnswerAboutCodeNothingIdentifiesIsShownButNotKept() async throws {
