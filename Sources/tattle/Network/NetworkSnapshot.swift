@@ -129,6 +129,53 @@ struct ConnectionOwner: Equatable, Sendable {
     }
 }
 
+/// The addresses this Mac has reached, which a first contact is measured against.
+///
+/// A connection read as this Mac's can turn out to be a peer's once this Mac's SYN-ACK for it
+/// is seen, and its address is then one this Mac reached only if another connection reached
+/// it. So an address first reached by a connection that is still open is held with every
+/// connection that has reached it since. When one of them closes, history keeps that one as
+/// this Mac's and the address stays whatever becomes of the rest; while none has, it goes
+/// when the last of them is shown to have come in.
+struct ReachedAddresses: Sendable {
+    private(set) var addresses = Set<String>()
+    /// The ids of the open connections each such address rests on.
+    private var restsOn: [String: Set<String>] = [:]
+
+    /// Addresses history holds as reached: nothing live can take them back.
+    mutating func formUnion(_ reached: Set<String>) {
+        addresses.formUnion(reached)
+        for address in reached { restsOn[address] = nil }
+    }
+
+    /// Whether the connection is this Mac's first to its address (`LiveConnection.isFirstContact`).
+    mutating func isFirstContact(_ connection: Connection) -> Bool {
+        guard connection.direction == .outbound else { return false }
+        let address = connection.wireAddress
+        let isFirst = LiveConnection.isFirstContact(connection, known: &addresses)
+        if isFirst {
+            restsOn[address] = [connection.id]
+        } else {
+            restsOn[address]?.insert(connection.id)
+        }
+        return isFirst
+    }
+
+    /// A connection that counted as this Mac reaching its address was a peer's.
+    mutating func cameIn(_ connection: Connection) {
+        let address = connection.wireAddress
+        guard var rest = restsOn[address], rest.remove(connection.id) != nil else { return }
+        restsOn[address] = rest.isEmpty ? nil : rest
+        if rest.isEmpty { addresses.remove(address) }
+    }
+
+    /// A connection closed. Nothing settles its direction from here on.
+    mutating func closed(_ connection: Connection) {
+        guard connection.direction == .outbound, restsOn[connection.wireAddress]?.contains(connection.id) == true else { return }
+        restsOn[connection.wireAddress] = nil
+    }
+}
+
 /// A connection as the tab shows it.
 struct LiveConnection: Equatable, Sendable, Identifiable {
     var connection: Connection

@@ -34,7 +34,7 @@ final class NetworkObserver {
     /// The owners that rest on a reading that was not settled, each with how many more times
     /// it is read again when its process opens a connection.
     private var ownersToReadAgain: [Int32: Int] = [:]
-    private var known = Set<String>()
+    private var known = ReachedAddresses()
     private var names = PendingNames()
     /// What a name is, by the knowledge base, looked up once per name and dropped when a
     /// rule is written, or when there are `kindCapacity` of them.
@@ -246,7 +246,7 @@ final class NetworkObserver {
     func confirmOutbound(_ flow: FlowKey, openedAt: Date) {
         for connection in tracker.confirmOutbound(flow: flow, openedAt: openedAt) {
             guard snapshot?.connections.contains(where: { $0.id == connection.id }) == true else { continue }
-            let isNew = LiveConnection.isFirstContact(connection, known: &known)
+            let isNew = known.isFirstContact(connection)
             if var snapshot, snapshot.confirmOutbound(id: connection.id, isNew: isNew) { self.snapshot = snapshot }
             do {
                 try store.setDirection(.outbound, key: connection.id)
@@ -259,12 +259,13 @@ final class NetworkObserver {
     /// A seen SYN-ACK of this Mac's settles as inbound a connection the socket table already
     /// showed, which its local port alone may have read as this Mac reaching out. A row that
     /// was a first contact for that gives the mark up, and its address is no longer one this
-    /// Mac reached. One a reading has yet to publish is left to that reading.
+    /// Mac reached, unless another connection reached it (`ReachedAddresses`). One a reading
+    /// has yet to publish is left to that reading.
     func confirmInbound(_ flow: FlowKey, acceptedAt: Date) {
         for connection in tracker.confirmInbound(flow: flow, acceptedAt: acceptedAt) {
-            guard var snapshot, let row = snapshot.connection(id: connection.id), snapshot.confirmInbound(id: connection.id) else { continue }
+            guard var snapshot, snapshot.confirmInbound(id: connection.id) else { continue }
             self.snapshot = snapshot
-            if row.isNew { known.remove(connection.wireAddress) }
+            known.cameIn(connection)
             do {
                 try store.setDirection(.inbound, key: connection.id)
             } catch {
@@ -444,9 +445,11 @@ final class NetworkObserver {
         var opened: [LiveConnection] = []
         for connection in changes.opened {
             let owner = owners[connection.pid] ?? .unknown
-            let isNew = LiveConnection.isFirstContact(connection, known: &known)
+            let isNew = known.isFirstContact(connection)
             opened.append(LiveConnection(connection: connection, owner: owner, isNew: isNew, outcome: names.outcome(for: connection)))
         }
+
+        for connection in changes.closed { known.closed(connection) }
 
         let openPids = Set(tracker.live.values.map(\.pid))
         owners = owners.filter { openPids.contains($0.key) }

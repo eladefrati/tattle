@@ -1106,6 +1106,40 @@ final class NetworkSnapshotTests: XCTestCase {
         XCTAssertTrue(try wire.row(localPort: 50001).isNew, "this Mac connecting to that peer is still a first contact")
     }
 
+    /// The peer of such a row can be an address this Mac reached too, by a connection of its
+    /// own that was no first contact only because the row was read as one. The address stays
+    /// reached when the row turns out to have come in, whether that connection is still open
+    /// or has closed; it goes only when that connection came in as well.
+    @MainActor
+    func testAnAddressAnotherConnectionReachedStaysReachedWhenASYNAnsweredSettlesItsRow() async throws {
+        enum Other { case staysOpen, hasClosed, cameInToo }
+        for other in [Other.staysOpen, .hasClosed, .cameInToo] {
+            let wire = try Wire()
+            wire.table.withLock { $0 = [Wire.socket(localPort: 50000, remote: "192.168.1.20", 51000)] }
+            wire.observer.start(every: .seconds(86400))
+            defer { wire.observer.stop() }
+            try await wire.read()
+            XCTAssertTrue(try wire.row(localPort: 50000).isNew, "the local port is all there is to go by")
+            wire.table.withLock { $0.append(Wire.socket(localPort: 50001, remote: "192.168.1.20", 443)) }
+            try await wire.read()
+            XCTAssertFalse(try wire.row(localPort: 50001).isNew)
+            if other == .hasClosed {
+                wire.table.withLock { $0.removeLast() }
+                try await wire.read()
+            }
+
+            var answered = [Wire.segment(from: 50000, to: [192, 168, 1, 20], 51000, flags: 0x12)]
+            if other == .cameInToo { answered.append(Wire.segment(from: 50001, to: [192, 168, 1, 20], 443, flags: 0x12)) }
+            try await wire.capture(answered)
+            XCTAssertEqual(try wire.row(localPort: 50000).connection.direction, .inbound)
+
+            wire.table.withLock { $0.append(Wire.socket(localPort: 50002, remote: "192.168.1.20", 443)) }
+            try await wire.read()
+            XCTAssertEqual(try wire.row(localPort: 50002).isNew, other == .cameInToo, "\(other)")
+            XCTAssertEqual(try wire.store.knownAddresses(), ["192.168.1.20"], "history holds it as reached, as the rows do: \(other)")
+        }
+    }
+
     /// A first-contact row says what the knowledge base holds of its destination, and stays
     /// alive under the detail where an answer is kept, confirmed or forgotten. Each of those
     /// must make it look again: otherwise it goes on showing a forgotten answer.
