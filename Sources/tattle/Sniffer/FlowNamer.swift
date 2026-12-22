@@ -99,6 +99,9 @@ struct FlowEvent: Equatable, Sendable {
 
     var key: FlowKey
     var kind: Kind
+    /// When the flow's opening was captured, in seconds since 1970. An outcome carries it as
+    /// its opened event does, so it is the flow's whether or not that event arrives.
+    var start: Double
 }
 
 /// Turns captured packets into names for connections. Keeps, per flow, only the handshake
@@ -311,7 +314,7 @@ struct FlowNamer: Sendable {
             // has read, and any data it carries is placed below as any segment's is.
             if syn, flows[key]?.synSeq != p.tcpSeq {
                 events = start(Flow(start: ts, lastSeen: ts, synSeq: p.tcpSeq, nextSeq: p.tcpSeq &+ 1, quicDone: true), for: key)
-                events.append(FlowEvent(key: key, kind: .opened))
+                events.append(FlowEvent(key: key, kind: .opened, start: ts))
             }
             guard var flow = flows[key] else { return events }
             flow.lastSeen = ts
@@ -329,7 +332,7 @@ struct FlowNamer: Sendable {
             let behind = flow.nextSeq &- seq
             guard behind < 0x8000_0000 else {
                 flow.tlsBuffer = nil
-                return flow.dnsNamed ? events : events + [FlowEvent(key: key, kind: .unnamed(.gap))]
+                return flow.dnsNamed ? events : events + [FlowEvent(key: key, kind: .unnamed(.gap), start: flow.start)]
             }
             let length = p.payload.count + p.uncaptured
             guard Int(behind) < length else { return events }
@@ -339,15 +342,15 @@ struct FlowNamer: Sendable {
             switch fresh.isEmpty ? .pending : inspectTCP(&flow, payload: fresh) {
             case .named(let name, let source):
                 flow.named = true
-                return events + [FlowEvent(key: key, kind: .named(name, source))]
+                return events + [FlowEvent(key: key, kind: .named(name, source), start: flow.start)]
             case .unnamed(let reason):
-                return flow.dnsNamed ? events : events + [FlowEvent(key: key, kind: .unnamed(reason))]
+                return flow.dnsNamed ? events : events + [FlowEvent(key: key, kind: .unnamed(reason), start: flow.start)]
             case .pending:
                 // The server name has not come, and the rest of this segment was cut by
                 // the snap length: what holds the name was not captured, so say so now.
                 guard p.uncaptured > 0, flow.tlsBuffer != nil else { return events }
                 flow.tlsBuffer = nil
-                return flow.dnsNamed ? events : events + [FlowEvent(key: key, kind: .unnamed(.gap))]
+                return flow.dnsNamed ? events : events + [FlowEvent(key: key, kind: .unnamed(.gap), start: flow.start)]
             }
         case .udp:
             let datagram = Array(p.payload)
@@ -360,15 +363,15 @@ struct FlowNamer: Sendable {
                 // seen is a short one was open before capture began and has no ClientHello left.
                 guard QUIC.mayBeClientInitial(datagram) else { return [] }
                 events = start(Flow(start: ts, lastSeen: ts, tlsBuffer: nil), for: key)
-                events.append(FlowEvent(key: key, kind: .opened))
+                events.append(FlowEvent(key: key, kind: .opened, start: ts))
             }
             guard var flow = flows[key], !flow.finished, QUIC.mayBeClientInitial(datagram) else { return events }
             switch inspectUDP(&flow, datagram: datagram) {
             case .named(let name, _):
                 flow.named = true
-                events.append(FlowEvent(key: key, kind: .named(name, .quic)))
+                events.append(FlowEvent(key: key, kind: .named(name, .quic), start: flow.start))
             case .unnamed(let reason):
-                if !flow.dnsNamed { events.append(FlowEvent(key: key, kind: .unnamed(reason))) }
+                if !flow.dnsNamed { events.append(FlowEvent(key: key, kind: .unnamed(reason), start: flow.start)) }
             case .pending:
                 break
             }
@@ -497,7 +500,7 @@ struct FlowNamer: Sendable {
                 flow.dnsTried = true
                 if let name = dnsMap[key.remote] {
                     flow.dnsNamed = true
-                    events.append(FlowEvent(key: key, kind: .named(name, .dns)))
+                    events.append(FlowEvent(key: key, kind: .named(name, .dns), start: flow.start))
                 }
             }
             if !flow.named, !flow.finished, now - flow.start >= Self.finalizeAfter,
@@ -533,9 +536,9 @@ struct FlowNamer: Sendable {
         if !flow.dnsTried, let name = dnsMap[key.remote] {
             flow.dnsTried = true
             flow.dnsNamed = true
-            return FlowEvent(key: key, kind: .named(name, .dns))
+            return FlowEvent(key: key, kind: .named(name, .dns), start: flow.start)
         }
-        return flow.dnsNamed ? nil : FlowEvent(key: key, kind: .unnamed(reason))
+        return flow.dnsNamed ? nil : FlowEvent(key: key, kind: .unnamed(reason), start: flow.start)
     }
 }
 

@@ -359,20 +359,20 @@ final class SnifferTests: XCTestCase {
         let sniffer = Sniffer(open: { _ in OnePass([syn(from: opens.withLock { n in n += 1; return 50000 + UInt16(n) })]) },
                               host: Sniffer.Host(primaryInterface: { interface.withLock { $0 } }, hardwareAddress: { _ in nil },
                                                  addresses: { _ in [me] }, resolvers: { [] }, interfaceCheckEvery: 0.05),
-                              onEvents: { new in events.withLock { $0 += new } }, onStatus: { _ in })
+                              onEvents: { new in events.withLock { $0 += new.undated } }, onStatus: { _ in })
         defer { sniffer.stop() }
         sniffer.start()
-        XCTAssertTrue(eventually { events.withLock { $0 } == [FlowEvent(key: key(50001), kind: .opened)] }, "the first run's flow opened")
+        XCTAssertTrue(eventually { events.withLock { $0 } == [FlowEvent(key: key(50001), kind: .opened, start: 0)] }, "the first run's flow opened")
 
         interface.withLock { $0 = "en1" }
         XCTAssertTrue(eventually { events.withLock { $0 }.count >= 3 })
-        XCTAssertEqual(events.withLock { $0 }, [FlowEvent(key: key(50001), kind: .opened), FlowEvent(key: key(50001), kind: .unnamed(.captureEnded)),
-                                                 FlowEvent(key: key(50002), kind: .opened)],
+        XCTAssertEqual(events.withLock { $0 }, [FlowEvent(key: key(50001), kind: .opened, start: 0), FlowEvent(key: key(50001), kind: .unnamed(.captureEnded), start: 0),
+                                                 FlowEvent(key: key(50002), kind: .opened, start: 0)],
                        "the default route moved: the old run gave up on its flow before the new run opened one")
 
         sniffer.stop()
         XCTAssertTrue(eventually { events.withLock { $0 }.count >= 4 })
-        XCTAssertEqual(events.withLock { $0 }.last, FlowEvent(key: key(50002), kind: .unnamed(.captureEnded)), "stopped")
+        XCTAssertEqual(events.withLock { $0 }.last, FlowEvent(key: key(50002), kind: .unnamed(.captureEnded), start: 0), "stopped")
     }
 
     /// A capture that delivers what the test feeds it: all of it, or with `filtering` what
@@ -418,7 +418,7 @@ final class SnifferTests: XCTestCase {
         let sniffer = Sniffer(open: { _ in capture },
                               host: Sniffer.Host(primaryInterface: { "en0" }, hardwareAddress: { _ in mac }, gatewayHardwareAddresses: { _ in [] },
                                                  addresses: { $0 == "en0" ? own : elsewhere }, resolvers: { [resolver] }),
-                              onEvents: { new in events.withLock { $0 += new } }, onStatus: { _ in })
+                              onEvents: { new in events.withLock { $0 += new.undated } }, onStatus: { _ in })
         defer { sniffer.stop() }
         sniffer.start()
         capture.feed([Self.query(from: mine, to: resolver), reply])
@@ -476,7 +476,7 @@ final class SnifferTests: XCTestCase {
                                                      if now.contains(gained) { readingsWithGained.withLock { $0 += 1 } }
                                                      return now
                                                  }, resolvers: { resolvers.withLock { $0 } }, interfaceCheckEvery: 0.05),
-                              onEvents: { new in events.withLock { $0 += new } }, onStatus: { _ in })
+                              onEvents: { new in events.withLock { $0 += new.undated } }, onStatus: { _ in })
         defer { sniffer.stop() }
         sniffer.start()
         capture.feed([Self.syn(from: Self.first, port: 50000)])
@@ -530,7 +530,7 @@ final class SnifferTests: XCTestCase {
                                                      if now.contains(moved) { readingsAfterTheMove.withLock { $0 += 1 } }
                                                      return now
                                                  }, resolvers: { resolvers.withLock { $0 } }, interfaceCheckEvery: 0.05),
-                              onEvents: { new in events.withLock { $0 += new } }, onStatus: { _ in })
+                              onEvents: { new in events.withLock { $0 += new.undated } }, onStatus: { _ in })
         defer { sniffer.stop() }
         sniffer.start()
         capture.feed([Self.syn(from: Self.first, port: 50000)])
@@ -557,7 +557,7 @@ final class SnifferTests: XCTestCase {
 
     private static let namedByDNS: [FlowEvent] = {
         let key = FlowKey(proto: .tcp, localPort: 50001, remote: remote, remotePort: 443)
-        return [FlowEvent(key: key, kind: .opened), FlowEvent(key: key, kind: .named("cdn.example.net", .dns))]
+        return [FlowEvent(key: key, kind: .opened, start: 0), FlowEvent(key: key, kind: .named("cdn.example.net", .dns), start: 0)]
     }()
 
     /// The namer is given the capture interface's addresses and no other interface's, since an
@@ -595,14 +595,14 @@ final class SnifferTests: XCTestCase {
         let sniffer = Sniffer(open: { _ in capture },
                               host: Sniffer.Host(primaryInterface: { "utun4" }, hardwareAddress: { _ in nil },
                                                  addresses: { _ in [tunnel] }, resolvers: { [] }),
-                              onEvents: { new in events.withLock { $0 += new } }, onStatus: { _ in })
+                              onEvents: { new in events.withLock { $0 += new.undated } }, onStatus: { _ in })
         defer { sniffer.stop() }
         sniffer.start()
         // From port 53 a kernel filter given no resolvers passes the first as a DNS reply.
         capture.feed([datagram(from: Self.me, port: 53), datagram(from: tunnel, port: 50000)])
         XCTAssertTrue(eventually { events.withLock { $0 }.count >= 2 })
         let key = FlowKey(proto: .udp, localPort: 50000, remote: Self.remote, remotePort: 443)
-        XCTAssertEqual(events.withLock { $0 }, [FlowEvent(key: key, kind: .opened), FlowEvent(key: key, kind: .named("tunnel.example", .quic))])
+        XCTAssertEqual(events.withLock { $0 }, [FlowEvent(key: key, kind: .opened, start: 0), FlowEvent(key: key, kind: .named("tunnel.example", .quic), start: 0)])
     }
 
     private static let me = IPAddress(bytes: [192, 168, 1, 5])
@@ -615,7 +615,7 @@ final class SnifferTests: XCTestCase {
     }
 
     private static func opened(_ port: UInt16) -> FlowEvent {
-        FlowEvent(key: FlowKey(proto: .tcp, localPort: port, remote: remote, remotePort: 443), kind: .opened)
+        FlowEvent(key: FlowKey(proto: .tcp, localPort: port, remote: remote, remotePort: 443), kind: .opened, start: 0)
     }
 
     /// A sniffer on an Ethernet capture the test feeds, with no kernel filter in front, whose
@@ -625,7 +625,7 @@ final class SnifferTests: XCTestCase {
         let sniffer = Sniffer(open: { _ in capture },
                               host: Sniffer.Host(primaryInterface: { "en0" }, hardwareAddress: { _ in mac.withLock { $0 } }, gatewayHardwareAddresses: { _ in [] },
                                                  addresses: { _ in [Self.me] }, resolvers: { [] }, interfaceCheckEvery: interfaceCheckEvery),
-                              onEvents: { new in events.withLock { $0 += new.filter { $0.kind == .opened } } }, onStatus: { _ in })
+                              onEvents: { new in events.withLock { $0 += new.undated.filter { $0.kind == .opened } } }, onStatus: { _ in })
         return (sniffer, events)
     }
 
@@ -675,7 +675,7 @@ final class SnifferTests: XCTestCase {
         let capture = Fed(linkType: PacketCapture.linkEthernet)
         let events = OSAllocatedUnfairLock<[FlowEvent]>(initialState: [])
         let sniffer = Sniffer(open: { _ in capture }, host: host(),
-                              onEvents: { new in events.withLock { $0 += new.filter { $0.kind == .opened } } }, onStatus: { _ in })
+                              onEvents: { new in events.withLock { $0 += new.undated.filter { $0.kind == .opened } } }, onStatus: { _ in })
         defer { sniffer.stop() }
         sniffer.start()
         capture.feed([Self.syn(from: Self.first, to: cluster, port: 50001)])
@@ -806,7 +806,7 @@ final class SnifferTests: XCTestCase {
         let sniffer = Sniffer(open: { _ in capture },
                               host: Sniffer.Host(primaryInterface: { "en0" }, hardwareAddress: { _ in Self.first }, gatewayHardwareAddresses: { _ in [] },
                                                  addresses: { _ in [Self.me] }, resolvers: { resolvers.withLock { $0 } }, interfaceCheckEvery: 0.05),
-                              onEvents: { new in events.withLock { $0 += new } }, onStatus: { _ in })
+                              onEvents: { new in events.withLock { $0 += new.undated } }, onStatus: { _ in })
         defer { sniffer.stop() }
         sniffer.start()
         // Fed until the filter is in and one opens a flow: a frame fed before is not filtered.
@@ -904,4 +904,10 @@ final class SnifferTests: XCTestCase {
         XCTAssertEqual(statuses.withLock { $0 }, [.stopped, .capturing(interface: "en0")],
                        "the stopped run reports only that it stopped, and before the new run reports")
     }
+}
+
+private extension Array where Element == FlowEvent {
+    /// The events with every flow started at zero: the packets these tests feed carry the
+    /// clock's time, which an expected event cannot repeat.
+    var undated: [FlowEvent] { map { FlowEvent(key: $0.key, kind: $0.kind, start: 0) } }
 }

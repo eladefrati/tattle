@@ -16,7 +16,7 @@ final class ConnectionNameTests: XCTestCase {
         var table = PendingNames()
         let key = FlowKey(proto: .tcp, localPort: 50000, remote: IPAddress(bytes: [17, 1, 1, 1]), remotePort: 443)
         XCTAssertFalse(table.openingSeen(key.text, at: t0))
-        _ = table.apply([FlowEvent(key: key, kind: .opened)], at: t0, kind: { _, _ in .destination })
+        _ = table.apply([FlowEvent(key: key, kind: .opened, start: t0.timeIntervalSince1970)], at: t0, kind: { _, _ in .destination })
         XCTAssertTrue(table.openingSeen(key.text, at: t0 + 2))
         XCTAssertFalse(table.openingSeen(key.text, at: t0 + 10))
     }
@@ -91,8 +91,8 @@ final class ConnectionNameTests: XCTestCase {
     func testPendingNamesKeepsNamesForOpenFlowsAndForgetsTheRest() {
         var table = PendingNames()
         let apple = NameOutcome.named(ConnectionName(name: "www.apple.com", source: .sni, kind: .destination))
-        table.set(apple, for: "tcp/50000>17.1.1.1:443", at: t0)
-        table.set(.unnamed(.timeout), for: "udp/50001>1.1.1.1:443", at: t0 + 100)
+        table.set(apple, for: "tcp/50000>17.1.1.1:443", at: t0, openedAt: t0)
+        table.set(.unnamed(.timeout), for: "udp/50001>1.1.1.1:443", at: t0 + 100, openedAt: t0 + 80)
         XCTAssertEqual(table.outcome(for: "tcp/50000>17.1.1.1:443"), apple)
         XCTAssertEqual(table.outcome(for: "udp/50001>1.1.1.1:443"), .unnamed(.timeout), "no name is an answer too")
         XCTAssertNil(table.outcome(for: "tcp/50000>17.1.1.1:80"))
@@ -102,8 +102,8 @@ final class ConnectionNameTests: XCTestCase {
         table.prune(now: t0 + 100 + PendingNames.keepFor + 1, keeping: [])
         XCTAssertEqual(table.count, 0)
 
-        table.set(apple, for: "k", at: t0)
-        table.set(.named(ConnectionName(name: "later.apple.com", source: .dns, kind: .destination)), for: "k", at: t0 + 1)
+        table.set(apple, for: "k", at: t0, openedAt: t0)
+        table.set(.named(ConnectionName(name: "later.apple.com", source: .dns, kind: .destination)), for: "k", at: t0 + 1, openedAt: t0)
         XCTAssertEqual(table.outcome(for: "k")?.name?.name, "later.apple.com", "the latest outcome wins")
     }
 
@@ -116,7 +116,7 @@ final class ConnectionNameTests: XCTestCase {
         }
         let count = 3 * PendingNames.capacity
         for number in 0..<count {
-            _ = table.apply([FlowEvent(key: key(number), kind: .opened), FlowEvent(key: key(number), kind: .named("h\(number).example", .sni))],
+            _ = table.apply([FlowEvent(key: key(number), kind: .opened, start: (t0 + Double(number) / 1000).timeIntervalSince1970), FlowEvent(key: key(number), kind: .named("h\(number).example", .sni), start: (t0 + Double(number) / 1000).timeIntervalSince1970)],
                             at: t0 + Double(number) / 1000) { _, _ in .destination }
             XCTAssertLessThanOrEqual(table.count, PendingNames.capacity)
             XCTAssertLessThanOrEqual(table.openingCount, PendingNames.capacity)
@@ -136,7 +136,7 @@ final class ConnectionNameTests: XCTestCase {
     func testAnOutcomeWaitsForItsOwnConnection() {
         var table = PendingNames()
         let key = FlowKey(proto: .tcp, localPort: 50000, remote: IPAddress(bytes: [17, 1, 1, 1]), remotePort: 443)
-        _ = table.apply([FlowEvent(key: key, kind: .opened), FlowEvent(key: key, kind: .named("new.example.com", .sni))], at: t0 + 60) { _, _ in .destination }
+        _ = table.apply([FlowEvent(key: key, kind: .opened, start: (t0 + 60).timeIntervalSince1970), FlowEvent(key: key, kind: .named("new.example.com", .sni), start: (t0 + 60).timeIntervalSince1970)], at: t0 + 60) { _, _ in .destination }
         var older = connection("17.1.1.1")
         XCTAssertEqual(older.flowKey, key.text)
         XCTAssertNil(table.outcome(for: older), "first seen a minute before the flow opened")
@@ -150,15 +150,15 @@ final class ConnectionNameTests: XCTestCase {
         var table = PendingNames()
         let key = FlowKey(proto: .tcp, localPort: 50000, remote: IPAddress(bytes: [17, 1, 1, 1]), remotePort: 443)
         let destination: (String, NameSource) -> ConnectionName.Kind = { _, _ in .destination }
-        let attached = table.apply([FlowEvent(key: key, kind: .named("old.example.com", .sni))], at: t0, kind: destination)
+        let attached = table.apply([FlowEvent(key: key, kind: .named("old.example.com", .sni), start: t0.timeIntervalSince1970)], at: t0, kind: destination)
         XCTAssertEqual(attached.map(\.outcome.name?.name), ["old.example.com"])
 
-        XCTAssertTrue(table.apply([FlowEvent(key: key, kind: .opened)], at: t0 + 60, kind: destination).isEmpty)
+        XCTAssertTrue(table.apply([FlowEvent(key: key, kind: .opened, start: (t0 + 60).timeIntervalSince1970)], at: t0 + 60, kind: destination).isEmpty)
         XCTAssertNil(table.outcome(for: key.text), "the new connection waits for its own outcome")
 
-        _ = table.apply([FlowEvent(key: key, kind: .opened), FlowEvent(key: key, kind: .named("new.example.com", .quic))], at: t0 + 120, kind: destination)
+        _ = table.apply([FlowEvent(key: key, kind: .opened, start: (t0 + 120).timeIntervalSince1970), FlowEvent(key: key, kind: .named("new.example.com", .quic), start: (t0 + 120).timeIntervalSince1970)], at: t0 + 120, kind: destination)
         XCTAssertEqual(table.outcome(for: key.text)?.name?.name, "new.example.com", "an outcome in the same batch as the open is kept")
-        let later = table.apply([FlowEvent(key: key, kind: .unnamed(.timeout))], at: t0 + 140, kind: destination)
+        let later = table.apply([FlowEvent(key: key, kind: .unnamed(.timeout), start: (t0 + 120).timeIntervalSince1970)], at: t0 + 140, kind: destination)
         XCTAssertEqual(later.map(\.openedAt), [t0 + 120], "history is told when the flow opened, so older rows are left alone")
     }
 
@@ -249,7 +249,7 @@ final class ConnectionNameTests: XCTestCase {
         try store.open(record)
 
         var names = PendingNames()
-        let events = [FlowEvent(key: key, kind: .opened), FlowEvent(key: key, kind: .named("new.example.com", .sni))]
+        let events = [FlowEvent(key: key, kind: .opened, start: (t0 + 60).timeIntervalSince1970), FlowEvent(key: key, kind: .named("new.example.com", .sni), start: (t0 + 60).timeIntervalSince1970)]
         for (flow, outcome, openedAt) in names.apply(events, at: t0 + 60, kind: { _, _ in .destination }) {
             XCTAssertFalse(snapshot.attach(outcome, to: flow, openedAt: openedAt), "the new connection waits for its own row")
             try store.record(outcome, flow: flow, openedAt: openedAt)
@@ -259,11 +259,94 @@ final class ConnectionNameTests: XCTestCase {
         XCTAssertEqual(names.outcome(for: key.text)?.name?.name, "new.example.com", "kept for the row the next poll adds")
     }
 
+    /// A connection's row and history record, and the packets of flows on its four-tuple taken
+    /// as the Network observer takes them, less the opened events when those are dropped, as
+    /// a full mailbox drops them.
+    private struct Wire {
+        static let me = IPAddress(bytes: [192, 168, 1, 5])
+        static let peer = IPAddress(bytes: [17, 253, 144, 10])
+        let store: ConnectionStore
+        var snapshot: NetworkSnapshot
+        var namer = FlowNamer(localAddresses: [me], resolvers: [])
+        var names = PendingNames()
+
+        init(row: Connection) throws {
+            store = ConnectionStore(database: try AppDatabase.inMemory())
+            snapshot = NetworkSnapshot(connections: [LiveConnection(connection: row, owner: ConnectionOwner(processName: "Safari"), isNew: true)], takenAt: row.firstSeen)
+            try store.open(ConnectionRecord(row, processName: "Safari"))
+        }
+
+        mutating func take(_ events: [FlowEvent], at date: Date, droppingOpenings: Bool) throws {
+            let arrived = droppingOpenings ? events.filter { $0.kind != .opened } : events
+            for (flow, outcome, openedAt) in names.apply(arrived, at: date, kind: { _, _ in .destination }) {
+                _ = snapshot.attach(outcome, to: flow, openedAt: openedAt)
+                try store.record(outcome, flow: flow, openedAt: openedAt)
+            }
+        }
+
+        mutating func send(flags: UInt8, seq: UInt32, _ payload: [UInt8] = [], at date: Date, droppingOpenings: Bool = false) throws {
+            let packet = Packet(src: Self.me, dst: Self.peer, srcPort: 50000, dstPort: 443, proto: .tcp, tcpFlags: flags, tcpSeq: seq, payload: payload[...])
+            try take(namer.observe(packet, at: date.timeIntervalSince1970), at: date, droppingOpenings: droppingOpenings)
+        }
+
+        static func hello(_ name: String) -> [UInt8] {
+            let hello = SnifferParserTests.clientHello(sni: Array(name.utf8))
+            return [0x16, 0x03, 0x01, UInt8(hello.count >> 8), UInt8(hello.count & 0xff)] + hello
+        }
+
+        var rowName: String? { snapshot.connections[0].name?.name }
+        func historyNames() throws -> [String?] { try store.history(remoteAddress: Self.peer.text).map(\.name) }
+    }
+
+    /// An outcome whose opened event was dropped had nothing to say when its flow opened, and
+    /// was dated 20 seconds before it arrived: a connection on the same four-tuple first seen
+    /// in those seconds took it, on its row and in history.
+    func testAnOutcomeWithoutItsOpeningLeavesAnEarlierConnectionAlone() throws {
+        var wire = try Wire(row: connection(Wire.peer.text))
+        try wire.send(flags: 0x02, seq: 5000, at: t0 + 9, droppingOpenings: true)
+        try wire.send(flags: 0x18, seq: 5001, Wire.hello("later.example"), at: t0 + 10, droppingOpenings: true)
+        XCTAssertNil(wire.rowName, "the row first seen ten seconds before is an earlier connection's")
+        XCTAssertEqual(try wire.historyNames(), [nil])
+        var own = connection(Wire.peer.text)
+        own.firstSeen = t0 + 9.5
+        XCTAssertEqual(wire.names.outcome(for: own)?.name?.name, "later.example", "kept for the row the next poll adds")
+    }
+
+    /// The same outcome, where the four-tuple's earlier connection had its opening seen: the
+    /// outcome was dated by that opening, and the earlier connection took it.
+    func testAnOutcomeWithoutItsOpeningIsNotDatedByAnEarlierOpening() throws {
+        var wire = try Wire(row: connection(Wire.peer.text))
+        try wire.send(flags: 0x02, seq: 1000, at: t0)
+        try wire.send(flags: 0x18, seq: 1001, Wire.hello("earlier.example"), at: t0 + 0.1)
+        XCTAssertEqual(wire.rowName, "earlier.example")
+
+        try wire.send(flags: 0x02, seq: 5000, at: t0 + 60, droppingOpenings: true)
+        try wire.send(flags: 0x18, seq: 5001, Wire.hello("later.example"), at: t0 + 60.1, droppingOpenings: true)
+        XCTAssertEqual(wire.rowName, "earlier.example", "the earlier connection keeps its name")
+        XCTAssertEqual(try wire.historyNames(), ["earlier.example"])
+        var own = connection(Wire.peer.text)
+        own.firstSeen = t0 + 60.5
+        XCTAssertEqual(wire.names.outcome(for: own)?.name?.name, "later.example", "kept for the row the next poll adds")
+    }
+
+    /// A flow given up on says so 20 seconds after it opened. Handled later than that, behind
+    /// a queue of events, the outcome was dated after its own connection was first seen, and
+    /// the connection went without it.
+    func testAnOutcomeHandledLateStillReachesItsOwnConnection() throws {
+        var row = connection(Wire.peer.text)
+        row.firstSeen = t0 + 1
+        var wire = try Wire(row: row)
+        try wire.send(flags: 0x02, seq: 1000, at: t0, droppingOpenings: true)
+        try wire.take(wire.namer.expire(now: (t0 + FlowNamer.finalizeAfter).timeIntervalSince1970), at: t0 + FlowNamer.finalizeAfter + 6, droppingOpenings: true)
+        XCTAssertEqual(wire.snapshot.connections[0].unnamedReason, .timeout)
+        XCTAssertEqual(try wire.store.history(remoteAddress: Wire.peer.text).map(\.nameSource), ["none:timeout"])
+    }
+
     func testPendingNamesTellsTheKindClosureWhereTheNameCameFrom() {
         var table = PendingNames()
         let key = FlowKey(proto: .tcp, localPort: 50000, remote: IPAddress(bytes: [17, 1, 1, 1]), remotePort: 443)
         var seen: [NameSource] = []
-        _ = table.apply([FlowEvent(key: key, kind: .named("a.example", .dns))], at: t0) { _, source in
+        _ = table.apply([FlowEvent(key: key, kind: .named("a.example", .dns), start: t0.timeIntervalSince1970)], at: t0) { _, source in
             seen.append(source)
             return .destination
         }
@@ -306,7 +389,7 @@ final class ConnectionNameTests: XCTestCase {
 
     private func opening(_ number: Int) -> FlowEvent {
         FlowEvent(key: FlowKey(proto: .tcp, localPort: UInt16(1024 + number % 60000), remote: IPAddress(bytes: [11, 0, UInt8(number >> 8 & 0xff), UInt8(number & 0xff)]), remotePort: 443),
-                  kind: .opened)
+                  kind: .opened, start: 0)
     }
 
     func testTheMailboxHoldsAtMostItsCapacityAndCountsTheRest() {

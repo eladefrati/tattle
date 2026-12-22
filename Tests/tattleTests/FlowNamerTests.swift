@@ -50,13 +50,13 @@ final class FlowNamerTests: XCTestCase {
 
     func testTCPHandshakeOverTwoSegmentsNamesTheFlow() {
         var n = namer()
-        XCTAssertEqual(n.observe(tcp(flags: 0x02, seq: 1000), at: t0), [FlowEvent(key: tcpKey, kind: .opened)])
+        XCTAssertEqual(n.observe(tcp(flags: 0x02, seq: 1000), at: t0), [FlowEvent(key: tcpKey, kind: .opened, start: t0)])
         let record = clientHelloRecord
         let first = Array(record.prefix(40)), second = Array(record.dropFirst(40))
         XCTAssertEqual(n.observe(tcp(flags: 0x18, seq: 1001, first), at: t0 + 0.01), [])
         XCTAssertEqual(n.observe(tcp(flags: 0x18, seq: 1001, first), at: t0 + 0.02), [], "a retransmit is dropped")
         XCTAssertEqual(n.observe(tcp(flags: 0x18, seq: 1001 + UInt32(first.count), second), at: t0 + 0.03),
-                       [FlowEvent(key: tcpKey, kind: .named("example.com", .sni))])
+                       [FlowEvent(key: tcpKey, kind: .named("example.com", .sni), start: t0)])
         XCTAssertEqual(n.observe(tcp(flags: 0x18, seq: 5000, [1, 2, 3]), at: t0 + 1), [], "a named flow emits nothing more")
         XCTAssertEqual(n.expire(now: t0 + 10), [], "no DNS fallback once the wire named it")
     }
@@ -68,7 +68,7 @@ final class FlowNamerTests: XCTestCase {
         let record = clientHelloRecord
         _ = n.observe(tcp(flags: 0x18, seq: 1001, Array(record.prefix(50))), at: t0)
         XCTAssertEqual(n.observe(tcp(flags: 0x18, seq: 1001 + 60, Array(record.dropFirst(60))), at: t0),
-                       [FlowEvent(key: tcpKey, kind: .unnamed(.gap))], "a gap: parsing a shifted stream would be wrong")
+                       [FlowEvent(key: tcpKey, kind: .unnamed(.gap), start: t0)], "a gap: parsing a shifted stream would be wrong")
         XCTAssertEqual(n.observe(tcp(flags: 0x18, seq: 1001 + 50, Array(record.dropFirst(50))), at: t0), [], "buffering ended, even for the missing piece")
     }
 
@@ -81,7 +81,7 @@ final class FlowNamerTests: XCTestCase {
         _ = n.observe(tcp(flags: 0x02, seq: 1000), at: t0)
         var cut = tcp(flags: 0x18, seq: 1001, Array(clientHelloRecord.prefix(60)))
         cut.uncaptured = clientHelloRecord.count - 60
-        XCTAssertEqual(n.observe(cut, at: t0 + 0.01), [FlowEvent(key: tcpKey, kind: .unnamed(.gap))])
+        XCTAssertEqual(n.observe(cut, at: t0 + 0.01), [FlowEvent(key: tcpKey, kind: .unnamed(.gap), start: t0)])
         XCTAssertEqual(n.observe(tcp(flags: 0x18, seq: 1001 + UInt32(clientHelloRecord.count), [1, 2, 3]), at: t0 + 0.02), [], "no second gap")
         XCTAssertEqual(n.expire(now: t0 + FlowNamer.finalizeAfter), [], "already answered")
 
@@ -89,7 +89,7 @@ final class FlowNamerTests: XCTestCase {
         _ = whole.observe(tcp(flags: 0x02, seq: 1000), at: t0)
         var tail = tcp(flags: 0x18, seq: 1001, clientHelloRecord + [0x17, 3, 3, 0, 10])
         tail.uncaptured = 2000
-        XCTAssertEqual(whole.observe(tail, at: t0 + 0.01), [FlowEvent(key: tcpKey, kind: .named("example.com", .sni))], "the hello itself was captured whole")
+        XCTAssertEqual(whole.observe(tail, at: t0 + 0.01), [FlowEvent(key: tcpKey, kind: .named("example.com", .sni), start: t0)], "the hello itself was captured whole")
 
         // A hello of 2,500 bytes sent as one segment, of which the capture keeps what fits
         // in its snap length beside 66 bytes of headers.
@@ -101,7 +101,7 @@ final class FlowNamerTests: XCTestCase {
             _ = large.observe(tcp(flags: 0x02, seq: 1000), at: t0)
             var segment = tcp(flags: 0x18, seq: 1001, Array(record.prefix(captured)))
             segment.uncaptured = record.count - captured
-            XCTAssertEqual(large.observe(segment, at: t0 + 0.01), [FlowEvent(key: tcpKey, kind: expected)], "the name \(before) bytes into the extensions")
+            XCTAssertEqual(large.observe(segment, at: t0 + 0.01), [FlowEvent(key: tcpKey, kind: expected, start: t0)], "the name \(before) bytes into the extensions")
         }
     }
 
@@ -113,7 +113,7 @@ final class FlowNamerTests: XCTestCase {
         var n = namer()
         _ = n.observe(tcp(flags: 0x02, seq: 1000), at: t0)
         XCTAssertEqual(n.observe(tcp(flags: 0x18, seq: 1001, Array(record.prefix(1460))), at: t0 + 0.01),
-                       [FlowEvent(key: tcpKey, kind: .named("example.com", .sni))])
+                       [FlowEvent(key: tcpKey, kind: .named("example.com", .sni), start: t0)])
         XCTAssertEqual(n.observe(tcp(flags: 0x18, seq: 1001 + 1460 + 500, [1, 2, 3]), at: t0 + 0.02), [], "the rest never came in order")
 
         // The same over QUIC, where such a hello spans two Initials.
@@ -127,8 +127,8 @@ final class FlowNamerTests: XCTestCase {
     /// numbered after them.
     func testAHelloInTheSYNNamesTheFlow() {
         let record = clientHelloRecord
-        let opened = FlowEvent(key: tcpKey, kind: .opened)
-        let named = FlowEvent(key: tcpKey, kind: .named("example.com", .sni))
+        let opened = FlowEvent(key: tcpKey, kind: .opened, start: t0)
+        let named = FlowEvent(key: tcpKey, kind: .named("example.com", .sni), start: t0)
 
         var whole = namer()
         XCTAssertEqual(whole.observe(tcp(flags: 0x02, seq: 1000, record), at: t0), [opened, named], "opened first, then named")
@@ -151,7 +151,7 @@ final class FlowNamerTests: XCTestCase {
         _ = overlap.observe(tcp(flags: 0x18, seq: 1001, Array(record.prefix(40))), at: t0)
         var longer = tcp(flags: 0x18, seq: 1001, Array(record.prefix(40)))
         longer.uncaptured = record.count - 40
-        XCTAssertEqual(overlap.observe(longer, at: t0 + 0.1), [FlowEvent(key: tcpKey, kind: .unnamed(.gap))])
+        XCTAssertEqual(overlap.observe(longer, at: t0 + 0.1), [FlowEvent(key: tcpKey, kind: .unnamed(.gap), start: t0)])
 
         // A SYN sent again without its data opens nothing, and the data comes after it.
         var again = namer()
@@ -163,12 +163,12 @@ final class FlowNamerTests: XCTestCase {
         var cut = namer()
         var syn = tcp(flags: 0x02, seq: 1000, Array(record.prefix(40)))
         syn.uncaptured = record.count - 40
-        XCTAssertEqual(cut.observe(syn, at: t0), [opened, FlowEvent(key: tcpKey, kind: .unnamed(.gap))])
+        XCTAssertEqual(cut.observe(syn, at: t0), [opened, FlowEvent(key: tcpKey, kind: .unnamed(.gap), start: t0)])
 
         var http = namer()
         let key = FlowKey(proto: .tcp, localPort: 50000, remote: peer, remotePort: 80)
         XCTAssertEqual(http.observe(tcp(port: 80, flags: 0x02, seq: 1, Array("GET / HTTP/1.1\r\nHost: example.org\r\n\r\n".utf8)), at: t0),
-                       [FlowEvent(key: key, kind: .opened), FlowEvent(key: key, kind: .named("example.org", .http))])
+                       [FlowEvent(key: key, kind: .opened, start: t0), FlowEvent(key: key, kind: .named("example.org", .http), start: t0)])
     }
 
     /// A SYN that gets no answer is sent again under its sequence number. That is the same
@@ -176,8 +176,8 @@ final class FlowNamerTests: XCTestCase {
     /// still counts from the first one. A SYN under another number is a new connection.
     func testASYNSentAgainIsTheSameConnection() {
         let record = clientHelloRecord
-        let opened = FlowEvent(key: tcpKey, kind: .opened)
-        let named = FlowEvent(key: tcpKey, kind: .named("example.com", .sni))
+        let opened = FlowEvent(key: tcpKey, kind: .opened, start: t0)
+        let named = FlowEvent(key: tcpKey, kind: .named("example.com", .sni), start: t0)
 
         var whole = namer()
         XCTAssertEqual(whole.observe(tcp(flags: 0x02, seq: 1000, record), at: t0), [opened, named])
@@ -192,23 +192,23 @@ final class FlowNamerTests: XCTestCase {
         var unanswered = namer()
         XCTAssertEqual(unanswered.observe(tcp(flags: 0x02, seq: 1000), at: t0), [opened])
         for second in [1.0, 3, 7, 15] { XCTAssertEqual(unanswered.observe(tcp(flags: 0x02, seq: 1000), at: t0 + second), []) }
-        XCTAssertEqual(unanswered.expire(now: t0 + FlowNamer.finalizeAfter), [FlowEvent(key: tcpKey, kind: .unnamed(.timeout))], "counted from the first SYN")
+        XCTAssertEqual(unanswered.expire(now: t0 + FlowNamer.finalizeAfter), [FlowEvent(key: tcpKey, kind: .unnamed(.timeout), start: t0)], "counted from the first SYN")
 
         var reused = namer()
         XCTAssertEqual(reused.observe(tcp(flags: 0x02, seq: 1000, record), at: t0), [opened, named])
-        XCTAssertEqual(reused.observe(tcp(flags: 0x02, seq: 9000), at: t0 + 1), [opened], "another number: a new connection on the port")
-        XCTAssertEqual(reused.observe(tcp(flags: 0x18, seq: 9001, record), at: t0 + 1.1), [named])
+        XCTAssertEqual(reused.observe(tcp(flags: 0x02, seq: 9000), at: t0 + 1), [FlowEvent(key: tcpKey, kind: .opened, start: t0 + 1)], "another number: a new connection on the port")
+        XCTAssertEqual(reused.observe(tcp(flags: 0x18, seq: 9001, record), at: t0 + 1.1), [FlowEvent(key: tcpKey, kind: .named("example.com", .sni), start: t0 + 1)])
     }
 
     func testNotAHandshakeAndTimeoutAreReported() {
         var n = namer()
         _ = n.observe(tcp(port: 22, flags: 0x02, seq: 1), at: t0)
         let ssh = FlowKey(proto: .tcp, localPort: 50000, remote: peer, remotePort: 22)
-        XCTAssertEqual(n.observe(tcp(port: 22, flags: 0x18, seq: 2, Array("SSH-2.0-OpenSSH\r\n".utf8)), at: t0), [FlowEvent(key: ssh, kind: .unnamed(.notHandshake))])
+        XCTAssertEqual(n.observe(tcp(port: 22, flags: 0x18, seq: 2, Array("SSH-2.0-OpenSSH\r\n".utf8)), at: t0), [FlowEvent(key: ssh, kind: .unnamed(.notHandshake), start: t0)])
         XCTAssertEqual(n.observe(tcp(port: 22, flags: 0x18, seq: 19, [1, 2, 3]), at: t0 + 1), [], "reported once")
 
         _ = n.observe(tcp(flags: 0x02, seq: 1), at: t0)
-        XCTAssertEqual(n.expire(now: t0 + FlowNamer.finalizeAfter), [FlowEvent(key: tcpKey, kind: .unnamed(.timeout))], "no payload ever came")
+        XCTAssertEqual(n.expire(now: t0 + FlowNamer.finalizeAfter), [FlowEvent(key: tcpKey, kind: .unnamed(.timeout), start: t0)], "no payload ever came")
         XCTAssertEqual(n.expire(now: t0 + FlowNamer.finalizeAfter + 1), [], "once")
     }
 
@@ -217,7 +217,7 @@ final class FlowNamerTests: XCTestCase {
         _ = n.observe(tcp(port: 80, flags: 0x02, seq: 1), at: t0)
         let key = FlowKey(proto: .tcp, localPort: 50000, remote: peer, remotePort: 80)
         XCTAssertEqual(n.observe(tcp(port: 80, flags: 0x18, seq: 2, Array("GET / HTTP/1.1\r\nHost: example.org\r\n\r\n".utf8)), at: t0),
-                       [FlowEvent(key: key, kind: .named("example.org", .http))])
+                       [FlowEvent(key: key, kind: .named("example.org", .http), start: t0)])
     }
 
     /// A request's headers can end in a later segment than they start in. A Host line counts
@@ -225,7 +225,7 @@ final class FlowNamerTests: XCTestCase {
     /// have ended without one, or run past `HTTP.headLimit`.
     func testAnHTTPRequestOverSeveralSegmentsIsReadWhole() {
         let key = FlowKey(proto: .tcp, localPort: 50000, remote: peer, remotePort: 80)
-        let named = FlowEvent(key: key, kind: .named("example.com", .http))
+        let named = FlowEvent(key: key, kind: .named("example.com", .http), start: t0)
         /// What each segment of a request, sent in order, makes the namer say.
         func events(_ segments: [String], cutAfterLast uncaptured: Int = 0) -> [[FlowEvent]] {
             var n = namer()
@@ -245,18 +245,18 @@ final class FlowNamerTests: XCTestCase {
         XCTAssertEqual(events(["GET / HT", "TP/1.1\r\nHost: example.com\r\n"]), [[], [named]], "the request line cut")
         XCTAssertEqual(events(["GET / HTTP/1.1\r\nHost: example.com\r\nAccept: */*"]), [[named]], "a whole Host line needs no more")
         XCTAssertEqual(events(["GET / HTTP/1.1\r\nAccept: */*\r\n", "\r\nHost: example.com\r\n"]),
-                       [[], [FlowEvent(key: key, kind: .unnamed(.noServerName))]], "the headers ended without one")
+                       [[], [FlowEvent(key: key, kind: .unnamed(.noServerName), start: t0)]], "the headers ended without one")
         XCTAssertEqual(events(["GET / HTTP/1.1\r\nHost: exam"], cutAfterLast: 9),
-                       [[FlowEvent(key: key, kind: .unnamed(.gap))]], "the rest of the line was not captured")
+                       [[FlowEvent(key: key, kind: .unnamed(.gap), start: t0)]], "the rest of the line was not captured")
 
         let filler = "X-Filler: " + String(repeating: "a", count: 1014) + "\r\n"
         XCTAssertEqual(events(["GET / HTTP/1.1\r\n" + filler, filler + "Host: example.com\r\n\r\n"]),
-                       [[], [FlowEvent(key: key, kind: .unnamed(.noServerName))]], "no Host line in the first \(HTTP.headLimit) bytes")
+                       [[], [FlowEvent(key: key, kind: .unnamed(.noServerName), start: t0)]], "no Host line in the first \(HTTP.headLimit) bytes")
 
         var late = namer()
         _ = late.observe(tcp(port: 80, flags: 0x02, seq: 1), at: t0)
         XCTAssertEqual(late.observe(tcp(port: 80, flags: 0x18, seq: 2, Array("GET / HTTP/1.1\r\nHost: exam".utf8)), at: t0), [])
-        XCTAssertEqual(late.expire(now: t0 + FlowNamer.finalizeAfter), [FlowEvent(key: key, kind: .unnamed(.timeout))], "the rest never came")
+        XCTAssertEqual(late.expire(now: t0 + FlowNamer.finalizeAfter), [FlowEvent(key: key, kind: .unnamed(.timeout), start: t0)], "the rest never came")
     }
 
     private func tlsOutcome(_ sni: [UInt8]) -> FlowEvent.Kind? {
@@ -303,7 +303,7 @@ final class FlowNamerTests: XCTestCase {
     func testQUICInitialNamesTheFlow() {
         var n = namer()
         XCTAssertEqual(n.observe(udp(SnifferParserTests.rfcInitial), at: t0),
-                       [FlowEvent(key: udpKey, kind: .opened), FlowEvent(key: udpKey, kind: .named("example.com", .quic))])
+                       [FlowEvent(key: udpKey, kind: .opened, start: t0), FlowEvent(key: udpKey, kind: .named("example.com", .quic), start: t0)])
         XCTAssertEqual(n.observe(udp(SnifferParserTests.rfcInitial), at: t0 + 0.1), [], "same connection, already named")
         XCTAssertEqual(n.flowCount, 1)
     }
@@ -338,7 +338,7 @@ final class FlowNamerTests: XCTestCase {
             events += n.observe(udp(SnifferParserTests.sealInitial(frame)), at: t0 + Double(offset) / 100_000)
             offset += piece
         }
-        XCTAssertEqual(events.last, FlowEvent(key: udpKey, kind: .unnamed(.noServerName)))
+        XCTAssertEqual(events.last, FlowEvent(key: udpKey, kind: .unnamed(.noServerName), start: t0))
         XCTAssertLessThanOrEqual(offset, FlowNamer.bufferLimit + piece, "given up at the cap")
     }
 
@@ -358,8 +358,8 @@ final class FlowNamerTests: XCTestCase {
             }
             return packets
         }
-        let opened = FlowEvent(key: udpKey, kind: .opened)
-        let named = FlowEvent(key: udpKey, kind: .named("example.com", .quic))
+        let opened = FlowEvent(key: udpKey, kind: .opened, start: t0)
+        let named = FlowEvent(key: udpKey, kind: .named("example.com", .quic), start: t0)
         XCTAssertLessThanOrEqual(datagram(initials: cap + 1).count, 1472)
 
         var within = namer()
@@ -384,7 +384,7 @@ final class FlowNamerTests: XCTestCase {
         _ = n.observe(udp(SnifferParserTests.rfcInitial), at: t0)
         let next = sealedHello("example.org", dcid: [1, 2, 3, 4, 5, 6, 7, 8])
         XCTAssertEqual(n.observe(udp(next), at: t0 + 30),
-                       [FlowEvent(key: udpKey, kind: .opened), FlowEvent(key: udpKey, kind: .named("example.org", .quic))], "after a named flow")
+                       [FlowEvent(key: udpKey, kind: .opened, start: t0 + 30), FlowEvent(key: udpKey, kind: .named("example.org", .quic), start: t0 + 30)], "after a named flow")
         XCTAssertEqual(n.observe(udp(next), at: t0 + 30.1), [], "the same Initial again")
         var serverChosen = next
         serverChosen[6] ^= 0xff
@@ -395,7 +395,7 @@ final class FlowNamerTests: XCTestCase {
         _ = timedOut.observe(udp(serverChosen), at: t0)
         _ = timedOut.expire(now: t0 + FlowNamer.finalizeAfter)
         XCTAssertEqual(timedOut.observe(udp(next), at: t0 + 30),
-                       [FlowEvent(key: udpKey, kind: .opened), FlowEvent(key: udpKey, kind: .named("example.org", .quic))], "after a flow given up on")
+                       [FlowEvent(key: udpKey, kind: .opened, start: t0 + 30), FlowEvent(key: udpKey, kind: .named("example.org", .quic), start: t0 + 30)], "after a flow given up on")
     }
 
     /// A Retry moves the client to an id the server chose before the handshake is over, and a
@@ -410,8 +410,8 @@ final class FlowNamerTests: XCTestCase {
                                                    dcid: [1, 2, 3, 4, 5, 6, 7, 8])
         let second = SnifferParserTests.sealInitial([0x06, 0x40 | UInt8(half >> 8), UInt8(half & 0xff), 0x40 | UInt8(rest >> 8), UInt8(rest & 0xff)] + hello[half...],
                                                     dcid: [9, 10, 11, 12, 13, 14, 15, 16])
-        XCTAssertEqual(n.observe(udp(first), at: t0), [FlowEvent(key: udpKey, kind: .opened)], "half a ClientHello")
-        XCTAssertEqual(n.observe(udp(second), at: t0 + 0.1), [FlowEvent(key: udpKey, kind: .named("example.org", .quic))],
+        XCTAssertEqual(n.observe(udp(first), at: t0), [FlowEvent(key: udpKey, kind: .opened, start: t0)], "half a ClientHello")
+        XCTAssertEqual(n.observe(udp(second), at: t0 + 0.1), [FlowEvent(key: udpKey, kind: .named("example.org", .quic), start: t0)],
                        "the rest, under the id from the Retry")
         XCTAssertEqual(n.flowCount, 1)
     }
@@ -423,8 +423,8 @@ final class FlowNamerTests: XCTestCase {
         let rest = hello.count - half
         let first = SnifferParserTests.sealInitial([0x06, 0x00, 0x40 | UInt8(half >> 8), UInt8(half & 0xff)] + hello[..<half])
         let second = SnifferParserTests.sealInitial([0x06, 0x40 | UInt8(half >> 8), UInt8(half & 0xff), 0x40 | UInt8(rest >> 8), UInt8(rest & 0xff)] + hello[half...])
-        XCTAssertEqual(n.observe(udp(first + [0xc0, 0, 0, 0, 2, 0, 0]), at: t0), [FlowEvent(key: udpKey, kind: .opened)])
-        XCTAssertEqual(n.observe(udp(second), at: t0 + 0.1), [FlowEvent(key: udpKey, kind: .named("example.org", .quic))])
+        XCTAssertEqual(n.observe(udp(first + [0xc0, 0, 0, 0, 2, 0, 0]), at: t0), [FlowEvent(key: udpKey, kind: .opened, start: t0)])
+        XCTAssertEqual(n.observe(udp(second), at: t0 + 0.1), [FlowEvent(key: udpKey, kind: .named("example.org", .quic), start: t0)])
     }
 
     func testAQUICStreamThatIsNoClientHelloEndsAtOnceAsOverTCP() {
@@ -432,7 +432,7 @@ final class FlowNamerTests: XCTestCase {
         let serverHello: [UInt8] = [2, 0, 0, 4, 1, 2, 3, 4]
         let initial = SnifferParserTests.sealInitial([0x06, 0x00, UInt8(serverHello.count)] + serverHello)
         XCTAssertEqual(n.observe(udp(initial), at: t0),
-                       [FlowEvent(key: udpKey, kind: .opened), FlowEvent(key: udpKey, kind: .unnamed(.notHandshake))])
+                       [FlowEvent(key: udpKey, kind: .opened, start: t0), FlowEvent(key: udpKey, kind: .unnamed(.notHandshake), start: t0)])
         XCTAssertEqual(n.expire(now: t0 + FlowNamer.finalizeAfter), [], "nothing left to give up on")
     }
 
@@ -447,7 +447,7 @@ final class FlowNamerTests: XCTestCase {
         var otherVersion = SnifferParserTests.rfcInitial
         otherVersion[4] = 2
         XCTAssertEqual(n.observe(udp(otherVersion), at: t0),
-                       [FlowEvent(key: udpKey, kind: .opened), FlowEvent(key: udpKey, kind: .unnamed(.quic(.unsupportedVersion)))], "opened, but unreadable")
+                       [FlowEvent(key: udpKey, kind: .opened, start: t0), FlowEvent(key: udpKey, kind: .unnamed(.quic(.unsupportedVersion)), start: t0)], "opened, but unreadable")
     }
 
     /// Only what can be a client's first QUIC packet starts a flow: long header with the fixed
@@ -474,7 +474,7 @@ final class FlowNamerTests: XCTestCase {
         XCTAssertEqual(n.dnsCount, 1)
         _ = n.observe(tcp(flags: 0x02, seq: 1), at: t0 + 1)
         XCTAssertEqual(n.expire(now: t0 + 3), [], "the wire gets three seconds first")
-        XCTAssertEqual(n.expire(now: t0 + 4), [FlowEvent(key: tcpKey, kind: .named("cdn.example.net", .dns))])
+        XCTAssertEqual(n.expire(now: t0 + 4), [FlowEvent(key: tcpKey, kind: .named("cdn.example.net", .dns), start: t0 + 1)])
         XCTAssertEqual(n.expire(now: t0 + 5), [], "once")
     }
 
@@ -485,9 +485,9 @@ final class FlowNamerTests: XCTestCase {
         var n = namer()
         answer(dnsReply, &n, at: t0)
         _ = n.observe(tcp(flags: 0x02, seq: 1000), at: t0 + 1)
-        XCTAssertEqual(n.expire(now: t0 + 4.5), [FlowEvent(key: tcpKey, kind: .named("cdn.example.net", .dns))])
+        XCTAssertEqual(n.expire(now: t0 + 4.5), [FlowEvent(key: tcpKey, kind: .named("cdn.example.net", .dns), start: t0 + 1)])
         XCTAssertEqual(n.observe(tcp(flags: 0x18, seq: 1001, clientHelloRecord), at: t0 + 6),
-                       [FlowEvent(key: tcpKey, kind: .named("example.com", .sni))])
+                       [FlowEvent(key: tcpKey, kind: .named("example.com", .sni), start: t0 + 1)])
         XCTAssertEqual(n.expire(now: t0 + 1 + FlowNamer.finalizeAfter), [])
 
         var silent = namer()
@@ -789,8 +789,8 @@ final class FlowNamerTests: XCTestCase {
         var events: [FlowEvent] = []
         for i in 0..<3 { events += n.observe(packet(UInt16(9000 + i), to: unknown), at: t0 + 1) }
         XCTAssertEqual(events.filter { $0.kind != .opened }, [
-            FlowEvent(key: FlowKey(proto: .tcp, localPort: 1000, remote: peer, remotePort: 443), kind: .named("cdn.example.net", .dns)),
-            FlowEvent(key: FlowKey(proto: .tcp, localPort: 1001, remote: unknown, remotePort: 443), kind: .unnamed(.evicted)),
+            FlowEvent(key: FlowKey(proto: .tcp, localPort: 1000, remote: peer, remotePort: 443), kind: .named("cdn.example.net", .dns), start: t0),
+            FlowEvent(key: FlowKey(proto: .tcp, localPort: 1001, remote: unknown, remotePort: 443), kind: .unnamed(.evicted), start: t0),
         ], "the DNS map's name, else a reason; nothing for the finished one")
         XCTAssertEqual(events.filter { $0.kind == .opened }.count, 3)
         XCTAssertEqual(n.flowCount, FlowNamer.flowCapacity)
@@ -814,12 +814,12 @@ final class FlowNamerTests: XCTestCase {
         _ = n.observe(packet(1002, to: unknown), at: t0)
         _ = n.observe(packet(1002, to: unknown, flags: 0x18, seq: 2, Array("SSH-2.0-OpenSSH\r\n".utf8)), at: t0)
         XCTAssertEqual(n.observe(udp(to: unknown, SnifferParserTests.sealInitial([0x06, 0x00, 0x40 | UInt8(half >> 8), UInt8(half & 0xff)] + hello[..<half])), at: t0),
-                       [FlowEvent(key: FlowKey(proto: .udp, localPort: 50000, remote: unknown, remotePort: 443), kind: .opened)], "half a ClientHello")
+                       [FlowEvent(key: FlowKey(proto: .udp, localPort: 50000, remote: unknown, remotePort: 443), kind: .opened, start: t0)], "half a ClientHello")
 
         XCTAssertEqual(n.endCapture().sorted { $0.key.localPort < $1.key.localPort }, [
-            FlowEvent(key: FlowKey(proto: .tcp, localPort: 1000, remote: peer, remotePort: 443), kind: .named("cdn.example.net", .dns)),
-            FlowEvent(key: FlowKey(proto: .tcp, localPort: 1001, remote: unknown, remotePort: 443), kind: .unnamed(.captureEnded)),
-            FlowEvent(key: FlowKey(proto: .udp, localPort: 50000, remote: unknown, remotePort: 443), kind: .unnamed(.captureEnded)),
+            FlowEvent(key: FlowKey(proto: .tcp, localPort: 1000, remote: peer, remotePort: 443), kind: .named("cdn.example.net", .dns), start: t0),
+            FlowEvent(key: FlowKey(proto: .tcp, localPort: 1001, remote: unknown, remotePort: 443), kind: .unnamed(.captureEnded), start: t0),
+            FlowEvent(key: FlowKey(proto: .udp, localPort: 50000, remote: unknown, remotePort: 443), kind: .unnamed(.captureEnded), start: t0),
         ], "the DNS map's name, else a reason; nothing for the finished one")
     }
 
@@ -849,7 +849,7 @@ final class FlowNamerTests: XCTestCase {
         XCTAssertEqual(n.flowCount, 1)
         _ = n.expire(now: t0 + FlowNamer.finalizeAfter + FlowNamer.idleAfter)
         XCTAssertEqual(n.flowCount, 0)
-        XCTAssertEqual(n.observe(tcp(flags: 0x02, seq: 1), at: t0 + 200), [FlowEvent(key: tcpKey, kind: .opened)], "the same addresses again are a new connection")
+        XCTAssertEqual(n.observe(tcp(flags: 0x02, seq: 1), at: t0 + 200), [FlowEvent(key: tcpKey, kind: .opened, start: t0 + 200)], "the same addresses again are a new connection")
     }
 
     func testDirectionAndScope() {

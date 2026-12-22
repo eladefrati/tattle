@@ -227,7 +227,7 @@ final class CaptureFilterTests: XCTestCase {
 
             let sent = ethernet(from: mac, ip(from: me, to: peer, udp(sourcePort: 50000, destinationPort: 443, payload: initial)))
             let key = FlowKey(proto: .udp, localPort: 50000, remote: IPAddress(bytes: peer), remotePort: 443)
-            XCTAssertEqual(try read(sent, by: &namer), [FlowEvent(key: key, kind: .opened), FlowEvent(key: key, kind: .named("forged.example", .quic))],
+            XCTAssertEqual(try read(sent, by: &namer), [FlowEvent(key: key, kind: .opened, start: 1_700_000_000), FlowEvent(key: key, kind: .named("forged.example", .quic), start: 1_700_000_000)],
                            "IPv\(family): this Mac's own Initial names its flow")
         }
     }
@@ -287,7 +287,7 @@ final class CaptureFilterTests: XCTestCase {
                 let real = record(SnifferParserTests.clientHello(sni: Array("real.example".utf8)))
                 _ = try observe(ethernet(from: mac, ip(6, to: peer, segment(flags: 0x02, seq: 1))), by: &namer)
                 XCTAssertEqual(try observe(ethernet(from: mac, ip(6, to: peer, segment(flags: 0x18, seq: 2, real))), by: &namer),
-                               [FlowEvent(key: tcpKey, kind: .named("real.example", .sni))])
+                               [FlowEvent(key: tcpKey, kind: .named("real.example", .sni), start: 1_700_000_000)])
                 for (kind, frame) in frames(to: destination) {
                     XCTAssertEqual(Interpreter.run(filter, on: frame), 0, "IPv\(family): the filter drops \(kind) addressed to \(what)")
                     XCTAssertEqual(try observe(frame, by: &namer), [], "IPv\(family): with no filter the namer does not read \(kind) addressed to \(what)")
@@ -306,9 +306,9 @@ final class CaptureFilterTests: XCTestCase {
             XCTAssertEqual(namer.queryCount, 1, "IPv\(family)")
             _ = try observe(answer, by: &namer)
             XCTAssertEqual(namer.dnsCount, 1, "IPv\(family)")
-            XCTAssertEqual(try observe(sent[1].1, by: &namer), [FlowEvent(key: tcpKey, kind: .opened)], "IPv\(family)")
-            XCTAssertEqual(try observe(sent[2].1, by: &namer), [FlowEvent(key: tcpKey, kind: .named("forged.example", .sni))], "IPv\(family)")
-            XCTAssertEqual(try observe(sent[3].1, by: &namer), [FlowEvent(key: udpKey, kind: .opened), FlowEvent(key: udpKey, kind: .named("forged.example", .quic))], "IPv\(family)")
+            XCTAssertEqual(try observe(sent[1].1, by: &namer), [FlowEvent(key: tcpKey, kind: .opened, start: 1_700_000_000)], "IPv\(family)")
+            XCTAssertEqual(try observe(sent[2].1, by: &namer), [FlowEvent(key: tcpKey, kind: .named("forged.example", .sni), start: 1_700_000_000)], "IPv\(family)")
+            XCTAssertEqual(try observe(sent[3].1, by: &namer), [FlowEvent(key: udpKey, kind: .opened, start: 1_700_000_000), FlowEvent(key: udpKey, kind: .named("forged.example", .quic), start: 1_700_000_000)], "IPv\(family)")
 
             // Where the gateway answers at a group address, everything this Mac sends past
             // the link is addressed to one, and is read. A frame to this Mac's own address
@@ -322,9 +322,9 @@ final class CaptureFilterTests: XCTestCase {
             XCTAssertEqual(routed.queryCount, 1, "IPv\(family): the query sent through the gateway is held")
             _ = try observe(answer, by: &routed)
             XCTAssertEqual(routed.dnsCount, 1, "IPv\(family): and its reply remembered")
-            XCTAssertEqual(try observe(viaCluster[1].1, by: &routed), [FlowEvent(key: tcpKey, kind: .opened)], "IPv\(family)")
-            XCTAssertEqual(try observe(viaCluster[2].1, by: &routed), [FlowEvent(key: tcpKey, kind: .named("forged.example", .sni))], "IPv\(family)")
-            XCTAssertEqual(try observe(viaCluster[3].1, by: &routed), [FlowEvent(key: udpKey, kind: .opened), FlowEvent(key: udpKey, kind: .named("forged.example", .quic))], "IPv\(family)")
+            XCTAssertEqual(try observe(viaCluster[1].1, by: &routed), [FlowEvent(key: tcpKey, kind: .opened, start: 1_700_000_000)], "IPv\(family)")
+            XCTAssertEqual(try observe(viaCluster[2].1, by: &routed), [FlowEvent(key: tcpKey, kind: .named("forged.example", .sni), start: 1_700_000_000)], "IPv\(family)")
+            XCTAssertEqual(try observe(viaCluster[3].1, by: &routed), [FlowEvent(key: udpKey, kind: .opened, start: 1_700_000_000), FlowEvent(key: udpKey, kind: .named("forged.example", .quic), start: 1_700_000_000)], "IPv\(family)")
             for (kind, frame) in frames(to: mac) {
                 XCTAssertEqual(Interpreter.run(lenient, on: frame), 0, "IPv\(family): the filter still drops \(kind) addressed to this Mac's own address")
                 XCTAssertEqual(try observe(frame, by: &routed), [], "IPv\(family): and the namer still does not read \(kind) addressed to it")
@@ -362,7 +362,7 @@ final class CaptureFilterTests: XCTestCase {
                 let frame = ethernet(from: mac, to: destination, packet)
                 XCTAssertEqual(Interpreter.run(filter, on: frame), CaptureFilter.snapLength, "IPv\(family): the filter passes a SYN to \(what)")
                 XCTAssertEqual(namer.observe(try XCTUnwrap(Packet.parse(frame, dlt: PacketCapture.linkEthernet)), at: 1_700_000_000),
-                               [FlowEvent(key: key, kind: .opened)], "IPv\(family): and the namer reads a SYN to \(what)")
+                               [FlowEvent(key: key, kind: .opened, start: 1_700_000_000)], "IPv\(family): and the namer reads a SYN to \(what)")
             }
         }
     }

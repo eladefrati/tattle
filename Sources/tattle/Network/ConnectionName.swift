@@ -53,8 +53,7 @@ struct PendingNames: Equatable, Sendable {
 
     /// Each flow's outcome, when it arrived, and when the flow opened.
     private var names: [String: (outcome: NameOutcome, at: Date, openedAt: Date)] = [:]
-    /// When each flow's opened event arrived: history rows older than that are another
-    /// connection's.
+    /// When each flow's opened event arrived.
     private var opened: [String: Date] = [:]
 
     init() {}
@@ -63,9 +62,8 @@ struct PendingNames: Equatable, Sendable {
         a.names.keys == b.names.keys && a.names.allSatisfy { b.names[$0.key]?.outcome == $0.value.outcome }
     }
 
-    /// An outcome comes at most the namer's give-up time after its flow opened.
-    mutating func set(_ outcome: NameOutcome, for flowKey: String, at date: Date) {
-        names[flowKey] = (outcome, date, opened[flowKey] ?? date.addingTimeInterval(-FlowNamer.finalizeAfter))
+    mutating func set(_ outcome: NameOutcome, for flowKey: String, at date: Date, openedAt: Date) {
+        names[flowKey] = (outcome, date, openedAt)
         if names.count > Self.capacity { names = Self.newest(names) { $0.at } }
     }
 
@@ -94,9 +92,11 @@ struct PendingNames: Equatable, Sendable {
     }
 
     /// Takes in the sniffer's events and returns the outcomes among them, in order, with when
-    /// their flow opened, for the caller to put on rows and history. `kind` says what a name
-    /// from a given source is. An opened flow drops what its key held: that was an earlier
-    /// connection on a reused local port.
+    /// their flow opened, for the caller to put on rows and history. That is the start the
+    /// outcome carries, not when an opened event arrived here: one may never arrive, and the
+    /// one held may be an earlier connection's. `kind` says what a name from a given source
+    /// is. An opened flow drops what its key held: that was an earlier connection on a reused
+    /// local port.
     mutating func apply(_ events: [FlowEvent], at date: Date, kind: (String, NameSource) -> ConnectionName.Kind) -> [(flow: FlowKey, outcome: NameOutcome, openedAt: Date)] {
         var outcomes: [(flow: FlowKey, outcome: NameOutcome, openedAt: Date)] = []
         for event in events {
@@ -112,8 +112,9 @@ struct PendingNames: Equatable, Sendable {
             case .unnamed(let reason):
                 outcome = .unnamed(reason)
             }
-            set(outcome, for: event.key.text, at: date)
-            outcomes.append((event.key, outcome, names[event.key.text]?.openedAt ?? date))
+            let openedAt = Date(timeIntervalSince1970: event.start)
+            set(outcome, for: event.key.text, at: date, openedAt: openedAt)
+            outcomes.append((event.key, outcome, openedAt))
         }
         return outcomes
     }

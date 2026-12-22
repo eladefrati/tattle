@@ -927,7 +927,7 @@ final class NetworkSnapshotTests: XCTestCase {
         defer { observer.stop() }
         try await gate.waitUntilReached()
         XCTAssertNil(observer.snapshot, "the reading is waiting for the owner")
-        try XCTUnwrap(deliver)([FlowEvent(key: FlowKey(proto: .tcp, localPort: 40000, remote: IPAddress(bytes: [17, 1, 1, 1]), remotePort: 443), kind: .opened)])
+        try XCTUnwrap(deliver)([FlowEvent(key: FlowKey(proto: .tcp, localPort: 40000, remote: IPAddress(bytes: [17, 1, 1, 1]), remotePort: 443), kind: .opened, start: Date().timeIntervalSince1970)])
         let deadline = Date().addingTimeInterval(10)
         while observer.held.openings == 0, Date() < deadline { try await Task.sleep(for: .milliseconds(1)) }
         XCTAssertEqual(observer.held.openings, 1, "the event is taken in while the reading waits")

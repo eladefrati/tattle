@@ -88,7 +88,7 @@ final class QuickExitSimulationTests: XCTestCase {
                 var peerSize = socklen_t(MemoryLayout<sockaddr_in>.size)
                 let connection = withUnsafeMutablePointer(to: &peer) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.accept(listener, $0, &peerSize) } }
                 opened([FlowEvent(key: FlowKey(proto: .tcp, localPort: UInt16(bigEndian: peer.sin_port), remote: IPAddress(bytes: [10, 99, 0, 1]), remotePort: port),
-                                  kind: .opened)])
+                                  kind: .opened, start: Date().timeIntervalSince1970)])
                 return (pid, connection)
             }
             for _ in 0..<runs {
