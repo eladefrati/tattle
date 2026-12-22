@@ -216,6 +216,8 @@ struct FlowNamer: Sendable {
 
     /// The addresses held as this Mac's, for the kernel filter that tells direction by them.
     var localAddresses: Set<IPAddress> { local }
+    /// The resolvers held, for the kernel filter that keeps their queries and replies.
+    var resolverAddresses: Set<IPAddress> { resolvers }
 
     var flowCount: Int { flows.count }
     var dnsCount: Int { dnsMap.count }

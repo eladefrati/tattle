@@ -139,16 +139,16 @@ final class Sniffer: @unchecked Sendable {
             // Stopped while the broker was answering: the descriptor is dropped unused.
             guard !shouldStop() else { break }
             lastFailure = nil
-            let addresses = host.addresses(interface)
+            let addresses = host.addresses(interface), resolvers = host.resolvers()
             let direction = direction(for: capture, interface: interface, addresses: addresses, gatewayAtGroupAddress: gatewayAtGroupAddress(capture, interface: interface))
             var kernel = KernelFilter()
-            installFilter(on: capture, direction: direction, interface: interface, kernel: &kernel)
+            installFilter(on: capture, for: FilterInputs(direction: direction, resolvers: resolvers), interface: interface, kernel: &kernel)
             onStatus(.capturing(interface: interface))
             // Notice, not info: the unified log keeps notices, so a later comparison can
             // tell when capture was on.
             Log.sniffer.notice("capturing on \(interface, privacy: .public), link type \(capture.dataLinkType), \(capture.isFromBroker ? "through the broker" : "from the device", privacy: .public)")
             let opened = Date()
-            switch captureLoop(capture, interface: interface, addresses: addresses, direction: direction, kernel: kernel, shouldStop: shouldStop) {
+            switch captureLoop(capture, interface: interface, addresses: addresses, resolvers: resolvers, direction: direction, kernel: kernel, shouldStop: shouldStop) {
             case .stopped:
                 break
             case .moved:
@@ -221,25 +221,43 @@ final class Sniffer: @unchecked Sendable {
         return .sourceAddresses(addresses.map(\.bytes).sorted { $0.lexicographicallyPrecedes($1) })
     }
 
+    /// What a kernel filter is built from: how this Mac's packets are told, and the resolvers
+    /// whose queries and replies are kept, sorted so that an unchanged set compares equal.
+    private struct FilterInputs: Equatable {
+        var direction: CaptureFilter.Direction
+        var resolvers: [[UInt8]]
+
+        init(direction: CaptureFilter.Direction, resolvers: Set<IPAddress>) {
+            self.direction = direction
+            self.resolvers = resolvers.map(\.bytes).sorted { $0.lexicographicallyPrecedes($1) }
+        }
+    }
+
     /// One capture's kernel filter, as far as this side knows it.
     private struct KernelFilter {
         /// What the filter the kernel holds was built for. Nil while it holds none, or still
         /// holds the one from before an install it refused: the install is then tried again.
-        var direction: CaptureFilter.Direction?
+        var builtFor: FilterInputs?
         /// The kernel has taken a filter on this capture, and keeps it when it refuses the next.
         var holdsOne = false
         /// The last install was refused; said once, not at every try.
         var refused = false
     }
 
-    /// Gives the kernel the filter for a direction. Where no program can be built for it, the
-    /// one given copies every packet, so that a filter built for other addresses does not stay.
-    /// A program the kernel refuses leaves `kernel.direction` nil, which has the next check of
-    /// the interface try again.
-    private func installFilter(on capture: any CaptureSource, direction: CaptureFilter.Direction, interface: String, kernel: inout KernelFilter) {
+    /// Gives the kernel the filter for a direction and resolvers. Where the program for both
+    /// would be too long, the one given keeps any server's port-53 traffic, and where none
+    /// can be built at all, one that copies every packet, so that a filter built for other
+    /// addresses does not stay. A program the kernel refuses leaves `kernel.builtFor` nil,
+    /// which has the next check of the interface's addresses try again.
+    private func installFilter(on capture: any CaptureSource, for inputs: FilterInputs, interface: String, kernel: inout KernelFilter) {
         let filter: CaptureFilter
-        if let program = CaptureFilter.program(linkType: capture.dataLinkType, direction: direction) {
+        if let program = CaptureFilter.program(linkType: capture.dataLinkType, direction: inputs.direction, resolvers: inputs.resolvers) {
             filter = program
+        } else if let program = CaptureFilter.program(linkType: capture.dataLinkType, direction: inputs.direction) {
+            filter = program
+            if !kernel.refused {
+                Log.sniffer.notice("the kernel filter on \(interface, privacy: .public) keeps any server's DNS: with the resolvers it is too long for one program")
+            }
         } else {
             filter = .copyingEverything
             if !kernel.refused {
@@ -251,23 +269,23 @@ final class Sniffer: @unchecked Sendable {
         do {
             try capture.install(filter)
             if kernel.refused { Log.sniffer.notice("the kernel took the filter on \(interface, privacy: .public) that it refused before") }
-            kernel = KernelFilter(direction: direction, holdsOne: true, refused: false)
+            kernel = KernelFilter(builtFor: inputs, holdsOne: true, refused: false)
         } catch {
             if !kernel.refused {
                 let left = kernel.holdsOne ? "the filter installed before it stays" : "none is installed, copying every packet"
                 Log.sniffer.error("kernel filter rejected on \(interface, privacy: .public), \(left, privacy: .public): \(String(describing: error), privacy: .public)")
             }
-            kernel.direction = nil
+            kernel.builtFor = nil
             kernel.refused = true
         }
     }
 
     /// Reads until the interface changes, the device fails, or stop is called.
-    private func captureLoop(_ capture: any CaptureSource, interface: String, addresses: Set<IPAddress>, direction: CaptureFilter.Direction, kernel: KernelFilter, shouldStop: () -> Bool) -> CaptureEnd {
+    private func captureLoop(_ capture: any CaptureSource, interface: String, addresses: Set<IPAddress>, resolvers: Set<IPAddress>, direction: CaptureFilter.Direction, kernel: KernelFilter, shouldStop: () -> Bool) -> CaptureEnd {
         /// The interface as last read, which the namer has whatever the kernel made of its filter.
         var direction = direction
         var kernel = kernel
-        var namer = FlowNamer(localAddresses: addresses, resolvers: host.resolvers(),
+        var namer = FlowNamer(localAddresses: addresses, resolvers: resolvers,
                               hardwareAddress: direction.hardwareAddress, gatewayAtGroupAddress: direction.gatewayAtGroupAddress)
         // Every way out drops the namer, and with it the flows whose handshake was not read.
         defer {
@@ -335,19 +353,20 @@ final class Sniffer: @unchecked Sendable {
                 // sent from it tells sooner, a reply sent to it does not. The address it had
                 // on the network before goes after two checks without it.
                 namer.followLocalAddresses(host.addresses(interface))
-                follow(capture, interface: interface, direction: &direction, kernel: &kernel, namer: &namer, readingGateway: interfaceCheckDue)
                 // A new address comes with a network whose resolvers the system names a
                 // moment later, and once the address is known no packet prompts a reading,
                 // so they are read at each check of the interface.
                 if interfaceCheckDue { namer.updateResolvers(host.resolvers()) }
+                follow(capture, interface: interface, direction: &direction, kernel: &kernel, namer: &namer, readingGateway: interfaceCheckDue)
             }
         }
         return .stopped
     }
 
     /// Brings the kernel filter and the namer to the interface's hardware address as it is
-    /// now, and the filter to the namer's addresses: after every change to those, so that the
-    /// two tell direction alike. A rotated private Wi-Fi address or a renumbered tunnel would
+    /// now, and the filter to the namer's addresses and resolvers: after every change to
+    /// those, so that the two tell direction alike and the filter keeps the queries and
+    /// replies the namer reads. A rotated private Wi-Fi address or a renumbered tunnel would
     /// make the filter class every outbound packet as inbound and drop it. The gateway's
     /// hardware address is read again only at a check of the interface: a packet can prompt
     /// this call, and a host on the network must not be able to prompt a reading of the
@@ -362,7 +381,13 @@ final class Sniffer: @unchecked Sendable {
             namer.updateHardwareAddress(direction.hardwareAddress, gatewayAtGroupAddress: direction.gatewayAtGroupAddress)
             known = direction
         }
-        if kernel.direction != direction { installFilter(on: capture, direction: direction, interface: interface, kernel: &kernel) }
+        let inputs = FilterInputs(direction: direction, resolvers: namer.resolverAddresses)
+        if kernel.builtFor != inputs {
+            if let before = kernel.builtFor, before.direction == direction {
+                Log.sniffer.notice("the resolvers changed; rebuilding the kernel filter on \(interface, privacy: .public)")
+            }
+            installFilter(on: capture, for: inputs, interface: interface, kernel: &kernel)
+        }
     }
 
     /// The wait before the next try at opening a capture, after one on `interface` failed or,

@@ -170,8 +170,9 @@ final class CaptureFilterTests: XCTestCase {
         for (what, payload) in kept { XCTAssertNotNil(DNS.parseQuery(payload[...]), "\(what) is one the namer reads") }
     }
 
-    /// The filter passes any datagram from port 53 as a DNS reply, whatever its addresses, so
-    /// what reads it must not take the sender's word for the direction. A host on the network
+    /// The filter passes a datagram from port 53 as a DNS reply on its IP source alone, a
+    /// resolver's, or with no resolvers given any at all, so what reads it must not take the
+    /// sender's word for the direction. A host on the network
     /// that put this Mac's IP address on a frame of its own had a QUIC Initial of its choosing
     /// decrypted and a flow named from it. What this Mac sends and what its resolver answers
     /// are still read.
@@ -366,6 +367,72 @@ final class CaptureFilterTests: XCTestCase {
         }
     }
 
+    /// Given this Mac's resolvers, the filter keeps of port 53 only what the namer reads: a
+    /// query to one of them and a datagram from one. A query still has to look like one.
+    func testGivenTheResolversOnlyTheirQueriesAndRepliesAreCopied() throws {
+        let query = SnifferParserTests.query, reply: [UInt8] = [0x12, 0x34, 0x81, 0x80]
+        let resolversV4: [[UInt8]] = [[192, 168, 1, 1], [10, 0, 0, 53], [1, 1, 1, 1]]
+        let resolversV6: [[UInt8]] = [[0xfd, 0] + [UInt8](repeating: 0, count: 13) + [1], [0x26, 0x06, 0x47, 0x00, 0x47, 0x00] + [UInt8](repeating: 0, count: 8) + [0x11, 0x11]]
+        // Addresses that differ from a resolver's in their first or their last byte only.
+        let strangersV4: [[UInt8]] = [[9, 9, 9, 9], [192, 168, 1, 2], [2, 1, 1, 1]], strangersV6: [[UInt8]] = [peerV6, resolversV6[0].dropLast() + [2], [0xfc] + resolversV6[0].dropFirst()]
+        let mine = CaptureFilter.Direction.sourceAddresses([myV4, myV6])
+        let links: [(String, UInt32, CaptureFilter.Direction, ([UInt8]) -> [UInt8], ([UInt8]) -> [UInt8])] = [
+            ("Ethernet", PacketCapture.linkEthernet, .hardwareAddress(mac), { self.ethernet(from: self.mac, $0) }, { self.ethernet(from: self.otherMac, to: self.mac, $0) }),
+            ("null link", PacketCapture.linkNull, mine, nullLink, nullLink),
+            ("raw IP", PacketCapture.linkRaw, mine, { $0 }, { $0 }),
+        ]
+        let snap = CaptureFilter.snapLength
+        for (link, linkType, direction, sent, received) in links {
+            let filter = try XCTUnwrap(CaptureFilter.program(linkType: linkType, direction: direction, resolvers: resolversV4 + resolversV6))
+            XCTAssertTrue(filter.isValid, link)
+            for (family, me, resolvers, strangers) in [(4, myV4, resolversV4, strangersV4), (6, myV6, resolversV6, strangersV6)] {
+                func ip(from src: [UInt8], to dst: [UInt8], _ datagram: [UInt8]) -> [UInt8] {
+                    family == 4 ? ipv4(from: src, to: dst, proto: 17, datagram) : ipv6(from: src, to: dst, proto: 17, datagram)
+                }
+                func asked(_ server: [UInt8], _ payload: [UInt8] = query) -> UInt32 {
+                    Interpreter.run(filter, on: sent(ip(from: me, to: server, udp(sourcePort: 50000, destinationPort: 53, payload: payload))))
+                }
+                func answered(by server: [UInt8]) -> UInt32 {
+                    Interpreter.run(filter, on: received(ip(from: server, to: me, udp(sourcePort: 53, destinationPort: 50000, payload: reply))))
+                }
+                for resolver in resolvers {
+                    XCTAssertEqual(asked(resolver), snap, "a query to resolver \(resolver), IPv\(family) on \(link)")
+                    XCTAssertEqual(answered(by: resolver), snap, "a reply from resolver \(resolver), IPv\(family) on \(link)")
+                    XCTAssertEqual(asked(resolver, Array(query.prefix(5))), 0, "to resolver \(resolver) and not a query, IPv\(family) on \(link)")
+                    XCTAssertEqual(Interpreter.run(filter, on: received(ip(from: resolver, to: me, udp(sourcePort: 443, destinationPort: 50000, payload: reply)))), 0,
+                                   "from resolver \(resolver) and not from port 53, IPv\(family) on \(link)")
+                }
+                for stranger in strangers {
+                    XCTAssertEqual(asked(stranger), 0, "a query to \(stranger), IPv\(family) on \(link)")
+                    XCTAssertEqual(answered(by: stranger), 0, "a datagram from port 53 of \(stranger), IPv\(family) on \(link)")
+                }
+                // What is not DNS is told as before.
+                let peer = family == 4 ? peerV4 : peerV6
+                XCTAssertEqual(Interpreter.run(filter, on: sent(ip(from: me, to: peer, udp(sourcePort: 50000, destinationPort: 443, payload: initial)))), snap, "an Initial, IPv\(family) on \(link)")
+            }
+            // Resolvers of one family only: the other family has none to ask.
+            let onlyV4 = try XCTUnwrap(CaptureFilter.program(linkType: linkType, direction: direction, resolvers: resolversV4))
+            XCTAssertEqual(Interpreter.run(onlyV4, on: sent(ipv4(from: myV4, to: resolversV4[2], proto: 17, udp(sourcePort: 50000, destinationPort: 53, payload: query)))), snap, link)
+            XCTAssertEqual(Interpreter.run(onlyV4, on: sent(ipv6(from: myV6, to: resolversV6[0], proto: 17, udp(sourcePort: 50000, destinationPort: 53, payload: query)))), 0, link)
+            XCTAssertEqual(Interpreter.run(onlyV4, on: received(ipv6(from: resolversV6[0], to: myV6, proto: 17, udp(sourcePort: 53, destinationPort: 50000, payload: reply)))), 0, link)
+            XCTAssertTrue(CaptureFilter.program(linkType: linkType, direction: direction, resolvers: []) == CaptureFilter.program(linkType: linkType, direction: direction),
+                          "with no resolvers, the program that keeps any server's, on \(link)")
+        }
+        // An IPv4 header with options moves the datagram and not the addresses.
+        let filter = try XCTUnwrap(CaptureFilter.program(linkType: PacketCapture.linkRaw, direction: mine, resolvers: resolversV4))
+        func withOptions(_ ip: [UInt8]) -> [UInt8] {
+            var bytes = ip
+            bytes[0] = 0x46
+            bytes[3] += 4
+            bytes.insert(contentsOf: [1, 1, 1, 1], at: 20)
+            return bytes
+        }
+        XCTAssertEqual(Interpreter.run(filter, on: withOptions(ipv4(from: myV4, to: resolversV4[1], proto: 17, udp(sourcePort: 50000, destinationPort: 53, payload: query)))), snap)
+        XCTAssertEqual(Interpreter.run(filter, on: withOptions(ipv4(from: myV4, to: strangersV4[0], proto: 17, udp(sourcePort: 50000, destinationPort: 53, payload: query)))), 0)
+        XCTAssertEqual(Interpreter.run(filter, on: withOptions(ipv4(from: resolversV4[1], to: myV4, proto: 17, udp(sourcePort: 53, destinationPort: 50000, payload: reply)))), snap)
+        XCTAssertEqual(Interpreter.run(filter, on: withOptions(ipv4(from: strangersV4[0], to: myV4, proto: 17, udp(sourcePort: 53, destinationPort: 50000, payload: reply)))), 0)
+    }
+
     func testNullLinkFilterTellsDirectionFromAddresses() throws {
         let filter = try XCTUnwrap(CaptureFilter.program(linkType: PacketCapture.linkNull, direction: .sourceAddresses([myV4, myV6])))
         func run(_ frame: [UInt8]) -> UInt32 { Interpreter.run(filter, on: frame) }
@@ -542,6 +609,13 @@ final class CaptureFilterTests: XCTestCase {
         let long = try XCTUnwrap(CaptureFilter.program(linkType: PacketCapture.linkNull, direction: .sourceAddresses(many)))
         XCTAssertGreaterThan(long.instructions.count, 400)
         XCTAssertNoThrow(try capture.install(long), "a program whose conditional jumps go by unconditional ones")
+        // With resolvers, as the sniffer builds it: the system's, and one of each family
+        // beside them so that both families' tests are in the program.
+        let resolvers = (systemResolvers().map(\.bytes) + [[192, 0, 2, 53], [0x20, 0x01, 0x0d, 0xb8] + [UInt8](repeating: 0, count: 11) + [0x53]])
+            .sorted { $0.lexicographicallyPrecedes($1) }
+        let withResolvers = try XCTUnwrap(CaptureFilter.program(linkType: capture.dataLinkType, direction: direction, resolvers: resolvers))
+        XCTAssertNotEqual(withResolvers.instructions.count, filter.instructions.count)
+        XCTAssertNoThrow(try capture.install(withResolvers), "the program that keeps only the resolvers' DNS")
         XCTAssertThrowsError(try capture.install(CaptureFilter(instructions: [.init(code: 0x15, jt: 9, jf: 9, k: 0), .init(code: 0x06, jt: 0, jf: 0, k: 0)])))
     }
 
