@@ -282,6 +282,33 @@ final class LaunchedCodeTests: XCTestCase {
         XCTAssertEqual(try found(in: "own", scope: .globalAgent), file(in: "own"), "launchd ignores the key for an agent")
     }
 
+    /// Under another root folder the file that runs is not the one at the plist's path, which
+    /// is the one read: its signer did not sign what runs.
+    func testALaunchItemThatChangesItsRootNamesNoSigner() throws {
+        func item(rooted: Bool, _ signature: CodeSignature) throws -> StartupItem {
+            var plist: [String: Any] = ["Label": "local.rooted", "ProgramArguments": ["/x/daemon", "--serve"]]
+            if rooted { plist["RootDirectory"] = "/x/root" }
+            let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            let job = try LaunchdItem.parse(data, url: URL(fileURLWithPath: "/Library/LaunchDaemons/local.rooted.plist"), scope: .daemon)
+            let snapshot = StartupSnapshot.build(
+                launchd: LaunchdReader.Result(items: [job], appleCount: 0, unreadable: []), loginItems: [], state: LaunchctlState(),
+                signature: { _ in signature })
+            return try XCTUnwrap(snapshot.items.first)
+        }
+        let publisher = CodeSignature(
+            signer: .developerID(name: "EXAMPLE DEVELOPER"), identifier: "com.example.daemon", teamIdentifier: "EXAMPLE123", codeHash: "abc")
+        let plain = try item(rooted: false, publisher)
+        XCTAssertEqual(plain.signature, publisher)
+        XCTAssertEqual(plain.identity, CodeIdentity(text: "team:EXAMPLE123:com.example.daemon"))
+
+        for signature in [publisher, CodeSignature(signer: .adHoc, identifier: "daemon", codeHash: "abc"), CodeSignature(signer: .unsigned)] {
+            let rooted = try item(rooted: true, signature)
+            XCTAssertNil(rooted.signature, "\(signature.signer)")
+            XCTAssertFalse(rooted.facts.contains { ["Signed by", "Team"].contains($0.name) }, "\(signature.signer)")
+            XCTAssertNil(rooted.identity, "nothing says which code this is: \(signature.signer)")
+        }
+    }
+
     func testMoreOfApplesProgramsRunTheCodeTheyAreGiven() {
         let commands: [(String, [String], String)] = [
             ("/usr/bin/sudo", ["-u", "root", "/x/agent"], "/x/agent"),
