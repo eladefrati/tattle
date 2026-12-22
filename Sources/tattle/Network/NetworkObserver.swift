@@ -319,12 +319,11 @@ final class NetworkObserver {
             return
         }
         isPolling = true
-        await read()
-        isPolling = false
-        if pollRequested {
+        repeat {
             pollRequested = false
-            await poll()
-        }
+            await read()
+        } while pollRequested
+        isPolling = false
     }
 
     /// Reads the socket table and, in the same moment, the lines of the owners to resolve: a
