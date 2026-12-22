@@ -53,6 +53,63 @@ final class RunningCodeTests: XCTestCase {
         XCTAssertEqual(cache.signature(of: pid, at: path)?.identifier, "com.apple.cat", "a process that has ended reads as its file")
     }
 
+    /// Two programs of the test's own, signed ad hoc, the second renamed over the first while
+    /// it runs: neither names a signer, and each is known to the rules by its code's hash.
+    func testAnAdHocFileRenamedOverARunningAdHocProgramIsNotItsCode() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "tattle-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: "/usr/bin/cc"), "no compiler here")
+        func built(_ name: String, exit code: Int) throws -> String {
+            let source = folder.appending(path: "\(name).c"), program = folder.appending(path: name)
+            try Data("#include <unistd.h>\nint main(void) { sleep(600); return \(code); }\n".utf8).write(to: source)
+            for (tool, arguments) in [("/usr/bin/cc", ["-o", program.path, source.path]), ("/usr/bin/codesign", ["--force", "--sign", "-", program.path])] {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: tool)
+                process.arguments = arguments
+                process.standardError = FileHandle.nullDevice
+                try process.run()
+                if waitForExit(process) { XCTAssertEqual(process.terminationStatus, 0, "\(tool) \(arguments)") }
+            }
+            return program.path
+        }
+        let one = try built("one", exit: 1), two = try built("two", exit: 2)
+        let tool = folder.appending(path: "tool")
+        func put(_ source: String) throws {
+            let staged = folder.appending(path: "staged")
+            try FileManager.default.copyItem(atPath: source, toPath: staged.path)
+            XCTAssertEqual(rename(staged.path, tool.path), 0, "errno \(errno)")
+        }
+        try put(one)
+        let process = Process()
+        process.executableURL = tool
+        try process.run()
+        defer { if process.isRunning { kill(process.processIdentifier, SIGKILL) } }
+        let pid = process.processIdentifier
+        let path = try XCTUnwrap(ProcessTable.pidPath(pid))
+
+        let unchecked = SignatureCache(matchesFile: { _ in XCTFail("the kernel's hash is the file's, which needs no check"); return false })
+        let own = try XCTUnwrap(unchecked.signature(of: pid, at: path))
+        XCTAssertEqual(own.signer, .adHoc)
+        XCTAssertEqual(own.codeHash, CodeSignature.read(path: one).codeHash)
+        XCTAssertEqual(RunningCode.state(of: pid)?.hash.map { $0.map { String(format: "%02x", $0) }.joined() }, own.codeHash)
+
+        let cache = SignatureCache()
+        XCTAssertEqual(cache.signature(of: pid, at: path), own)
+        try put(two)
+        XCTAssertEqual(cache.signature(at: path)?.codeHash, CodeSignature.read(path: two).codeHash, "the file reads as what is there now")
+        XCTAssertNotEqual(cache.signature(at: path)?.codeHash, own.codeHash)
+        XCTAssertNil(cache.signature(of: pid, at: path), "which is not what the process runs")
+        XCTAssertTrue(cache.reading(of: pid, at: path).differsFromFile)
+        XCTAssertNil(cache.signature(of: pid, at: path), "nor at the next reading")
+        try put(one)
+        XCTAssertEqual(cache.signature(of: pid, at: path), own, "the same build back in its place")
+        try put(two)
+        process.terminate()
+        waitForExit(process)
+        XCTAssertEqual(cache.signature(of: pid, at: path)?.codeHash, CodeSignature.read(path: two).codeHash, "a process that has ended reads as its file")
+    }
+
     func testTheKernelSaysWhatAProcessRuns() throws {
         let own = try XCTUnwrap(RunningCode.state(of: getpid()))
         XCTAssertEqual(own.path, ProcessTable.pidPath(getpid()))
@@ -273,7 +330,7 @@ final class RunningCodeTests: XCTestCase {
         XCTAssertEqual(machine.signer(of: 7), machine.signature, "ended while it was checked")
     }
 
-    func testOnlyAFileThatNamesASignerOutsideMacOSIsChecked() throws {
+    func testOnlyAFileThatNamesASignerOrCarriesACodeHashOutsideMacOSIsChecked() throws {
         let machine = try Machine()
         machine.matches = false
         for signer in [CodeSignature.Signer.adHoc, .unsigned, .invalid, .notIssuedByApple] {
@@ -281,7 +338,7 @@ final class RunningCodeTests: XCTestCase {
             try machine.install("\(signer)")
             XCTAssertEqual(machine.signer(of: 7)?.signer, signer)
         }
-        XCTAssertEqual(machine.checks, 0, "none of them names a signer for the process to borrow")
+        XCTAssertEqual(machine.checks, 0, "none of them names a signer or carries a code hash for the process to borrow")
 
         let apple = CodeSignature(signer: .apple, identifier: "com.apple.tool")
         let installed = SignatureCache(
@@ -294,6 +351,41 @@ final class RunningCodeTests: XCTestCase {
         try machine.install("a copy of Apple's")
         XCTAssertNil(machine.signer(of: 7), "Apple's signature on a file anyone can replace")
         XCTAssertEqual(machine.checks, 1)
+    }
+
+    /// A file that names no signer still says which code it is, by its code's hash, and an
+    /// answer is kept for it under that hash: the process is that code only when the kernel
+    /// holds the same hash for it, or the check says it runs another slice of the file.
+    func testAFileThatNamesNoSignerIsTheProcessesCodeByItsHash() throws {
+        let machine = try Machine()
+        machine.matches = false
+        machine.signature = CodeSignature(signer: .adHoc, identifier: "tool", codeHash: "01")
+        try machine.install("its own")
+        XCTAssertEqual(machine.signer(of: 7), machine.signature, "the kernel's hash is the file's")
+        XCTAssertEqual(machine.checks, 0, "which needs no check")
+
+        let other = CodeSignature(signer: .adHoc, identifier: "other", codeHash: "02")
+        machine.signature = other
+        try machine.install("another")
+        XCTAssertNil(machine.signer(of: 7), "another ad hoc file renamed over the path")
+        XCTAssertNil(CodeIdentity.of(machine.signer(of: 7), path: machine.file.path), "whose kept answer is not the process's")
+        XCTAssertTrue(machine.cache.reading(of: 7, at: machine.file.path).differsFromFile)
+        XCTAssertEqual(machine.checks, 1, "checked once for the code and the file")
+
+        machine.matches = true
+        try machine.install("universal")
+        XCTAssertEqual(machine.signer(of: 7), other, "the process runs another slice of the file")
+        XCTAssertEqual(machine.checks, 2)
+
+        machine.matches = false
+        machine.code = RunningCode.State(path: machine.file.path, status: RunningCode.signedStatus | 1)
+        XCTAssertEqual(machine.signer(of: 7), other, "without the kernel's hash nothing says otherwise")
+        XCTAssertEqual(machine.checks, 2)
+        machine.code = RunningCode.State(path: machine.file.path, status: 1)
+        XCTAssertNil(machine.signer(of: 7), "unsigned code is not a signed file")
+        machine.ended = [7]
+        XCTAssertEqual(machine.signer(of: 7), other, "a process that has ended reads as its file")
+        XCTAssertEqual(machine.checks, 2)
     }
 
     func testVerdictsOfProcessesThatEndedAreDropped() throws {

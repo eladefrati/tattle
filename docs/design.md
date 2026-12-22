@@ -61,7 +61,11 @@ The signature is read from the file at the process's path, so it counts for the 
 while that file is the code it runs. For a file that names a signer, outside those folders,
 macOS is asked for the running code by pid (`SecCodeCopyGuestWithAttributes`) and to check it
 against the file (`SecCodeCheckValidity`), once per process, running code and version of the
-file. Where the lookup or the check fails, the file says nothing of the process, which shows
+file. A file that names no signer and carries a code hash (ad hoc signed) is the process's
+code when the kernel holds that hash for the process; where the hashes differ the same check
+is made, since the process may run another slice of the file. Two unsigned files have
+nothing to tell them apart by.
+Where the lookup or the check fails, the file says nothing of the process, which shows
 no signer and takes no identity for the knowledge base from it: a program that renamed a
 signed file over its own path, and an app updated in place until it is started again. Its
 row in Processes says it changed on disk since it started, where a deleted executable's says

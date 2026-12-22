@@ -230,7 +230,9 @@ Preconditions:
   `2ddd3c6`: Apple's binary renamed over a running ad hoc signed program, and over a running
   unsigned one, read `<name>, 1 process · changed on disk since it started`, the detail with
   the path and no `Signed by` or `Team`. An unsigned or ad hoc signed file renamed over a
-  program reads as that file's own state, since only a file that names a signer is checked.
+  program read as that file's own state: at those commits only a file that names a signer
+  was checked. An ad hoc signed file is checked since, by its code's hash, which is
+  unit-tested (`RunningCodeTests`) and not yet seen in the app.
   Publishers' apps left untouched read as on `main`. Not seen in the app: a publisher's binary
   swapped in (every Developer ID binary on the test Mac reads `invalid signature` outside its
   bundle) and an app updated in place, both resting on
