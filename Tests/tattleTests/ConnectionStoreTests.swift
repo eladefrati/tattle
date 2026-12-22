@@ -46,12 +46,15 @@ final class ConnectionStoreTests: XCTestCase {
     }
 
     func testAHistoryFromBeforeKeepsItsRowsAndIsWrittenAhead() throws {
+        func indexes(_ db: Database) throws -> [String] {
+            try String.fetchAll(db, sql: "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'connection' ORDER BY name")
+        }
         let url = try historyFile()
         let rows: [Row]
         let settings: [Row]
         do {
             let queue = try DatabaseQueue(path: url.path)
-            try AppDatabase.migrator.migrate(queue)
+            try AppDatabase.migrator.migrate(queue, upTo: "v1-schema")
             try queue.write { db in
                 for (i, address) in ["17.1.1.1", "::ffff:17.1.1.1", "2001:db8::1", "17.1.1.1"].enumerated() {
                     try db.execute(sql: """
@@ -64,10 +67,12 @@ final class ConnectionStoreTests: XCTestCase {
             rows = try queue.read { try Row.fetchAll($0, sql: "SELECT * FROM connection ORDER BY id") }
             settings = try queue.read { try Row.fetchAll($0, sql: "SELECT * FROM setting ORDER BY key") }
             XCTAssertEqual(try queue.read { try String.fetchOne($0, sql: "PRAGMA journal_mode") }, "delete")
+            XCTAssertEqual(try queue.read(indexes), ["connection_firstSeen", "connection_flow", "connection_open", "connection_remote"])
         }
 
         let database = try AppDatabase(at: url)
         try database.writer.read { db in
+            XCTAssertEqual(try indexes(db), ["connection_firstSeen", "connection_flow", "connection_open"])
             XCTAssertEqual(try Row.fetchAll(db, sql: "SELECT * FROM connection ORDER BY id"), rows)
             XCTAssertEqual(try Row.fetchAll(db, sql: "SELECT * FROM setting ORDER BY key"), settings)
             XCTAssertEqual(try String.fetchAll(db, sql: "SELECT name FROM pragma_index_info('connection_flow')"),
@@ -202,6 +207,11 @@ final class ConnectionStoreTests: XCTestCase {
         for column in ["remoteAddress=?", "localPort=?", "remotePort=?", "proto=?"] {
             XCTAssertTrue(search.contains(column), "\(column) not in \(search)")
         }
+    }
+
+    func testKnownAddressesReadTheTableAndNoIndex() throws {
+        let plan = try plan(ofStatementContaining: "SELECT DISTINCT remoteAddress") { _ = try $0.knownAddresses() }
+        XCTAssertEqual(plan.first, "SCAN connection", "plan: \(plan)")
     }
 
     func testPruningSearchesByWhenARowWasFirstSeen() throws {

@@ -133,12 +133,14 @@ struct AppDatabase: Sendable {
             try db.create(index: "connection_firstSeen", on: "connection", columns: ["firstSeen"])
             try db.create(index: "connection_open", on: "connection", columns: ["key"], condition: Column("ended") == nil)
             // Naming a flow, on the main actor, found its rows by address and read each one,
-            // tens of thousands for a client that talks to one address all day. The address
-            // index stays: knownAddresses scans it at launch, and scans this wider one slower.
-            // No `id` column: every index entry already ends in the row id, so listing it
-            // would store it twice.
+            // tens of thousands for a client that talks to one address all day. No `id` column:
+            // every index entry already ends in the row id, so listing it would store it twice.
             try db.create(index: "connection_flow", on: "connection",
                           columns: ["remoteAddress", "localPort", "remotePort", "proto"])
+        }
+        // The flow index starts with the address too, so this one only cost a write per row.
+        migrator.registerMigration("v2-drop-address-index") { db in
+            try db.drop(index: "connection_remote")
         }
         return migrator
     }

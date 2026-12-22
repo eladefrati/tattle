@@ -196,10 +196,12 @@ struct ConnectionStore: Sendable {
         }
     }
 
-    /// Every address this Mac has reached: what "first contact" is measured against.
+    /// Every address this Mac has reached: what "first contact" is measured against. An index
+    /// on the address would give them in order but not the direction, so each row would be read
+    /// through it, out of order; reading the table itself is faster.
     func knownAddresses() throws -> Set<String> {
         try database.writer.read { db in
-            Set(try String.fetchAll(db, sql: "SELECT DISTINCT remoteAddress FROM connection WHERE direction = 'outbound'").map(Connection.wireAddress))
+            Set(try String.fetchAll(db, sql: "SELECT DISTINCT remoteAddress FROM connection NOT INDEXED WHERE direction = 'outbound'").map(Connection.wireAddress))
         }
     }
 
