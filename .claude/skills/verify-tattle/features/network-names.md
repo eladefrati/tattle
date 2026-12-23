@@ -102,8 +102,7 @@ Preconditions:
   moved. The group's row reads `github.com, from DNS, <ip>:22 · TCP · connected · nc, ...`;
   its detail has `from DNS` after the title, `Destination github.com` and `Name from a DNS
   reply for the address`, and history `github.com | dns`. The sniffer saw this Mac's query
-  and took the reply to it. The tag in the title has not been read in the app; it rests on
-  the unit test (`testANameFromDNSIsMarkedBesideTheTitle`).
+  and took the reply to it.
 - **History.** `$V db "select localPort, pid, processName, remoteAddress, remotePort,
   name, nameSource from connection where localPort in (<three ports>)"`: `example.com |
   http`, `| none:not-handshake`, `| none:timeout`.
@@ -503,9 +502,63 @@ Preconditions:
 - A row whose connections differ, a file put in a bundle and a process that replaces itself
   proven 2026-11-08 on the test Mac, dev copy at `5c51a9e`, run `2026-11-08T122412`; the bundle's own
   executable in run `2026-11-08T122957`. Copied to `build/verify/runs/test-mac-2026-11-08/`.
-- Not driven in the app: a process that replaces itself and keeps its executable, a file
-  replaced at its path and started again, and a pid given to another process. They rest on
-  `NetworkSnapshotTests` (`testAnOwnerIsReadAgainWhenItsPid...`).
+- Not driven in the app: a file replaced at its path and started again, and a pid given to
+  another process. They rest on `NetworkSnapshotTests` (`testAnOwnerIsReadAgainWhenItsPid...`).
+- On the development Mac a connection to its own LAN address was closed as it was accepted
+  (2026-12-23: `nc -l` on that address and bash's `/dev/tcp`; one over loopback held), so no
+  row came of it. The script recipes below ran there with connections that send nothing to
+  github.com's port 22, `connect silent`'s host and bytes.
+- The fixes of December 2026 proven 2026-12-23 on the development Mac with the broker, dev
+  copy at the commit titled `fix(identify): read a bun, deno, dotnet or lua process whose line
+  starts with a title as the program, and deno's --import as taking a value`, run
+  `2026-12-23T165529`, on the copy's history as main left it; files outside the run folders are
+  in `build/verify/prove-2026-12-23/`.
+  - The second migration: before the launch the database read `v1-schema`, 13,469 rows and
+    `connection_remote` among its indexes; after it doctor read `v1-schema
+    v2-drop-address-index`, the index was gone, and the 2,959 rows younger than 30 days were
+    there, the log saying `pruned 10510 connections older than 30 days`. First contact
+    followed the history as it was before the launch (a copy taken then,
+    `dev-data-before.sqlite`): six addresses read from the `First contact` list had no row
+    in it, and the details of the run's four `nc` connections read `First contact no, seen
+    before` for the two addresses it held, one of them only in rows the launch pruned, and
+    `yes, never seen this address before` for the two it did not.
+  - The three known connections read as in the recipe, all `outbound`, and the log had no
+    `kernel filter rejected` in this run or the two after it.
+  - From DNS: after a lookup sent to the router, `nc` to github.com's port 22 read
+    `github.com, new, from DNS, <ip>:22 · TCP · connected · nc`; its detail had `new` and
+    `from DNS` after the title and `Name from a DNS reply for the address`, history
+    `github.com | dns`, the summary `25 named, 1 from DNS`.
+  - A request in two parts: `connect named`'s bytes written as `GET / HTTP/1.1\r\nHo` and,
+    1.5 s later, the rest. The row read `example.com`, the detail `Name from what the program
+    asked for in its HTTP request`, history `example.com | http`. The segments on the wire
+    were not captured. Started straight from the session's shell, that `nc` was filed under
+    the program running the session, not under `<terminal>`.
+  - QUIC: 119 of the Mac's own UDP connections were named `quic` in 25 minutes. How many
+    Initials a datagram carries was not counted: that needs a line in the code.
+  - The short-lived recipe, one 120-second window with the panel closed: all 30 driven
+    connections had `nc` as their owner and their name; of the 98 rows opened in the window 3
+    had no owner, each an `ssh` to a tailnet peer's port 22.
+  - One that keeps its executable: one pid, `exec.sh | script, not signed` and, 14 s later,
+    `next.sh | script, not signed`; the row read `next.sh, 1 to the internet · script, not
+    signed` and its connection's detail `Process next.sh`, `Runs with bash (/bin/bash)`,
+    `Signed by script, not signed`, `Interpreter signed by Apple`. So the built app reads the
+    kernel's number for the program.
+  - A script that sets its title: a launch agent running node on a script that opens a
+    connection, sets `process.title` and opens a second 10 s later, with a marker in the
+    agent's environment. Both history rows read `titled.js | script, not signed`, the row
+    `titled.js, 2 to the internet · script, not signed`, and the marker was nowhere in the
+    panel. A deno script that sets a 50-character title before its first connection read as
+    the program under that title: `<title>, 1 to the internet · ad hoc signed` (Homebrew's
+    deno), `Process <title>`, no `Runs with`, and no marker. bun, dotnet and lua are not
+    installed there.
+  - `Quit` five seconds after a `connect named`: `tattle.sqlite-wal` was left empty, and a copy
+    of `tattle.sqlite` alone, opened in a folder of its own without `-readonly`, held the
+    connection's row (`example.com | http`) and passed `pragma integrity_check`.
+  - Three launches each quit 0.3 s after `open`, by the panel's `Quit`: the log had neither
+    `closing the database at quit failed` nor `connection history unavailable`.
+  - Not seen: a SYN that goes unanswered or is answered late (no host `connect` may reach
+    does either, and the log had no `:853` line), an `sshd-session` row (no session into the
+    Mac was open) and this Mac's SYN-ACK from another machine.
 - A process whose new program deletes its file proven 2026-11-08 on the test Mac, dev copy at
   `b35ef02`, run `2026-11-08T141229`, copied to `build/verify/runs/test-mac-2026-11-08/`.
 - The three known connections after the review fixes of 2026-11-10, proven that day on the

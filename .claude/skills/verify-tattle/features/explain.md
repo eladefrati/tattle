@@ -427,3 +427,37 @@ Preconditions:
   `exec perl -MPOSIX -e 'POSIX::setpgid(0, getpgrp(getppid())); sleep 600'` ended at the 120 s
   timeout and its process was gone. A tailnet name with an underscore label cannot be seen in
   the panel and rests on `testATailnetNameIsReplaced`.
+- The fixes of December 2026 proven 2026-12-23 on the development Mac, dev copy at the commit
+  titled `fix(identify): read a bun, deno, dotnet or lua process whose line starts with a title
+  as the program, and deno's --import as taking a value`, with the fake provider behind a
+  `sleep` whose length a file sets, so one command serves every case: `sleep $(cat <file>);
+  <fake-provider> <folder>`. Runs `2026-12-23T165529`, `2026-12-23T172248` and
+  `2026-12-23T173107`.
+  - A host's prompt: on a `connect named` connection its `facts` were `Address`, `Reach` and
+    `Name from`, with no `Protocol` or `Since`.
+  - Back and reopen: `Explain` with an 8 s provider on a program of the run's own, `Back`, the
+    row again. The busy mark showed before and after, one prompt was recorded, and the answer
+    showed when it came.
+  - `Confirm` during `Ask again`, 8 s provider: `Confirm` was dimmed beside the busy mark, a
+    press on it left the answer unconfirmed, and once the new answer came a press confirmed
+    it.
+  - An unkept answer going with its process: a launch agent running `/bin/sh -c` with a
+    connection, row `sh, 1 to the internet · unnamed code`. `Explain` showed the answer with
+    `Ask again` alone and stored nothing. With that agent booted out and another `/bin/sh -c`
+    started, the detail, still open, read `No explanation yet.` three seconds later.
+  - `Quit` during `Explain`, 30 s provider: before it the provider's shell and its `sleep` ran
+    under the copy and a `tattle-explain-<id>` folder was in the temporary folder; a second
+    after `Quit` the copy, both processes and the folder were gone and no prompt was recorded.
+  - A shell line that starts with a file's path: a plist in `~/Library/LaunchAgents`, not
+    loaded, running `/bin/sh -c <dir>/job.sh`. `Explain`, `Confirm`; the identity is
+    `command:<hash>:sha256:<the file's hash>`. A line appended to the file, `Refresh`: `No
+    explanation yet.`; the file put back: `Model answer, confirmed by you`.
+  - Two more paths in a startup item's prompt: plists, not loaded, running
+    `/System/Volumes/Data/Volumes/Spare Disk/Client/bin/tool run` and
+    `/Applications/../Users/someone/dev/acme/tool run`. The panel showed each whole; `Runs` in
+    the prompts read `/System/Volumes/Data/Volumes/<volume>/<folders>/tool (1 argument, not
+    sent)` and `/Users/<other-user>/<folders>/tool (1 argument, not sent)`.
+  - Settings: with a command of the run's own the picker read `Custom`. `Codex` put its
+    command in the field and in the stored row; `Custom` after it left the picker on `Custom`
+    and the command as it was; the same after `Claude Code`. The picker's menu opens to the
+    accessibility API only while the copy is the active app.

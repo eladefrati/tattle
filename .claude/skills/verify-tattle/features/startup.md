@@ -195,7 +195,13 @@ Preconditions:
   ask).
 - The dev copy has its own Full Disk Access grant, separate from the release app's;
   granted on the development Mac 2026-10-25 (run `2026-10-25T223546` listed the login items). On
-  any other Mac (the test Mac) it has none until granted there.
+  any other Mac (the test Mac) it has none until granted there. On 2026-12-23 it was found
+  switched off there, and the user switched it on again: check `startup-list.txt` before
+  relying on it.
+- With Full Disk Access a launch item's row is named by macOS's record, mostly for its
+  program (`sleep`, `sudo`), so plists that run one program in one way read alike and
+  `ax press` reaches only the first: give each its own `StartInterval`, which shows in the
+  row (`every 2 h`).
 - `Login Items Settings` and `Open Full Disk Access Settings` open System Settings, which
   takes the screen; avoid in unattended runs.
 - Proven 2026-10-25, run `2026-10-25T224119` (list, detail, cross-check, broker row);
@@ -297,6 +303,34 @@ Preconditions:
   launchctl's `Could not find service ...`. An empty plist named for a loaded job's label left
   that job `running, pid N`. launchd reports the real path it loaded, links resolved (a link in
   `LaunchAgents`, a link elsewhere, `/tmp`, a relative path; macOS 26.7.1).
+- The fixes of December 2026 proven 2026-12-23 on the development Mac with Full Disk Access,
+  dev copy at the commit titled `fix(identify): read a bun, deno, dotnet or lua process whose
+  line starts with a title as the program, and deno's --import as taking a value`, run
+  `2026-12-23T173107`, with plists in `~/Library/LaunchAgents` that were never loaded and were
+  deleted after.
+  - An open app under `Open at login` read `at login · running, pid N`, the pid `ps` gives for
+    it; one not open read `on`.
+  - `/usr/bin/caffeinate -s`: `launch item, not signed`, `Runs Apple's caffeinate`.
+    `/usr/bin/nohup ls` with a `PATH` whose first folder holds a folder named `ls`, and
+    `/usr/bin/sudo -u root /bin/ls`: the same with `Runs Apple's ls`. `/usr/bin/sudo -R <dir>
+    /bin/ls`: no signer in the row, no `Signed by` and no `Runs Apple's`.
+  - `RootDirectory` `<dir>` with a Developer ID app's binary (Ghostty's): the detail has no
+    `Signed by` and no `Team`; the row still ends with the developer's name and the detail has
+    `Developer`, both from macOS's record. With `RootDirectory` `/`: `Signed by Mitchell
+    Hashimoto · Team 24VZTF6M5V`.
+  - `LimitLoadToSessionType` `LoginWindow`: `not loaded`, with `Explain`, `Reveal Plist` and
+    `Login Items Settings` and no `Load`.
+  - A label held from outside the folders: the plist in `LaunchAgents` not loaded, and a plist
+    with its label in another folder bootstrapped. The row read `not loaded`, with `Label
+    held by <the other plist>`, the note `Another plist's job holds this label, so launchd
+    will not load this one` and no `Load`.
+  - A deleted plist: a row whose detail had `Login Items Settings`, so macOS held a record of
+    it; the plist deleted and `Refresh` pressed seconds later: no row for it in any group,
+    and one item fewer in the summary. It had not been loaded.
+  - Not run: a registered agent that runs (none on the Mac did: its launchers are switched
+    off, and one loaded but not running read `on`), a folder that cannot be listed under an
+    open detail, since that changes the mode of the user's `LaunchAgents`, and a second
+    account.
 - Shared labels, unit-tested only, not driven in the app: launchd not saying which plist a
   shared label's job came from (`state not known`), and `Label held by` left out of the prompt
   (`testOnlyThePlistLaunchdLoadedFromReadsAsLoaded`); `Unload` refused when the label's job

@@ -60,6 +60,16 @@ Preconditions:
   (one prompt each, the answer shown). On the test Mac, commit `3ff2933`, run `2026-11-09T164024`:
   `pv-baseline` by a timeline of the accessibility tree and a 30-second `pv-stop` trace closed on
   Processes. Copies in this Mac's `build/verify/runs/test-mac-2026-11-09/`.
+- `pv-baseline` and `pv-stop` proven again 2026-12-23 on the development Mac, dev copy at the
+  commit titled `fix(identify): read a bun, deno, dotnet or lua process whose line starts with a
+  title as the program, and deno's --import as taking a value`, run `2026-12-23T165529`. The
+  panel closed for 10 s on Processes sorted by CPU and opened again, the accessibility tree
+  read every 0.2 s (`baseline-timeline.txt`): the old figures at 0.04 s, `–` in all 22 rows
+  on screen from 0.27 s to 1.21 s, in the order they had, and figures again from 1.42 s. Three
+  25-second Time Profiler traces (`trace-*.txt`): closed on Ports and closed on Processes held
+  none of `PortsObserver.sweep`, `ProcessesObserver.refresh`, `ProcessUsageFallback`,
+  `PanelView.body` and `ResourcesLine.body`; open on Ports held `PortsObserver.sweep`,
+  `PanelView.body` and `ResourcesLine.body`.
 - Key status does not follow the panel: another app activated without a click (`open -a Finder`)
   or Settings opened over the panel with Command-comma takes key from the panel and leaves it on
   screen, while the window's occlusion state stays visible. A click outside closes it. Escape

@@ -45,5 +45,12 @@ Preconditions:
   `test-mac-2026-11-28/`: as committed, `b138827` (run `2026-11-28T211334`, the placeholder
   `0.0.0` read as none, `git status` empty after the build); with an untracked file,
   `b138827-dirty` (run `2026-11-28T211350`); with `2026.11.23` and build number `1` in
-  `Info.plist`, `2026.11.23 (b138827-dirty)` (run `2026-11-28T211531`). Not driven in the app:
-  a source archive, which rests on `SourceCommitTests`.
+  `Info.plist`, `2026.11.23 (b138827-dirty)` (run `2026-11-28T211531`).
+- A source archive proven 2026-12-23 on the development Mac: `git archive` of the commit
+  titled `fix(identify): read a bun, deno, dotnet or lua process whose line starts with a title
+  as the program, and deno's --import as taking a value`, unpacked in a folder outside any
+  repo, and `make dev-app` there. Its `Info.plist` held that commit as `TattleSourceCommit`,
+  and Settings read `2026.12.1 (<commit>)`, with no `-dirty`. The helper needs a git checkout,
+  so the copy was opened by hand and driven with the accessibility tool by its pid; the
+  window's text is in `build/verify/prove-2026-12-23/archive-settings.ax.txt`. `make app`
+  there would build the release's bundle id, which runs on the release copy's data.

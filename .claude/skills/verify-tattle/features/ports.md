@@ -51,6 +51,16 @@ Preconditions:
   rest on the unit test (`testPorts` in `ApplesProgramTests`).
 - A listener whose file is not the code it runs, with no signer, was not seen in the app
   (2026-11-15, the test Mac); it rests on `testPortsShowNoSignerForAProcessItsFileDoesNotVouchFor`.
+- A script that deno runs, and `Quit` on a listener, proven 2026-12-23 on the development Mac,
+  dev copy at the commit titled `fix(identify): read a bun, deno, dotnet or lua process whose
+  line starts with a title as the program, and deno's --import as taking a value`, run
+  `2026-12-23T165529`: a launch agent of the run's running `deno run -A <dir>/server.ts`, which
+  binds `127.0.0.1:18180`. The row read `18180, server.ts, TCP · localhost only · script, not
+  signed`; the detail `Process server.ts (pid N)`, `Runs with deno (<path>)`, `Interpreter
+  signed by ad hoc signed` (Homebrew's deno) and no `Path`. `Explain` with the fake provider
+  stored `port | exact | server.ts:tcp/18180 | llm | script:<dir>/server.ts:sha256:<digest>`.
+  `Quit server.ts` ended the process at once and the detail read `No longer listening` within
+  a second. bun, dotnet and lua are not installed there.
 - A process running as another account than its socket's creator rests on the unit test
   (`testAListenerRunsAsItsProcessNotItsSocket`): a socket-activated agent's listener on the test Mac
   (run `2026-11-08T221748`) stayed owned by launchd, and making one any other way needs root.

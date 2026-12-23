@@ -231,9 +231,9 @@ Preconditions:
   unsigned one, read `<name>, 1 process · changed on disk since it started`, the detail with
   the path and no `Signed by` or `Team`. An unsigned or ad hoc signed file renamed over a
   program read as that file's own state: at those commits only a file that names a signer
-  was checked. An ad hoc signed file is checked since, by its code's hash, which is
-  unit-tested (`RunningCodeTests`) and not yet seen in the app; a process the kernel holds
-  no hash for, unsigned code included, reads as such a file's own state.
+  was checked. An ad hoc signed file is checked since, by its code's hash (seen in the app
+  2026-12-23, below); a process the kernel holds no hash for, unsigned code included, reads
+  as such a file's own state.
   Publishers' apps left untouched read as on `main`. Not seen in the app: a publisher's binary
   swapped in (every Developer ID binary on the test Mac reads `invalid signature` outside its
   bundle) and an app updated in place, both resting on
@@ -262,3 +262,35 @@ Preconditions:
   `2026-11-07T224152`) when something else took focus; retrying each reading got through.
 - The column titles' tooltips seen 2026-11-16 in the dev copy on the development Mac, by a
   scripted hover, on the branch that put the panel on the system's glass; no run folder.
+- The fixes of December 2026 proven 2026-12-23 on the development Mac, dev copy at the commit
+  titled `fix(identify): read a bun, deno, dotnet or lua process whose line starts with a title
+  as the program, and deno's --import as taking a value`, run `2026-12-23T165529`. Each
+  program below is the run's own, started by a launch agent loaded from a plist outside the
+  folders and booted out after, so it has a row of its own.
+  - `Quit`: on a program that only sleeps, ad hoc signed, `Quit marker` ended it at once and
+    the detail read `No longer running` within a second. On an app of the run's own with no
+    window, opened with `open -g`, `Quit Tool` did the same.
+  - A long title: the same program started under a 153-character title (`exec -a`). The
+    detail's `Process` showed it whole; the page's two titles and the button were cut in the
+    middle (`Quit queue-w…hundred fifty xx`), with the panel still 480 points wide. `Force
+    Quit…` gave `Cancel` and `Force Quit queue…e hundred fifty xx` over `Unsaved work is
+    lost.`; pressed, it killed the process (launchd: `last terminating signal = Killed: 9`)
+    and the detail read `No longer running`.
+  - A script: `/bin/bash <dir>/next.sh` read `next.sh, 2 processes · bash script`, its detail
+    `Signed by script, not signed`, the member's `Runs with bash (/bin/bash)` and
+    `Interpreter signed by Apple`.
+  - An ad hoc signed file renamed over a running ad hoc program: the row went from `a503, 1
+    process · ad hoc signed` to `· changed on disk since it started`, the detail with `Path`
+    and no `Signed by`. With the running file renamed away and the other put in its place the
+    process's path follows the first file, and the row stays `ad hoc signed`.
+  - A universal file whose slices differ: Apple's `arm64e` slice of `/bin/sleep` joined with
+    an ad hoc `x86_64` program by `lipo` and run with `/usr/bin/arch -x86_64` read `mixed2, 1
+    process · invalid signature`, a row of its own, `Signed by invalid signature`. An ad hoc
+    slice for this Mac beside Apple's `x86_64` one read `ad hoc signed`, by this Mac's slice.
+  - An untouched universal program as the compiler leaves it, its `arm64` slice signed ad
+    hoc by the linker and its `x86_64` one unsigned, run under Rosetta (`arch -x86_64`,
+    `vmmap`: `X86-64 (translated)`) read `plain, 1 process · ad hoc signed`, its detail
+    `Signed by ad hoc signed` (run `2026-12-23T174811`). One with both slices signed ad hoc
+    read the same.
+  - A node script that had set its title read `<title>, 1 process · node, unnamed code` here,
+    while its Network row kept the script's name (network-names.md).
