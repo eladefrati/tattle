@@ -103,6 +103,13 @@ struct Redactor: Sendable {
     private static let pathStart = "(?:" + afterMark + "|(?<=/Volumes/[^/\\n]{1,255}))"
     private static let afterMark = "(?<![\\w.-])"
 
+    /// `path` where an absolute path begins. Told first by what stands ahead: looking back for a
+    /// disk's root tries every length a name can have, which at each character of a long text
+    /// is nearly all the time a pass takes.
+    private static func atPathStart(_ path: String) -> String {
+        "(?=" + path + ")" + pathStart + path
+    }
+
     /// A folder's or disk's name, and where one ends. A dot belongs to the name only with more
     /// of it after, so a sentence's period stays.
     private static let pathName = "[\\w.~@+%-]*[\\w~@+%-]"
@@ -366,7 +373,7 @@ struct Redactor: Sendable {
     /// In any case, as APFS reads a path.
     private func redactHome(_ text: String) -> String {
         guard !home.isEmpty else { return text }
-        let pattern = Self.pathStart + NSRegularExpression.escapedPattern(for: home) + Self.pathEnd
+        let pattern = Self.atPathStart(NSRegularExpression.escapedPattern(for: home) + Self.pathEnd)
         return text.replacingOccurrences(of: pattern, with: "<home>", options: [.regularExpression, .caseInsensitive])
     }
 
@@ -427,9 +434,10 @@ struct Redactor: Sendable {
     /// other label is a product or an extension, so "at.obdev.x", "server.js" and
     /// "com.apple.mail.x" stay whole for a user called at, js or mail. A script's extension as
     /// the last label does not count as the one following: "io.server.js" is a file. A login
-    /// item's id can carry macOS's number first ("8.com.username.helper").
+    /// item's id can carry macOS's number first ("8.com.username.helper"). The name is looked
+    /// for before what stands in front of it, as in `atPathStart`.
     private static func authorPart(_ name: String) -> String {
-        "(?<=(?<![\\w.-])(?:\\d{1,10}\\.)?(?:com|org|net|io)\\.)" + name + "(?=\\.[\\w-])(?!\\." + scriptExtension + "(?![\\w.-]))"
+        "(?=" + name + ")(?<=(?<![\\w.-])(?:\\d{1,10}\\.)?(?:com|org|net|io)\\.)" + name + "(?=\\.[\\w-])(?!\\." + scriptExtension + "(?![\\w.-]))"
     }
 
     private static let scriptExtension = "(?:sh|bash|zsh|ksh|csh|tcsh|command|py|pl|rb|php|js|mjs|cjs|ts|lua|tcl|exp|awk|scpt|applescript)"
@@ -438,17 +446,17 @@ struct Redactor: Sendable {
     /// /Users/Shared is no account. A mounted disk is found by its whole name; any other path
     /// under /Volumes loses one word, since text cannot show where a name with spaces ends.
     private func redactFolders(_ text: String) -> String {
-        let volumes = "(?i)" + Self.pathStart + "/Volumes/"
         var out = text
         for name in volumeNames.sorted(by: { $0.count > $1.count }) {
             out = out.replacingOccurrences(
-                of: volumes + NSRegularExpression.escapedPattern(for: name) + Self.pathEnd,
+                of: "(?i)" + Self.atPathStart("/Volumes/" + NSRegularExpression.escapedPattern(for: name) + Self.pathEnd),
                 with: "/Volumes/<volume>", options: .regularExpression)
         }
         return out
-            .replacingOccurrences(of: volumes + Self.pathName, with: "/Volumes/<volume>", options: .regularExpression)
             .replacingOccurrences(
-                of: "(?i)" + Self.pathStart + "/Users/(?!Shared" + Self.pathEnd + ")" + Self.pathName,
+                of: "(?i)" + Self.atPathStart("/Volumes/" + Self.pathName), with: "/Volumes/<volume>", options: .regularExpression)
+            .replacingOccurrences(
+                of: "(?i)" + Self.atPathStart("/Users/(?!Shared" + Self.pathEnd + ")" + Self.pathName),
                 with: "/Users/<other-user>", options: .regularExpression)
     }
 

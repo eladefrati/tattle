@@ -281,6 +281,30 @@ final class RedactorTests: XCTestCase {
         }
     }
 
+    /// Whoever writes a plist picks how many paths it watches, and they are redacted joined in
+    /// one text. Where a path starts is told by looking back over up to 255 characters, so it
+    /// is asked only where the folder a pass looks for stands, not at every character. The
+    /// passes for addresses, which look nowhere back, are the measure.
+    func testRedactingManyPathsLooksBackOnlyWhereAFolderAPassReadsStands() {
+        func seconds(_ work: () -> Void) -> Double {
+            (0..<3).map { _ in
+                let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                work()
+                return Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e9
+            }.min()!
+        }
+        let disks = Redactor(home: "/Users/username", username: "username", machineNames: ["users-computer"], volumeNames: ["Backup"])
+        let values: [(String, String)] = [
+            ("where software is installed", (0..<2_000).map { "/opt/acme \($0)/bin/item \($0)" }.joined(separator: ", ")),
+            ("on disks", (0..<2_000).map { "<home>/<folders>/Volumes/<volume>/item \($0)" }.joined(separator: ", ")),
+        ]
+        for (place, value) in values {
+            let addresses = seconds { _ = Redactor.redactAddresses(value) }
+            let all = seconds { _ = disks.redact(value, as: .launchItem) }
+            XCTAssertLessThan(all, addresses * 25, "\(place): \(all / addresses) times the \(addresses) s of the passes for addresses")
+        }
+    }
+
     /// A startup item with no label is known by its plist's path; any other key is a name.
     func testAStartupItemsKeyThatIsAPathIsCut() {
         XCTAssertEqual(redactor.redact(key: "/Users/username/Library/LaunchAgents/Client Acme/sync.plist", of: .launchItem),
