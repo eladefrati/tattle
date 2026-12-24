@@ -237,8 +237,8 @@ final class SignatureCache: @unchecked Sendable {
     /// Whether a reading of the code at `path` opens nothing that can make it wait. macOS
     /// opens what it reads with no time limit: a FIFO opened for reading waits for a writer
     /// that need never come, and a device can hold an open or a read as long. It opens the
-    /// path, a bundle's executable, and a bundle's `Contents/CodeResources`, each through any
-    /// link. Which file is the executable is the bundle's to say, so nothing in the folder
+    /// path, a bundle's executable, a bundle's `Contents/CodeResources` and its
+    /// `_CodeSignature/CodeEntitlements`, each through any link. Which file is the executable is the bundle's to say, so nothing in the folder
     /// that holds it may be a FIFO or a device. Code with one there cannot be opened, and
     /// reads as code that cannot be: unsigned. Anything else is opened at once or not at all,
     /// a socket an app keeps beside its executable included. A FIFO put there after this look
@@ -260,6 +260,11 @@ final class SignatureCache: @unchecked Sendable {
         } else if bundle.hasSuffix("/Contents/MacOS") {
             bundle = ((bundle as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent
         }
+        // The entitlements a signature keeps in a file of their own, in the folder a bundle's
+        // signature is in: beside its `Contents` or in it, or in a framework's current version.
+        let folder = kind(path) == S_IFDIR ? path : (path as NSString).deletingLastPathComponent
+        let signed = [folder, "\(folder)/Contents", "\(folder)/Versions/Current", (folder as NSString).deletingLastPathComponent]
+        guard !signed.contains(where: { waits("\($0)/_CodeSignature/CodeEntitlements") }) else { return false }
         return !waits("\(bundle)/Contents/CodeResources")
     }
 

@@ -58,8 +58,9 @@ executable of 500 MB (macOS 26.7, Apple silicon). A program macOS closes to read
 on the root volume, mounted read-only, where only macOS puts a file, it reads as Apple's.
 macOS opens what it reads with no time limit: a FIFO opened for reading waits for a writer,
 and a device can hold an open or a read as long. So no signature is read where the path,
-anything in the folder that holds a bundle's executable, or a bundle's
-`Contents/CodeResources` is a FIFO or a device, through any link: that code reads as
+anything in the folder that holds a bundle's executable, a bundle's
+`Contents/CodeResources` or its `_CodeSignature/CodeEntitlements` is a FIFO or a device,
+through any link: that code reads as
 unsigned, as code that cannot be opened does. Anything else there is opened at once or not at
 all, a socket an app keeps beside its executable included, and changes no reading. A FIFO put
 there between that look and the reading still holds the reading (`SignatureCache`).

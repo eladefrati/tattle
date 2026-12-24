@@ -48,6 +48,37 @@ final class BlockingFileTests: XCTestCase {
         XCTAssertEqual(read(at: app.executable.path, waitingOn: fifo)?.signer, .unsigned, "read at its executable")
     }
 
+    /// A signature can keep its entitlements in a file of their own beside its other files,
+    /// and macOS opens one that is there: in an app, in a bundle with no `Contents`, and in a
+    /// framework's version.
+    func testAFIFOAsABundlesEntitlementsReadsAsNoCode() throws {
+        let app = try makeApp("Entitled")
+        let fifo = try makeFIFO(at: app.bundle.appending(path: "Contents/_CodeSignature/CodeEntitlements"))
+        XCTAssertEqual(read(at: app.bundle.path, waitingOn: fifo)?.signer, .unsigned)
+        XCTAssertEqual(read(at: app.executable.path, waitingOn: fifo)?.signer, .unsigned, "read at its executable")
+
+        let flat = folder.appending(path: "Flat.bundle")
+        try FileManager.default.createDirectory(at: flat.appending(path: "_CodeSignature"), withIntermediateDirectories: true)
+        try plist(executable: "Tool").write(to: flat.appending(path: "Info.plist"))
+        try FileManager.default.copyItem(atPath: "/bin/ls", toPath: flat.appending(path: "Tool").path)
+        let top = try makeFIFO(at: flat.appending(path: "_CodeSignature/CodeEntitlements"))
+        XCTAssertEqual(read(at: flat.path, waitingOn: top)?.signer, .unsigned, "a bundle with no Contents")
+        XCTAssertEqual(read(at: flat.appending(path: "Tool").path, waitingOn: top)?.signer, .unsigned, "read at its executable")
+
+        let framework = folder.appending(path: "Frame.framework"), version = framework.appending(path: "Versions/A")
+        try FileManager.default.createDirectory(at: version.appending(path: "Resources"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: version.appending(path: "_CodeSignature"), withIntermediateDirectories: true)
+        try plist(executable: "Tool").write(to: version.appending(path: "Resources/Info.plist"))
+        try FileManager.default.copyItem(atPath: "/bin/ls", toPath: version.appending(path: "Tool").path)
+        try FileManager.default.createSymbolicLink(atPath: framework.appending(path: "Versions/Current").path, withDestinationPath: "A")
+        try FileManager.default.createSymbolicLink(atPath: framework.appending(path: "Tool").path, withDestinationPath: "Versions/Current/Tool")
+        try FileManager.default.createSymbolicLink(atPath: framework.appending(path: "Resources").path, withDestinationPath: "Versions/Current/Resources")
+        let inVersion = try makeFIFO(at: version.appending(path: "_CodeSignature/CodeEntitlements"))
+        for path in [framework.path, version.path, version.appending(path: "Tool").path] {
+            XCTAssertEqual(read(at: path, waitingOn: inVersion)?.signer, .unsigned, path)
+        }
+    }
+
     /// What a running program can do to its own path.
     func testAFIFORenamedOverARunningProgramReadsAsNoCode() throws {
         let tool = folder.appending(path: "tool")
