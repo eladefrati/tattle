@@ -148,6 +148,17 @@ struct AppDatabase: Sendable {
         migrator.registerMigration("v2-drop-address-index") { db in
             try db.drop(index: "connection_remote")
         }
+        // A preset is saved as its text, so one saved earlier would keep its old flags. Only the
+        // exact text is moved, and once: an edited command, and the same text typed later, are
+        // the user's own.
+        migrator.registerMigration("v3-codex-preset-flags") { db in
+            try db.execute(
+                sql: "UPDATE setting SET value = ? WHERE key = 'provider.command' AND value = ?",
+                arguments: [
+                    "codex exec --skip-git-repo-check --ephemeral --ignore-user-config --disable shell_tool --disable view_image --disable multi_agent --disable apps --disable plugins --disable image_generation --disable code_mode_host --disable goals --disable sleep_tool -c web_search=disabled -c agents.enabled=false -c skills.include_instructions=false -c include_environment_context=false -c include_permissions_instructions=false -c include_collaboration_mode_instructions=false -c analytics.enabled=false --sandbox read-only -",
+                    "codex exec --skip-git-repo-check --ignore-user-config --disable shell_tool --disable view_image --disable multi_agent --disable apps --disable plugins --disable image_generation -c web_search=disabled --sandbox read-only -",
+                ])
+        }
         return migrator
     }
 }

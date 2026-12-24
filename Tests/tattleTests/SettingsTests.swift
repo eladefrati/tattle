@@ -100,6 +100,46 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertEqual(try AppSettings(store: SettingsStore(database: database)).providerPreset, second.id)
     }
 
+    /// The Codex preset as every version up to 2026.12.1 saved it.
+    private static let earlierCodexPreset = "codex exec --skip-git-repo-check --ignore-user-config --disable shell_tool --disable view_image --disable multi_agent --disable apps --disable plugins --disable image_generation -c web_search=disabled --sandbox read-only -"
+
+    /// What the command `saved` by an earlier version reads once this version has opened the
+    /// database.
+    private func command(afterUpdatingFrom saved: String) throws -> String? {
+        let queue = try DatabaseQueue()
+        try AppDatabase.migrator.migrate(queue, upTo: "v2-drop-address-index")
+        try queue.write {
+            try $0.execute(sql: "INSERT INTO setting (key, value) VALUES ('provider.command', ?)", arguments: [saved])
+        }
+        try AppDatabase.migrator.migrate(queue)
+        return try queue.read { try String.fetchOne($0, sql: "SELECT value FROM setting WHERE key = 'provider.command'") }
+    }
+
+    /// A preset is saved as its text, so one saved by an earlier version would go on running
+    /// that version's flags.
+    func testACodexPresetSavedByAnEarlierVersionIsMovedToTheCurrentOne() throws {
+        XCTAssertEqual(try command(afterUpdatingFrom: Self.earlierCodexPreset),
+                       try XCTUnwrap(ShellProvider.presets.first { $0.id == "codex" }).command)
+    }
+
+    func testOnlyTheExactEarlierCodexPresetIsMoved() throws {
+        for edited in [Self.earlierCodexPreset + " ", "codex exec -m gpt-5.5 -",
+                       Self.earlierCodexPreset.replacingOccurrences(of: "codex exec", with: "codex exec -m gpt-5.5")] {
+            XCTAssertEqual(try command(afterUpdatingFrom: edited), edited)
+        }
+    }
+
+    /// Typed after the move, the same text is the user's own, and stays at every later launch.
+    func testTheEarlierCodexPresetTypedLaterStaysTheUsers() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "tattle-settings-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "tattle.sqlite")
+        try SettingsStore(database: AppDatabase(at: url)).set("provider.command", Self.earlierCodexPreset)
+        XCTAssertEqual(try AppSettings(store: SettingsStore(database: AppDatabase(at: url))).providerCommand,
+                       Self.earlierCodexPreset)
+    }
+
     func testACommandTheUserEditedStaysTheirs() throws {
         let database = try AppDatabase.inMemory()
         let edited = #"claude -p --model haiku --tools "" --output-format json --json-schema {schema}"#
