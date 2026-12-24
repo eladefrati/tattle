@@ -45,9 +45,37 @@ final class Sniffer: @unchecked Sendable {
     private let groupGatewaysLogged = OSAllocatedUnfairLock<Set<String>>(initialState: [])
     private let onEvents: @Sendable ([FlowEvent]) -> Void
     private let onStatus: @Sendable (Status) -> Void
+
+    /// A run's stop flag, which the run's waits sleep on: a stop ends one at once, and until
+    /// then a wait wakes for nothing.
+    private final class Stop: @unchecked Sendable {
+        private let condition = NSCondition()
+        private var requested = false
+
+        var isRequested: Bool {
+            condition.lock()
+            defer { condition.unlock() }
+            return requested
+        }
+
+        func request() {
+            condition.lock()
+            requested = true
+            condition.broadcast()
+            condition.unlock()
+        }
+
+        /// Sleeps until `deadline`, or until a stop; returns at once after one.
+        func wait(until deadline: Date) {
+            condition.lock()
+            while !requested, condition.wait(until: deadline) {}
+            condition.unlock()
+        }
+    }
+
     /// The current run's stop flag and the signal that it has ended. Each run has its own,
     /// so a start right after a stop cannot clear the flag the old run is still to read.
-    private var current: (stopping: OSAllocatedUnfairLock<Bool>, ended: DispatchSemaphore)?
+    private var current: (stop: Stop, ended: DispatchSemaphore)?
     /// The stopped run the next one must wait for: runs form a chain, so two never overlap and
     /// a stopped run's last report always precedes the next run's first.
     private var predecessor: DispatchSemaphore?
@@ -77,16 +105,16 @@ final class Sniffer: @unchecked Sendable {
 
     func start() {
         guard current == nil else { return }
-        let stopping = OSAllocatedUnfairLock(initialState: false)
+        let stop = Stop()
         let ended = DispatchSemaphore(value: 0)
-        current = (stopping, ended)
+        current = (stop, ended)
         let previous = predecessor
         predecessor = nil
         let thread = Thread { [self] in
             if let previous, previous.wait(timeout: .now() + Self.predecessorWait) == .timedOut {
                 Log.sniffer.error("the previous capture run did not end within \(Self.predecessorWait) s")
             }
-            run { stopping.withLock { $0 } }
+            run(stop)
             ended.signal()
         }
         thread.name = "tattle.sniffer"
@@ -101,7 +129,7 @@ final class Sniffer: @unchecked Sendable {
         guard let run = current else { return }
         current = nil
         predecessor = run.ended
-        run.stopping.withLock { $0 = true }
+        run.stop.request()
     }
 
     /// Why a capture's reading ended.
@@ -112,32 +140,32 @@ final class Sniffer: @unchecked Sendable {
         case readFailed(CaptureError)
     }
 
-    private func run(shouldStop: () -> Bool) {
+    private func run(_ stop: Stop) {
         var lastFailure: CaptureError?
         /// Captures in a row that ended in a failed read.
         var readFailures = 0
-        while !shouldStop() {
+        while !stop.isRequested {
             guard let interface = host.primaryInterface() else {
                 report(.unavailable(.noInterface), previous: &lastFailure)
-                waitToOpen(after: nil, shouldStop: shouldStop)
+                waitToOpen(after: nil, stop: stop)
                 continue
             }
             let capture: any CaptureSource
             do {
                 capture = try open(interface)
             } catch let error as CaptureError {
-                guard !shouldStop() else { break }
+                guard !stop.isRequested else { break }
                 report(.unavailable(error), previous: &lastFailure)
-                waitToOpen(after: interface, shouldStop: shouldStop)
+                waitToOpen(after: interface, stop: stop)
                 continue
             } catch {
-                guard !shouldStop() else { break }
+                guard !stop.isRequested else { break }
                 report(.unavailable(.open(errno: EIO)), previous: &lastFailure)
-                waitToOpen(after: interface, shouldStop: shouldStop)
+                waitToOpen(after: interface, stop: stop)
                 continue
             }
             // Stopped while the broker was answering: the descriptor is dropped unused.
-            guard !shouldStop() else { break }
+            guard !stop.isRequested else { break }
             lastFailure = nil
             let addresses = host.addresses(interface)
             let direction = direction(for: capture, interface: interface, addresses: addresses, gatewayAtGroupAddress: gatewayAtGroupAddress(capture, interface: interface))
@@ -148,7 +176,7 @@ final class Sniffer: @unchecked Sendable {
             // tell when capture was on.
             Log.sniffer.notice("capturing on \(interface, privacy: .public), link type \(capture.dataLinkType), \(capture.isFromBroker ? "through the broker" : "from the device", privacy: .public)")
             let opened = Date()
-            switch captureLoop(capture, interface: interface, addresses: addresses, direction: direction, kernel: kernel, shouldStop: shouldStop) {
+            switch captureLoop(capture, interface: interface, addresses: addresses, direction: direction, kernel: kernel, shouldStop: { stop.isRequested }) {
             case .stopped:
                 break
             case .moved:
@@ -159,7 +187,7 @@ final class Sniffer: @unchecked Sendable {
                 // trouble, and starts the waits over.
                 if Date().timeIntervalSince(opened) >= Self.retryAfter { readFailures = 0 }
                 readFailures += 1
-                guard !shouldStop() else { break }
+                guard !stop.isRequested else { break }
                 // An interface that goes away fails its read, and the route is by then on
                 // another, which is opened at once, as when the route moves under a capture
                 // that still reads. Only after the first failure in a row: two interfaces
@@ -176,11 +204,11 @@ final class Sniffer: @unchecked Sendable {
                     // ending when one does.
                     report(.unavailable(.noInterface), previous: &lastFailure)
                     Log.sniffer.notice("no default route after a failed read; looking again in \(delay, format: .fixed(precision: 1)) s")
-                    waitToOpen(after: nil, for: delay, shouldStop: shouldStop)
+                    waitToOpen(after: nil, for: delay, stop: stop)
                 } else {
                     report(.unavailable(error), previous: &lastFailure)
                     Log.sniffer.notice("reopening the capture in \(delay, format: .fixed(precision: 1)) s, after \(readFailures) in a row ended in a failed read")
-                    wait(delay, shouldStop: shouldStop)
+                    stop.wait(until: Date().addingTimeInterval(delay))
                 }
             }
         }
@@ -365,26 +393,19 @@ final class Sniffer: @unchecked Sendable {
     /// `interface` failed or, with nil, after there was no default route to open one on. It
     /// ends early when the route, read at each `interfaceCheckEvery`, is no longer that: there
     /// is then something else to open. While the route stays, the wait runs its length, so a
-    /// device that cannot be opened is asked for no more often.
-    private func waitToOpen(after interface: String?, for seconds: TimeInterval = retryAfter, shouldStop: () -> Bool) {
+    /// device that cannot be opened is asked for no more often. A stop ends it at once.
+    private func waitToOpen(after interface: String?, for seconds: TimeInterval = retryAfter, stop: Stop) {
         let deadline = Date().addingTimeInterval(seconds)
         var nextCheck = Date().addingTimeInterval(host.interfaceCheckEvery)
-        while !shouldStop(), Date() < deadline {
-            Thread.sleep(forTimeInterval: min(0.5, max(0, min(deadline, nextCheck).timeIntervalSinceNow)))
-            guard Date() >= nextCheck else { continue }
+        while !stop.isRequested, Date() < deadline {
+            stop.wait(until: min(deadline, nextCheck))
+            guard !stop.isRequested, Date() >= nextCheck else { continue }
             let current = host.primaryInterface()
             if current != interface {
                 Log.sniffer.notice("the default route is now on \(current ?? "no interface", privacy: .public); trying without the rest of the wait")
                 return
             }
             nextCheck = Date().addingTimeInterval(host.interfaceCheckEvery)
-        }
-    }
-
-    private func wait(_ seconds: TimeInterval, shouldStop: () -> Bool) {
-        let deadline = Date().addingTimeInterval(seconds)
-        while !shouldStop(), Date() < deadline {
-            Thread.sleep(forTimeInterval: min(0.5, max(0, deadline.timeIntervalSinceNow)))
         }
     }
 }

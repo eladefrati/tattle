@@ -357,6 +357,33 @@ final class SnifferTests: XCTestCase {
         XCTAssertTrue(eventually(within: 2) { statuses.withLock { $0 }.last == .capturing(interface: "en0") }, "a route that came back is opened without the rest of the wait")
     }
 
+    /// A run that waits to open a capture, or to reopen one after a failed read, sleeps until
+    /// the wait is over, until its next look at the route, or until a stop. It slept in steps
+    /// of half a second to look at its stop flag: two wakeups a second for as long as capture
+    /// was unavailable, and a stop waited for the step to end.
+    func testAStopEndsAWaitAtOnce() throws {
+        /// How long a run that reported `waiting` takes to end, stopped 50 ms into its wait.
+        func secondsToStop(waitingAs waiting: Sniffer.Status, open: @escaping Sniffer.Opener) -> TimeInterval? {
+            let reports = OSAllocatedUnfairLock<[(status: Sniffer.Status, at: Date)]>(initialState: [])
+            let sniffer = Sniffer(open: open,
+                                  host: Sniffer.Host(primaryInterface: { "en0" }, hardwareAddress: { _ in nil },
+                                                     addresses: { _ in [Self.me] }, resolvers: { [] }, readRetryAfter: 20),
+                                  onEvents: { _ in }, onStatus: { status in reports.withLock { $0.append((status, Date())) } })
+            defer { sniffer.stop() }
+            sniffer.start()
+            guard eventually({ reports.withLock { $0.last?.status } == waiting }) else { return nil }
+            usleep(50_000)
+            let asked = Date()
+            sniffer.stop()
+            guard eventually({ reports.withLock { $0.last?.status } == .stopped }) else { return nil }
+            return reports.withLock { $0.last?.at }.map { $0.timeIntervalSince(asked) }
+        }
+        let toOpen = try XCTUnwrap(secondsToStop(waitingAs: .unavailable(.open(errno: EACCES))) { _ in throw CaptureError.open(errno: EACCES) })
+        XCTAssertLessThan(toOpen, 0.25, "a stop ends the wait for the next open")
+        let toReopen = try XCTUnwrap(secondsToStop(waitingAs: .unavailable(.read(errno: ENXIO))) { _ in Failing() })
+        XCTAssertLessThan(toReopen, 0.25, "and the wait to reopen after a failed read")
+    }
+
     /// A raw-IP capture that delivers its packets on the first read, then nothing.
     private final class OnePass: CaptureSource, @unchecked Sendable {
         let dataLinkType = PacketCapture.linkRaw
