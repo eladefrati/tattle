@@ -23,15 +23,18 @@ struct LaunchctlState: Equatable, Sendable {
         var jobPaths: [String: String] = [:]
 
         /// The process of an app, whose job launchd labels
-        /// `application.<bundle id>.<number>.<number>`, one for each copy that is open: the
-        /// lowest pid of them, so that every reading gives the same one.
+        /// `application.<bundle id>.<number>.<number>`, with a UUID after the numbers for some
+        /// (seen on macOS 26), one for each copy that is open: the lowest pid of them, so that
+        /// every reading gives the same one.
         func appPID(bundleIdentifier: String) -> Int32? {
             let prefix = "application.\(bundleIdentifier)."
             return services.compactMap { label, service -> Int32? in
                 guard label.hasPrefix(prefix) else { return nil }
-                // Another app's bundle id can start with this one's: only two numbers may follow.
+                // Another app's bundle id can start with this one's: only two numbers, or two
+                // numbers and a UUID, may follow.
                 let rest = label.dropFirst(prefix.count).split(separator: ".", omittingEmptySubsequences: false)
-                guard rest.count == 2, rest.allSatisfy({ UInt64($0) != nil }) else { return nil }
+                guard (2...3).contains(rest.count), rest.prefix(2).allSatisfy({ UInt64($0) != nil }),
+                      rest.dropFirst(2).allSatisfy({ UUID(uuidString: String($0)) != nil }) else { return nil }
                 return service.pid
             }.min()
         }

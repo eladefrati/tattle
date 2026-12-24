@@ -316,8 +316,9 @@ final class StartupSnapshotTests: XCTestCase {
         }
     }
 
-    /// launchd labels an app's job `application.<bundle id>.<number>.<number>`. Another app's
-    /// bundle id can start with this one's, and an agent can carry this one's as its label.
+    /// launchd labels an app's job `application.<bundle id>.<number>.<number>`, with a UUID
+    /// after the numbers for some. Another app's bundle id can start with this one's, and an
+    /// agent can carry this one's as its label.
     func testAnAppThatOpensAtLoginIsRunningByTheJobLaunchdNamesForIt() {
         let app = login("2.com.example.app", name: "Example", kind: .app, url: "file:///Applications/Example.app/", bundle: "com.example.app")
         func state(_ services: [String: Int32?]) -> StartupItem.State? {
@@ -330,8 +331,14 @@ final class StartupSnapshotTests: XCTestCase {
         XCTAssertEqual(state(["application.com.example.app.9.9": 8, "application.com.example.app.123.456": 7]), .running(pid: 7),
                        "opened twice, the same one at every reading")
         XCTAssertEqual(state(["application.com.example.app.123.456": nil]), .enabled)
+        let uuid = "01234567-89AB-CDEF-0123-456789ABCDEF"
+        XCTAssertEqual(state(["application.com.example.app.123.456.\(uuid)": 7]), .running(pid: 7))
         for other in ["application.com.example.app.helper.123.456", "application.com.example.app.2.123.456", "application.com.example.apple.123.456",
-                      "application.com.example.app.123", "com.example.app"] {
+                      "application.com.example.app.123", "com.example.app",
+                      "application.com.example.app.helper.123.456.\(uuid)", "application.com.example.app.2.123.456.\(uuid)",
+                      "application.com.example.app.123.\(uuid)", "application.com.example.app.\(uuid)", "application.com.example.app.\(uuid).123.456",
+                      "application.com.example.app.123.456.helper", "application.com.example.app.123.456.", "application.com.example.app.123.456.\(uuid)0",
+                      "application.com.example.app.123.456.\(uuid).7", "application.com.example.app.123.456.\(uuid.dropLast())"] {
             XCTAssertEqual(state([other: 7]), .enabled, other)
         }
     }
