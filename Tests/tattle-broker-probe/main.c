@@ -3,13 +3,15 @@
 // exactly the kind of caller the broker refuses, so the daemon tests copy this program, sign
 // the copy the way the case needs, and run it.
 //
-//   tattle-broker-probe <service> <interface> [--delay <seconds>] [--fifo] [--hold <seconds>] [--exception-ports]
+//   tattle-broker-probe <service> <interface> [--delay <seconds>] [--fifo] [--fifo-at <path>] [--hold <seconds>] [--exception-ports]
 //
 // <service> is a test agent's Mach service in the user's launchd domain. --delay waits before
 // asking, so a test can replace the file on disk after launch. --fifo renames a FIFO over the
 // file this program was started from before it asks, so that opening the file to read waits
 // for a writer. The program does it itself, once its own code runs: a FIFO put at the path
 // while the program is still being launched holds up the launch, and other launches with it.
+// --fifo-at <path> makes a FIFO at <path>, where no file is, before it asks; the program does
+// that itself for the same reason, when <path> is in its own bundle.
 // Prints
 // one line: accepted | refused | bad-request | open-failed <errno> | transport <errno>.
 // "accepted" means a descriptor this process could prepare and filter, so it appears only
@@ -242,17 +244,19 @@ int main(int argc, char **argv) {
     }
     unsigned delay = 0, hold = 0;
     bool show_ports = false, fifo = false;
+    const char *fifo_at = NULL;
     bool usable = argc >= 3;
     for (int i = 3; usable && i < argc; i++) {
         if (strcmp(argv[i], "--send-then-exec") == 0 && i + 1 < argc) return send_then_exec(argv[1], argv[2], &argv[i + 1]);
         if (strcmp(argv[i], "--delay") == 0 && i + 1 < argc) delay = (unsigned)atoi(argv[++i]);
         else if (strcmp(argv[i], "--fifo") == 0) fifo = true;
+        else if (strcmp(argv[i], "--fifo-at") == 0 && i + 1 < argc) fifo_at = argv[++i];
         else if (strcmp(argv[i], "--hold") == 0 && i + 1 < argc) hold = (unsigned)atoi(argv[++i]);
         else if (strcmp(argv[i], "--exception-ports") == 0) show_ports = true;
         else usable = false;
     }
     if (!usable) {
-        fprintf(stderr, "usage: tattle-broker-probe <service> <interface> [--delay <seconds>] [--fifo] [--hold <seconds>] [--exception-ports]\n"
+        fprintf(stderr, "usage: tattle-broker-probe <service> <interface> [--delay <seconds>] [--fifo] [--fifo-at <path>] [--hold <seconds>] [--exception-ports]\n"
                         "       tattle-broker-probe <service> <interface> --send-then-exec <program> [<argument>...]\n"
                         "       tattle-broker-probe --hold-corpse <program> [<argument>...]\n"
                         "       tattle-broker-probe --wait\n");
@@ -261,6 +265,10 @@ int main(int argc, char **argv) {
     if (delay > 0) sleep(delay);
     if (fifo && !become_fifo()) {
         perror("--fifo");
+        return 1;
+    }
+    if (fifo_at != NULL && mkfifo(fifo_at, 0600) != 0) {
+        perror("--fifo-at");
         return 1;
     }
     if (hold > 0) return ask_and_hold(argv[1], argv[2], hold);

@@ -205,14 +205,20 @@ final class CaptureBrokerTests: XCTestCase {
     private var callers = 0
 
     /// Copies the probe and signs the copy ad hoc as `signing` says, under its own identifier so
-    /// two copies never share a code hash.
-    private func caller(_ signing: Signing) throws -> Caller {
+    /// two copies never share a code hash. `bundled` makes the copy the main executable of an
+    /// application bundle and signs the bundle.
+    private func caller(_ signing: Signing, bundled: Bool = false) throws -> Caller {
         callers += 1
         let directory = FileManager.default.temporaryDirectory.appending(path: "probe-\(getpid())-\(callers)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let app = directory.appending(path: "Probe.app")
+        let url = (bundled ? app.appending(path: "Contents/MacOS") : directory).appending(path: "tattle-broker-probe")
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
-        let url = directory.appending(path: "tattle-broker-probe")
         try FileManager.default.copyItem(at: probeBinary, to: url)
+        if bundled {
+            let info = ["CFBundleExecutable": "tattle-broker-probe", "CFBundleIdentifier": "probe-\(callers)", "CFBundlePackageType": "APPL"]
+            try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: app.appending(path: "Contents/Info.plist"))
+        }
         var arguments = ["--force", "--sign", "-", "--identifier", "probe-\(callers)"] + signing.options
         if let entitlement = signing.entitlement {
             let plist = directory.appending(path: "entitlements.plist")
@@ -221,7 +227,7 @@ final class CaptureBrokerTests: XCTestCase {
         }
         let codesign = Process()
         codesign.executableURL = URL(filePath: "/usr/bin/codesign")
-        codesign.arguments = arguments + [url.path]
+        codesign.arguments = arguments + [bundled ? app.path : url.path]
         codesign.standardError = FileHandle.nullDevice
         try codesign.run()
         if waitForExit(codesign) { XCTAssertEqual(codesign.terminationStatus, 0, "codesign \(arguments)") }
@@ -233,10 +239,10 @@ final class CaptureBrokerTests: XCTestCase {
         return Caller(url: url, requirement: "cdhash H\"\(cdhash.map { String(format: "%02x", $0) }.joined())\"")
     }
 
-    private func start(_ caller: Caller, service: CaptureBroker.Service, interface: String = "en0", delay: Int? = nil, fifo: Bool = false) throws -> (Process, Pipe) {
+    private func start(_ caller: Caller, service: CaptureBroker.Service, interface: String = "en0", delay: Int? = nil, fifo: Bool = false, fifoAt: String? = nil) throws -> (Process, Pipe) {
         let process = Process()
         process.executableURL = caller.url
-        process.arguments = [service.name, interface] + (delay.map { ["--delay", String($0)] } ?? []) + (fifo ? ["--fifo"] : [])
+        process.arguments = [service.name, interface] + (delay.map { ["--delay", String($0)] } ?? []) + (fifo ? ["--fifo"] : []) + (fifoAt.map { ["--fifo-at", $0] } ?? [])
         let output = Pipe()
         process.standardOutput = output
         try process.run()
@@ -465,6 +471,27 @@ final class CaptureBrokerTests: XCTestCase {
         let answer = try ask(genuine, service: broker.service)
         XCTAssertTrue(Self.accepted.contains(answer), "the probe printed \(answer.debugDescription); broker log:\n\(broker.log)")
         XCTAssertEqual(self.answer(blocked), "refused", "the broker gave up reading the FIFO and refused its caller")
+    }
+
+    /// A check the broker interrupts need not fail. Where a bundle's entitlements file would be,
+    /// a FIFO holds the check until it is interrupted, and the interrupted open then reads as a
+    /// bundle without that file, so the check passes. Its caller is refused all the same.
+    func testACallerWhoseCheckWasInterruptedIsRefusedThoughTheCheckPasses() throws {
+        let caller = try caller(.hardened, bundled: true)
+        let broker = try runBroker(requirement: caller.requirement)
+        let control = try ask(caller, service: broker.service)
+        XCTAssertTrue(Self.accepted.contains(control), "without the FIFO the probe printed \(control.debugDescription); broker log:\n\(broker.log)")
+
+        // The probe makes the FIFO itself and is not started again: a launch reads the bundle too.
+        let path = caller.url.deletingLastPathComponent().deletingLastPathComponent().appending(path: "_CodeSignature/CodeEntitlements").path
+        // Ends an open still waiting on the FIFO, before the broker is booted out.
+        addTeardownBlock {
+            let writer = open(path, O_WRONLY | O_NONBLOCK)
+            if writer >= 0 { close(writer) }
+        }
+        let answer = answer(try start(caller, service: broker.service, fifoAt: path))
+        XCTAssertTrue(broker.log.contains("interrupting it"), "the broker interrupted the check; broker log:\n\(broker.log)")
+        XCTAssertEqual(answer, "refused", "broker log:\n\(broker.log)")
     }
 
     func testBrokerRefusesOtherCallersAndBadInterfaces() throws {

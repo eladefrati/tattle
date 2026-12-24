@@ -205,7 +205,8 @@ static void *check_code(void *context) {
 // Security reads the sender's executable by its path, and the sender chooses what is there: a
 // FIFO, whose open waits for a writer that need never come. So the code check runs on a thread
 // of its own while this queue waits, and one still running after check_seconds is interrupted
-// until it ends: the open fails, and with it the check.
+// until it ends. Its caller is refused whatever the check then finds: Security can take an
+// interrupted open for a file that is not there, and pass.
 static bool sender_is_allowed(xpc_connection_t peer, xpc_object_t request, uid_t uid, SecRequirementRef requirement) {
     uid_t euid = xpc_connection_get_euid(peer);
     if (euid != uid) {
@@ -224,6 +225,7 @@ static bool sender_is_allowed(xpc_connection_t peer, xpc_object_t request, uid_t
         do {
             pthread_kill(thread, SIGUSR1);
         } while (dispatch_semaphore_wait(check.done, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 10)) != 0);
+        check.allowed = false;
     }
     pthread_join(thread, NULL);
     dispatch_release(check.done);
