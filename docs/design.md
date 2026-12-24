@@ -130,6 +130,10 @@ Processes or Ports leaves the older list on screen with a line at its top that s
 gives the time it is from. Tooltips open a third of a second after the pointer comes to
 rest (`NSInitialToolTipDelay`, set in `App/TattleApp.swift`).
 
+Closing the panel keeps its views alive, so they read everything they show from one object
+(`Panel/PanelState.swift`), which holds each reading as it was at the close until the panel
+opens again. The observers behind it are private to it.
+
 ## Knowledge base
 
 The seed knowledge base ships in the repo as JSON files, one per source. They are copied

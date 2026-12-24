@@ -98,8 +98,11 @@ Preconditions:
   The ten-second limit rests on `testAReadingLongAfterThePreviousHasNoCPU`.
   Nothing can force a missed occlusion change, so the re-read on attach and on becoming key is
   proven only not to disturb the paths above.
-- `PanelVisibilityTests` covers the two read accessors, not the views; the reader and the
-  loops' wiring rest on the runs above.
+- The views are given `PanelState` alone, which holds every reading while the panel is closed.
+  `ClosedPanelTests` hosts the panel on each tab and each page, and fails when a new reading
+  draws one again while the panel is closed; a new page is added to it.
+  `PanelVisibilityTests` covers what is held and what opening shows. What tells `PanelState`
+  that the panel opened or closed, and the loops stopping, rest on the runs above.
 - The first click on the eye while the Settings window is open does not open the panel; the
   next one does. Seen on `main` too.
 - What each view says, seen 2026-11-12 on the development Mac in the dev copy, runs
