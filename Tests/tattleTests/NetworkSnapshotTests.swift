@@ -1095,6 +1095,43 @@ final class NetworkSnapshotTests: XCTestCase {
         XCTAssertNotNil(short.ended)
     }
 
+    /// A process replaces itself with another program while the first reading reads its
+    /// owner, and the new program opens a connection. The reading held for it was taken
+    /// before any owner was known, and is folded after the first reading's: its connection
+    /// has the owner read with its own table, not the program's the pid ran before.
+    @MainActor
+    func testAConnectionOfAProgramThatReplacedAnotherWhileOwnersWereResolvedHasItsOwnOwner() async throws {
+        let database = try AppDatabase.inMemory()
+        let store = ConnectionStore(database: database)
+        let pid: Int32 = 9_000_161
+        let world = World([entry(pid, 1, "/x/first")])
+        let gate = Gate()
+        defer { gate.open() }
+        let observer = try observer(in: world, database: database, executable: { _, path, _ in
+            gate.hold()
+            return SignatureCache.ProcessReading(signature: CodeSignature(signer: .developerID(name: path), identifier: path, teamIdentifier: "TEAM000001"))
+        })
+        world.table = [socket(pid, localPort: 40000)]
+        let first = Task { await observer.poll() }
+        try await gate.waitUntilReached()
+
+        world.replaceItself(entry(pid, 1, "/x/second"))
+        world.table = [socket(pid, localPort: 40000), socket(pid, localPort: 40001, remote: "17.1.1.2")]
+        await observer.poll()
+        let deadline = Date().addingTimeInterval(5)
+        while world.tableReadings.count < 2, Date() < deadline { try await Task.sleep(for: .milliseconds(1)) }
+        gate.open()
+        await first.value
+        for _ in 0..<2 { await observer.poll() }
+
+        let rows = Dictionary(uniqueKeysWithValues: (observer.snapshot?.connections ?? []).map { ($0.connection.remoteAddress, $0.owner) })
+        XCTAssertEqual(rows["17.1.1.1"]?.processName, "first", "the connection the first program opened")
+        XCTAssertEqual(rows["17.1.1.2"]?.processName, "second")
+        XCTAssertEqual(rows["17.1.1.2"]?.signature?.signer, .developerID(name: "/x/second"))
+        XCTAssertEqual(rows["17.1.1.2"]?.identity, CodeIdentity.of(rows["17.1.1.2"]?.signature, path: "/x/second"))
+        XCTAssertEqual(try store.history(remoteAddress: "17.1.1.2").map(\.processName), ["second"])
+    }
+
     /// Each reading held for its turn holds a whole table, so only so many are. One asked for
     /// past them is taken once they have been folded, and the last table read is the last folded.
     @MainActor

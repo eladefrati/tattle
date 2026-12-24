@@ -513,7 +513,9 @@ final class NetworkObserver {
 
     /// Folds a reading that was held: the owners its connections need now are resolved from
     /// the lines read with its table, since the readings folded before it have resolved some
-    /// of them.
+    /// of them. One of those is not the owner of a pid whose process had replaced itself with
+    /// another program by the time this table was taken: it is told by what was read with
+    /// the table, as any owner is by what the kernel says (`ConnectionOwner.unresolved`).
     private func fold(_ held: HeldReading) async {
         guard case .taken(let taken) = held else {
             if case .failed(let why) = held { error = why }
@@ -521,8 +523,14 @@ final class NetworkObserver {
         }
         let unknown = Set(owners.filter { $0.value == .unknown }.keys)
         let opened = tracker.openingPids(taken.entries).union(unknown)
+        // A process with no line or no path then is not told from its owner by its name.
+        let then = RunningProcesses(
+            executable: { taken.lines?.entries[$0]?.path }, commandName: { _ in nil }, started: { taken.lines?.entries[$0]?.started },
+            programVersion: { taken.programVersions[$0] }, codeHash: { taken.codeHashes[$0] })
+        let replaced = ConnectionOwner.unresolved(opened: opened.filter { owners[$0] != nil }, known: owners, running: then)
         let unresolved = opened.filter { pid in
-            taken.pids.contains(pid) && (taken.replaced.contains(pid) || owners[pid] == nil || unknown.contains(pid) || ownersToReadAgain[pid] != nil)
+            taken.pids.contains(pid)
+                && (taken.replaced.contains(pid) || replaced.contains(pid) || owners[pid] == nil || unknown.contains(pid) || ownersToReadAgain[pid] != nil)
         }
         var resolved: (owners: [Int32: ConnectionOwner], readAgain: [Int32: Int]) = ([:], ownersToReadAgain)
         if !unresolved.isEmpty {
