@@ -1611,6 +1611,47 @@ final class LaunchedCodeTests: XCTestCase {
         XCTAssertEqual(ProcessEntry.name(path: "/usr/bin/make", arguments: ["make", "-f", "-"], command: "make").name, "make")
     }
 
+    /// fish, PowerShell and PyPy are interpreters: each script they run is its own code.
+    func testFishPowerShellAndPyPyRunTheScriptTheyAreGiven() {
+        let fish = "/opt/homebrew/bin/fish", pwsh = "/usr/local/microsoft/powershell/7/pwsh", pypy = "/opt/homebrew/bin/pypy3.11"
+        let scripts: [(String, [String], String)] = [
+            (fish, ["/x/a.fish", "-c"], "/x/a.fish"), (fish, ["-lN", "-C", "set x 1", "/x/a.fish"], "/x/a.fish"),
+            (fish, ["--init-command=set x 1", "--features", "all", "-d", "exec", "-o/x/log", "/x/a.fish"], "/x/a.fish"),
+            (fish, ["--no-config", "--private", "--profile", "/x/p", "--profile-startup=/x/q", "--", "/x/a.fish"], "/x/a.fish"), (fish, ["-"], "-"),
+            (pwsh, ["/x/a.ps1", "-File"], "/x/a.ps1"), (pwsh, ["-File", "/x/a.ps1"], "/x/a.ps1"), (pwsh, ["-NoProfile", "-f", "/x/a.ps1"], "/x/a.ps1"),
+            (pwsh, ["-nologo", "--noni", "-ExecutionPolicy", "Bypass", "-WorkingDirectory", "/x", "/x/a.ps1"], "/x/a.ps1"),
+            (pwsh, ["-NoP", "-ep", "Bypass", "-wd", "/x", "-of", "Text", "-config", "c", "-noe", "-FILE", "a.ps1"], "a.ps1"),
+            (pypy, ["/x/a.py", "-c"], "/x/a.py"), (pypy, ["-Eu", "-X", "jit-off", "--jit", "off", "-W", "ignore", "/x/a.py"], "/x/a.py"),
+            ("/opt/homebrew/bin/pypy", ["/x/a.py"], "/x/a.py"),
+        ]
+        for (program, arguments, path) in scripts {
+            XCTAssertEqual(code(program, arguments), script(path, run: program), "\(program) \(arguments)")
+        }
+        let inline: [(String, [String], String?)] = [
+            (fish, ["-c", "/x/agent now", "/x/a.fish"], "/x/agent"), (fish, ["-l", "--command=echo"], nil), (fish, ["-c"], nil),
+            (pwsh, ["-Command", "/x/agent now"], "/x/agent"), (pwsh, ["-c", "Get-Date"], nil), (pwsh, ["-NoProfile", "-CommandWithArgs", "echo", "/x/a.ps1"], nil),
+            (pwsh, ["-EncodedCommand", "RwBlAHQA"], nil), (pwsh, ["-e", "RwBlAHQA"], nil), (pypy, ["-c", "pass", "/x/a.py"], nil),
+        ]
+        for (program, arguments, calls) in inline {
+            XCTAssertEqual(code(program, arguments), .inline(interpreter: URL(fileURLWithPath: program).lastPathComponent, calls: calls), "\(program) \(arguments)")
+        }
+        for (program, arguments) in [(fish, []), (fish, ["-il"]), (pwsh, []), (pwsh, ["-NoLogo"]), (pypy, ["-u"])] {
+            XCTAssertEqual(code(program, arguments), .program(program), "with no code named, the program itself: \(program) \(arguments)")
+        }
+        for (program, arguments) in [(pwsh, ["-"]), (pwsh, ["-File", "-"]), (pwsh, ["-Command", "-"]), (pypy, ["-"])] {
+            XCTAssertEqual(code(program, arguments), .standardInput(interpreter: URL(fileURLWithPath: program).lastPathComponent), "\(program) \(arguments)")
+        }
+        // A module by name, a server, and options they do not have.
+        for (program, arguments) in [(pypy, ["-m", "http.server"]), (pypy, ["-Z", "/x/a.py"]), (fish, ["-Z", "/x/a.fish"]), (pwsh, ["-Unlisted", "/x/a.ps1"]), (pwsh, ["-n", "/x/a.ps1"])] {
+            XCTAssertEqual(code(program, arguments), .unnamed(interpreter: URL(fileURLWithPath: program).lastPathComponent), "\(program) \(arguments)")
+        }
+        let named = ProcessEntry.name(path: fish, arguments: ["fish", "/x/a.fish"], command: "fish")
+        XCTAssertEqual(named.name, "a.fish")
+        XCTAssertEqual(named.runs, .script(interpreter: "fish"))
+        let titled = ProcessEntry.name(path: pypy, arguments: ["worker: idle", "/x/a.py"], command: "pypy3.11", startedFrom: pypy)
+        XCTAssertEqual(titled.runs, .unnamedCode(interpreter: "pypy3.11"), "a script can set the process's title, as in Python")
+    }
+
     /// Answers are kept under the identity a launch item's line gives: a line here that
     /// starts to give another loses them.
     func testAnOrdinaryLaunchItemKeepsTheIdentityItsAnswersAreUnder() throws {

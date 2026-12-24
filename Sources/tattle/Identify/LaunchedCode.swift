@@ -118,7 +118,7 @@ enum LaunchedCode: Equatable, Sendable {
                     return .unnamed(interpreter: name)
                 }
             }
-            return interpreted(by: name, arguments: arguments, interpreter)
+            return interpreted(by: executable, arguments: arguments, interpreter)
         case .runtime(let runtime):
             if isTitle(startedAs, of: executable) { return .program(executable) }
             return hosted(by: executable, arguments: arguments, runtime)
@@ -314,7 +314,7 @@ enum LaunchedCode: Equatable, Sendable {
         var arguments = arguments
         let wrapper: Wrapper
         switch kind(of: identity) {
-        case .launcher(let interpreter): return interpreted(by: file, arguments: arguments, interpreter)
+        case .launcher(let interpreter): return interpreted(by: program, arguments: arguments, interpreter)
         case .xargs: return .undetermined
         case .open: return opened(arguments, identify, search: search, depth: depth)
         case .find:
@@ -517,7 +517,8 @@ enum LaunchedCode: Equatable, Sendable {
     ]
     private static let openLongValues = ["stderr", "env", "arch"]
 
-    private static func interpreted(by name: String, arguments: [String]?, _ interpreter: Interpreter) -> LaunchedCode {
+    private static func interpreted(by executable: String, arguments: [String]?, _ interpreter: Interpreter) -> LaunchedCode {
+        let name = (executable as NSString).lastPathComponent
         guard let arguments else { return .unnamed(interpreter: name) }
         var decided: LaunchedCode?
         let end = scan(arguments, interpreter.options) { option, value, next in
@@ -526,7 +527,10 @@ enum LaunchedCode: Equatable, Sendable {
                 return true
             }
             switch interpreter.decides[option] {
-            case .code: decided = .inline(interpreter: name, calls: interpreter.codeIsCommands ? calledFile(in: arguments, at: next) : nil)
+            case .code:
+                // The code is the option's value, or for a shell's `-c`, which takes none, the next word.
+                let code = value ?? (next < arguments.count ? arguments[next] : nil)
+                decided = .inline(interpreter: name, calls: interpreter.codeIsCommands ? code.flatMap(calledFile) : nil)
             case .named: decided = .unnamed(interpreter: name)
             case .standardInput: decided = .standardInput(interpreter: name)
             case .file: decided = value.map { scriptFile($0, interpreter: name) }
@@ -545,6 +549,7 @@ enum LaunchedCode: Equatable, Sendable {
         case .standardInput: return .standardInput(interpreter: name)
         case .unlisted: return .unnamed(interpreter: name)
         // With nothing to run, or a file option without its file.
+        case .nothing where interpreter.isItselfWithoutCode: return .program(executable)
         case .nothing, .stopped: return interpreter.readsStandardInput ? .standardInput(interpreter: name) : .unnamed(interpreter: name)
         }
     }
@@ -586,12 +591,12 @@ enum LaunchedCode: Equatable, Sendable {
         }
     }
 
-    /// The file a shell's code starts by running: the first word of the code at `index`, when
-    /// it is an absolute path the shell takes as written. Nil for a word that holds anything a
+    /// The file a shell's code starts by running: the first word of `code`, when it is an
+    /// absolute path the shell takes as written. Nil for a word that holds anything a
     /// shell expands, quotes or ends a command at, for a folder, and when the word after the
     /// option is not the code (another option). What the rest of the code runs is not read.
-    private static func calledFile(in arguments: [String], at index: Int) -> String? {
-        guard index < arguments.count, let word = arguments[index].split(whereSeparator: \.isWhitespace).first else { return nil }
+    private static func calledFile(_ code: String) -> String? {
+        guard let word = code.split(whereSeparator: \.isWhitespace).first else { return nil }
         let isLiteral = word.allSatisfy { $0.isLetter || $0.isNumber || "/._-+,:@%".contains($0) }
         guard word.hasPrefix("/"), isLiteral, case .script(let path, _) = scriptFile(String(word), interpreter: "") else { return nil }
         return path
@@ -789,6 +794,10 @@ enum LaunchedCode: Equatable, Sendable {
         /// Without code named, the interpreter reads standard input; make reads the makefile
         /// in its working directory.
         var readsStandardInput = true
+        /// Without code named, the line reads as the program itself: only its file name says it
+        /// is this interpreter, and nothing on the line that another publisher's program of the
+        /// name would not have.
+        var isItselfWithoutCode = false
         /// The code the command line holds is a shell's commands, whose first word can name a
         /// file to run.
         var codeIsCommands = false
@@ -914,6 +923,9 @@ enum LaunchedCode: Equatable, Sendable {
         var underscoresAreDashes = false
         /// What "-" alone is.
         var dash = Dash.standardInput
+        /// An option is the same in either case and after one dash or two ("-File", "--file"):
+        /// `words` has it in lower case, after one.
+        var isCaseless = false
         /// Each long option is one after a single dash too ("-norc"), where no option of
         /// letters stands before it; after one, the word is letters.
         var longOptionsTakeOneDash = false
@@ -934,7 +946,8 @@ enum LaunchedCode: Equatable, Sendable {
         /// A program whose letters do not group (`isGrouped` false) has them in `words`.
         init(_ letters: String = "", words: String = "", special: [String: Value] = [:], plusOptions: Bool = false,
              anyWithValue: Bool = false, engine: [String: Bool] = [:], underscoresAreDashes: Bool = false,
-             dash: Dash = .standardInput, longOptionsTakeOneDash: Bool = false, isGrouped: Bool = true) {
+             dash: Dash = .standardInput, longOptionsTakeOneDash: Bool = false, isCaseless: Bool = false,
+             isGrouped: Bool = true) {
             precondition(isGrouped || letters.isEmpty)
             var rest = Substring(letters)
             // A leading "+" has getopt stop at the first operand, as every reading here does.
@@ -962,11 +975,13 @@ enum LaunchedCode: Equatable, Sendable {
             self.underscoresAreDashes = underscoresAreDashes
             self.dash = dash
             self.longOptionsTakeOneDash = longOptionsTakeOneDash
+            self.isCaseless = isCaseless
         }
 
         /// The whole-word option `argument` is, with the value it holds after "=".
         func word(_ argument: String) -> (name: String, takes: Value, attached: Substring?)? {
             var argument = argument
+            if isCaseless { argument = (argument.hasPrefix("--") ? String(argument.dropFirst()) : argument).lowercased() }
             if underscoresAreDashes {
                 let name = argument.prefix { $0 != "=" }
                 argument = name.replacingOccurrences(of: "_", with: "-") + argument.dropFirst(name.count)
@@ -1116,11 +1131,28 @@ enum LaunchedCode: Equatable, Sendable {
         "dash": .interpreter(Interpreter(
             options: Options("aCefnuvxIimqVEbclso:", plusOptions: true, dash: .endOfOptions), decides: shellDecides,
             codeIsCommands: true)),
+        // Options from fish's own table (`src/bin/fish.rs`, 4.10). It opens a file named "-".
+        "fish": .interpreter(Interpreter(
+            options: Options(
+                "hPilNnvc:C:p:d:f:D:o:",
+                words: """
+                --command: --init-command: --features: --debug: --debug-output: --debug-stack-frames: --interactive --login
+                --no-config --no-execute --print-rusage-self --print-debug-categories --profile: --profile-startup:
+                --private --help --version
+                """,
+                dash: .operand),
+            decides: ["-c": .code, "--command": .code], isItselfWithoutCode: true, codeIsCommands: true)),
+        "pwsh": .interpreter(powerShell),
         // Letters from CPython's getopt string (`Python/getopt.c`).
         "python": .interpreter(Interpreter(
             options: Options(
                 "bBc:dEhiIJm:OPqRsStuvVW:xX:?", words: "--check-hash-based-pycs: --help --help-all --help-env --help-xoptions --version"),
             decides: ["-c": .code, "-m": .named], writesItsTitle: true)),
+        // Options from PyPy's own table (`pypy/interpreter/app_main.py`), for Python 3 and 2.7.
+        "pypy": .interpreter(Interpreter(
+            options: Options(
+                "3bBc:dEhiIm:OPqQ:RsStuUvVW:X:?", words: "--check-hash-based-pycs: --help --info --jit: --version -funroll-loops"),
+            decides: ["-c": .code, "-m": .named], isItselfWithoutCode: true, writesItsTitle: true)),
         "perl": .interpreter(Interpreter(
             options: Options("acC::d::D::e:E:fF::ghi::I:m:M:npsStTuUvV::wWx::X", special: ["-l": .octal, "-0": .octalOrHex]),
             decides: ["-e": .code, "-E": .code], writesItsTitle: true)),
@@ -1408,6 +1440,41 @@ enum LaunchedCode: Equatable, Sendable {
 
     private static let tcsh = Interpreter(
         options: Options("bcdD::efFilmnqstvVxX", words: "--help --version", dash: .operand), decides: shellDecides, codeIsCommands: true)
+
+    /// PowerShell's switches and the shortest form it takes each in, from its own parser
+    /// (`CommandLineParameterParser.cs`, 7.7), in the order it tries them: "-f" is `-File`, and
+    /// "-e" `-EncodedCommand`. What follows `-Command` is the code, all of it.
+    private static let powerShell: Interpreter = {
+        let switches = """
+            version/v help/h ?/? login/l noexit/noe noprofile/nop nologo/nol noninteractive/noni socketservermode/so
+            v2socketservermode/v2so servermode/s namedpipeservermode/nam sshservermode/sshs
+            noprofileloadtime/noprofileloadtime interactive/i configurationfile/configurationfile: configurationname/config:
+            custompipename/cus: commandwithargs/commandwithargs: cwa/cwa: command/c: windowstyle/w: file/f: isswait/isswait
+            outputformat/o: of/o: inputformat/inp: if/if: executionpolicy/ex: ep/ep: encodedcommand/e: ec/e:
+            encodedarguments/encodeda: ea/ea: settingsfile/settings: sta/sta mta/mta workingdirectory/wo: wd/wd:
+            removeworkingdirectorytrailingcharacter/removeworkingdirectorytrailingcharacter token/to: utctimestamp/utc:
+            """
+        let decidedBy: [Substring: Decides] = [
+            "file": .file, "command": .code, "commandwithargs": .code, "cwa": .code, "encodedcommand": .code, "ec": .code,
+        ]
+        var words: [String: String] = [:]
+        var decides: [String: Decides] = [:]
+        var dashIsInput: Set<String> = []
+        for item in switches.split(whereSeparator: \.isWhitespace) {
+            let parts = item.split(whereSeparator: { "/:".contains($0) })
+            let (name, shortest) = (parts[0], parts[1])
+            for count in shortest.count...name.count {
+                let option = "-" + name.prefix(count)
+                guard words[option] == nil else { continue }
+                words[option] = option + (item.hasSuffix(":") ? ":" : "")
+                decides[option] = decidedBy[name]
+                if ["file", "command", "commandwithargs", "cwa"].contains(name) { dashIsInput.insert(option) }
+            }
+        }
+        return Interpreter(
+            options: Options(words: words.values.joined(separator: " "), isCaseless: true, isGrouped: false), decides: decides,
+            dashIsInput: dashIsInput, isItselfWithoutCode: true, codeIsCommands: true)
+    }()
 
     /// The options of arch that name an architecture, from its manual page.
     private static let archNames = ["-32", "-64", "-i386", "-x86_64", "-x86_64h", "-arm64", "-arm64e"]
