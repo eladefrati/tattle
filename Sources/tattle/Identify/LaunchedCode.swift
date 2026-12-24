@@ -5,9 +5,10 @@ import Foundation
 /// by what it starts (`started`), and Processes names and marks a process by what it runs
 /// (`running`).
 ///
-/// The options each interpreter and wrapper takes come from its manual page, and a runtime's
-/// (`runtimes`) from where its table says. An option the tables do not list counts as taking
-/// no value.
+/// Every program a line is read by is in one table (`programs`), with the options it takes
+/// written as its getopt string (`Options`). A line is not read past an option its table
+/// does not list: an interpreter's then runs unnamed code, and a wrapper's command is not
+/// followed.
 enum LaunchedCode: Equatable, Sendable {
     /// A program that runs its own code.
     case program(String)
@@ -98,17 +99,18 @@ enum LaunchedCode: Equatable, Sendable {
     /// the line is a running process's own, which the process can have written over.
     static func running(executable: String, arguments: [String]?, identity: Identity, startedAs: String? = nil) -> LaunchedCode {
         let name = (executable as NSString).lastPathComponent
-        if swiftTools.contains(identity.name.lowercased()) {
+        switch kind(of: identity.name) {
+        case .swift:
             guard let arguments else { return .unnamed(interpreter: name) }
             if let code = swift(name, arguments: arguments) { return code }
-        } else if let grammar = grammar(of: identity.name, in: interpreters) {
-            if grammar.isProgramUnderATitle, isTitle(startedAs, of: executable) { return .program(executable) }
-            return interpreted(by: name, arguments: arguments, grammar)
-        } else if let grammar = grammar(of: identity.name, in: runtimes) {
+        case .interpreter(let interpreter):
+            if interpreter.isProgramUnderATitle, isTitle(startedAs, of: executable) { return .program(executable) }
+            return interpreted(by: name, arguments: arguments, interpreter)
+        case .runtime(let runtime):
             if isTitle(startedAs, of: executable) { return .program(executable) }
-            return hosted(by: executable, arguments: arguments, grammar)
-        } else if identity.name.lowercased() == "vim" {
-            return edited(by: executable, arguments: arguments, startedAs: startedAs)
+            return hosted(by: executable, arguments: arguments, runtime)
+        case .vim: return edited(by: executable, arguments: arguments, startedAs: startedAs)
+        case .launcher, .wrapper, .open, .find, .xargs, nil: break
         }
         return identity.isDeveloperTool ? .unnamed(interpreter: name) : .program(executable)
     }
@@ -283,31 +285,32 @@ enum LaunchedCode: Equatable, Sendable {
         _ program: String, _ arguments: [String], _ identity: Identity, _ identify: (String) -> Identity, search: Search,
         depth: Int
     ) -> LaunchedCode {
-        if let grammar = grammar(of: identity.name, in: launchers) {
-            return interpreted(by: URL(fileURLWithPath: program).lastPathComponent, arguments: arguments, grammar)
+        let file = URL(fileURLWithPath: program).lastPathComponent
+        let wrapper: Wrapper
+        switch kind(of: identity.name) {
+        case .launcher(let interpreter): return interpreted(by: file, arguments: arguments, interpreter)
+        case .xargs: return .undetermined
+        case .open: return opened(arguments, identify, search: search, depth: depth)
+        case .find:
+            if let code = found(arguments, identify, search: search, depth: depth) { return code }
+            return running(executable: program, arguments: arguments, identity: identity)
+        case .interpreter, .runtime, .swift, .vim, nil: return running(executable: program, arguments: arguments, identity: identity)
+        case .wrapper(let known): wrapper = known
         }
-        // xargs adds words from its standard input to the command it runs.
-        if identity.name == "xargs" { return .undetermined }
-        if identity.name == "open" { return opened(arguments, identify, search: search, depth: depth) }
-        if identity.name == "find", let code = found(arguments, identify, search: search, depth: depth) { return code }
         // arch runs its operand only when the command line names an architecture and does not
         // ask for its usage (-h). Without one,
         // and whenever it runs under another file name, the architectures and the file that
         // runs come from ARCHPREFERENCE or an archSettings plist, which may name another file
         // than the operand, or none.
-        let isArch = identity.name == "arch"
-        if isArch, URL(fileURLWithPath: program).lastPathComponent != "arch" { return .undetermined }
-        guard let grammar = grammar(of: identity.name, in: wrappers) else {
-            return running(executable: program, arguments: arguments, identity: identity)
-        }
+        if wrapper.choosesAnArchitecture, file != "arch" { return .undetermined }
         // Given no command, some wrappers run only their own code.
-        let alone = grammar.runsItselfWithoutCommand ? LaunchedCode.program(program) : .undetermined
-        switch scan(arguments, grammar) {
+        let alone = wrapper.runsItselfWithoutCommand ? LaunchedCode.program(program) : .undetermined
+        switch scan(arguments, wrapper.options, each: { option, _, _ in wrapper.stops.contains(option) }) {
         case .operand(var index):
-            if isArch, !archRunsItsOperand(arguments) { return .undetermined }
+            if wrapper.choosesAnArchitecture, !archRunsItsOperand(arguments, wrapper.options) { return .undetermined }
             var search = search
-            if grammar.operandsBeforeCommand == .one { index += 1 }
-            if grammar.operandsBeforeCommand == .assignments {
+            if wrapper.before == .oneOperand { index += 1 }
+            if wrapper.before == .assignments {
                 while index < arguments.count, arguments[index].contains("=") {
                     if arguments[index].hasPrefix("PATH=") { search.path = String(arguments[index].dropFirst(5)) }
                     index += 1
@@ -317,25 +320,20 @@ enum LaunchedCode: Equatable, Sendable {
             guard let command = located(arguments[index], on: search) else { return .undetermined }
             return started(command, Array(arguments[(index + 1)...]), identify, search: search, depth: depth + 1)
         case .nothing: return alone
-        case .code, .named, .file, .standardInput: return .undetermined
+        case .stopped, .standardInput, .unlisted: return .undetermined
         }
     }
 
     /// Whether arch's options name an architecture (`-arm64`, `-arch arm64`, `-64`) and not
     /// `-h`, which prints the usage and runs nothing, from its manual page.
-    private static func archRunsItsOperand(_ arguments: [String]) -> Bool {
-        let options = wrappers["arch"]?.options ?? [:]
-        var named = false
-        var index = 0
-        while index < arguments.count, arguments[index].hasPrefix("-") {
-            switch arguments[index] {
-            case "-h": return false
-            case "-arch", "-32", "-64", "-i386", "-x86_64", "-x86_64h", "-arm64", "-arm64e": named = true
-            default: break
-            }
-            index += options[arguments[index]] == .value ? 2 : 1
+    private static func archRunsItsOperand(_ arguments: [String], _ options: Options) -> Bool {
+        var (named, asksUsage) = (false, false)
+        _ = scan(arguments, options) { option, _, _ in
+            if option == "-h" { asksUsage = true }
+            if option == "-arch" || archNames.contains(option) { named = true }
+            return false
         }
-        return named
+        return named && !asksUsage
     }
 
     /// What `find` starts: the program its one `-exec`, `-execdir`, `-ok` or `-okdir` runs,
@@ -382,7 +380,7 @@ enum LaunchedCode: Equatable, Sendable {
                     if parts.count == 1 { index += 1 }
                     continue
                 }
-                if parts.count > 1, !openValueLetters.contains(letter) { return .undetermined }
+                if parts.count > 1, openOptions.letters[letter] != .required { return .undetermined }
                 argument = "-\(letter)" + (parts.count > 1 ? parts[1] : "")
             }
             // Letters group, as getopt reads them ("-gR"); one that takes a value takes the rest
@@ -391,7 +389,7 @@ enum LaunchedCode: Equatable, Sendable {
             while let letter = letters.popFirst() {
                 switch letter {
                 case "b", "u", "e", "t", "f", "R", "h": return .undetermined
-                case _ where openValueLetters.contains(letter):
+                case _ where openOptions.letters[letter] == .required:
                     var value: String? = String(letters)
                     if letters.isEmpty {
                         value = index < arguments.count ? arguments[index] : nil
@@ -399,6 +397,8 @@ enum LaunchedCode: Equatable, Sendable {
                     }
                     if letter == "a" { app = value }
                     letters.removeAll()
+                // A letter open does not have: it refuses the line.
+                case _ where openOptions.letters[letter] == nil: return .undetermined
                 default: continue
                 }
             }
@@ -413,52 +413,77 @@ enum LaunchedCode: Equatable, Sendable {
         return started(opened, [], identify, search: search, depth: depth + 1)
     }
 
-    /// open's options from its usage (`open --help`): the letters that take a value, the long
-    /// options and the letters they stand for, and the long options with a value and no letter.
-    private static let openValueLetters: Set<Character> = ["a", "s", "i", "o"]
+    /// open's options from its usage (`open --help`): its letters, the long options and the
+    /// letters they stand for, and the long options with a value and no letter.
+    private static let openOptions = Options("a:b:efFghi:jno:Rs:tu:W")
     private static let openLongOptions: [String: Character] = [
         "fresh": "F", "reveal": "R", "wait-apps": "W", "new": "n", "hide": "j", "background": "g", "header": "h",
         "url": "u", "stdin": "i", "stdout": "o",
     ]
     private static let openLongValues = ["stderr", "env", "arch"]
 
-    private static func interpreted(by name: String, arguments: [String]?, _ grammar: Grammar) -> LaunchedCode {
+    private static func interpreted(by name: String, arguments: [String]?, _ interpreter: Interpreter) -> LaunchedCode {
         guard let arguments else { return .unnamed(interpreter: name) }
-        switch scan(arguments, grammar) {
-        case .file(let path): return scriptFile(path, interpreter: name)
-        case .operand(let index) where grammar.operandIsScript: return scriptFile(arguments[index], interpreter: name)
-        case .code(let next):
-            return .inline(interpreter: name, calls: grammar.codeIsCommands ? calledFile(in: arguments, at: next) : nil)
-        case .operand where grammar.operandIsCode: return .inline(interpreter: name)
-        case .operand, .named: return .unnamed(interpreter: name)
+        var decided: LaunchedCode?
+        let end = scan(arguments, interpreter.options) { option, value, next in
+            switch interpreter.decides[option] {
+            case .code: decided = .inline(interpreter: name, calls: interpreter.codeIsCommands ? calledFile(in: arguments, at: next) : nil)
+            case .named: decided = .unnamed(interpreter: name)
+            case .standardInput: decided = .standardInput(interpreter: name)
+            case .file: decided = value.map { scriptFile($0, interpreter: name) }
+            case nil: return false
+            }
+            return true
+        }
+        switch end {
+        case .stopped where decided != nil: return decided ?? .unnamed(interpreter: name)
+        case .operand(let index):
+            switch interpreter.operand {
+            case .script: return scriptFile(arguments[index], interpreter: name)
+            case .code: return .inline(interpreter: name)
+            case .name: return .unnamed(interpreter: name)
+            }
         case .standardInput: return .standardInput(interpreter: name)
-        case .nothing: return grammar.readsStandardInput ? .standardInput(interpreter: name) : .unnamed(interpreter: name)
+        case .unlisted: return .unnamed(interpreter: name)
+        // With nothing to run, or a file option without its file.
+        case .nothing, .stopped: return interpreter.readsStandardInput ? .standardInput(interpreter: name) : .unnamed(interpreter: name)
         }
     }
 
-    /// What a runtime that is also a program of its own runs (`runtimes`): a script file, code
-    /// in the command line or its standard input, as an interpreter does. Otherwise its own
-    /// code, as any program: for one of its commands, a package's script or a task by name, a
-    /// package or a URL, and with nothing to run. What its arguments would name when they
-    /// cannot be read is not known.
-    private static func hosted(by executable: String, arguments: [String]?, _ grammar: Grammar) -> LaunchedCode {
+    /// What a runtime that is also a program of its own runs (`Kind.runtime`): a script file,
+    /// code in the command line or its standard input, as an interpreter does. Otherwise its
+    /// own code, as any program: for one of its commands, a package's script or a task by
+    /// name, a package or a URL, and with nothing to run. What its arguments would name when
+    /// they cannot be read, or when one is an option its table does not list, is not known.
+    private static func hosted(by executable: String, arguments: [String]?, _ runtime: Runtime) -> LaunchedCode {
         let name = (executable as NSString).lastPathComponent
         guard let arguments else { return .unnamed(interpreter: name) }
-        switch scan(arguments, grammar) {
-        case .code: return .inline(interpreter: name)
+        var decided: LaunchedCode?
+        let end = scan(arguments, runtime.options) { option, value, _ in
+            switch runtime.decides[option] {
+            case .code: decided = .inline(interpreter: name)
+            case .standardInput: decided = .standardInput(interpreter: name)
+            case .file: decided = value.map { scriptFile($0, interpreter: name) }
+            case .named: decided = .program(executable)
+            case nil: return false
+            }
+            return true
+        }
+        switch end {
+        case .stopped: return decided ?? .program(executable)
         case .standardInput: return .standardInput(interpreter: name)
-        case .file(let path): return scriptFile(path, interpreter: name)
+        case .unlisted: return .unnamed(interpreter: name)
         case .operand(let index):
             let word = arguments[index]
-            switch grammar.subcommands[word] {
+            switch runtime.subcommands[word] {
             case .runs:
-                var rest = grammar
+                var rest = runtime
                 rest.subcommands = [:]
                 return hosted(by: executable, arguments: Array(arguments[(index + 1)...]), rest)
             case .code: return .inline(interpreter: name)
-            case nil: return grammar.isScriptFile(word) ? scriptFile(word, interpreter: name) : .program(executable)
+            case nil: return runtime.isScriptFile(word) ? scriptFile(word, interpreter: name) : .program(executable)
             }
-        case .named, .nothing: return .program(executable)
+        case .nothing: return .program(executable)
         }
     }
 
@@ -488,8 +513,8 @@ enum LaunchedCode: Equatable, Sendable {
     /// commands (`-c`, `--cmd`, `+command`), or, in Ex mode, the commands on its standard
     /// input. `startedAs` is the name it was started under, which chooses the mode (`ex`).
     ///
-    /// Options from its manual page. Letters group ("-nS"), and one that takes a value takes
-    /// the next word, but for the few that take it in the same word.
+    /// Options from its manual page (`vimOptions`). Letters group ("-nS"), and one that takes
+    /// a value takes the next word, but for the few that take it in the same word.
     private static func edited(by executable: String, arguments: [String]?, startedAs: String?) -> LaunchedCode {
         let name = (executable as NSString).lastPathComponent
         // What another account's editor was given is not known: it reads as the editor.
@@ -512,7 +537,8 @@ enum LaunchedCode: Equatable, Sendable {
                 if word == "--cmd" { return .inline(interpreter: name) }
                 // What follows these goes to another Vim, a server.
                 if word.hasPrefix("--remote") { return .program(executable) }
-                if vimLongValues.contains(word) { _ = next() }
+                guard let takes = vimOptions.words[word] else { return .unnamed(interpreter: name) }
+                if takes == .required { _ = next() }
             } else if word.hasPrefix("-"), word.count > 1 {
                 var letters = word.dropFirst()
                 while let letter = letters.popFirst() {
@@ -523,17 +549,21 @@ enum LaunchedCode: Equatable, Sendable {
                     case "s" where !isExMode: return file()
                     case "e", "E": isExMode = true
                     case "v": isExMode = false
-                    case "i", "T", "u", "U", "W": _ = next()
                     case "t", "q":
                         if letters.isEmpty { _ = next() }
                         letters.removeAll()
                     case "w":
                         if letters.first?.isNumber != true { _ = next() }
                         letters.removeAll()
-                    // "-o2", "-V9file", "-nb:host".
-                    case "o", "O", "p", "V": letters.removeAll()
                     case "n" where letters.first == "b": letters.removeAll()
-                    default: break
+                    default:
+                        switch vimOptions.letters[letter] {
+                        case .required: _ = next()
+                        // "-o2", "-V9file".
+                        case .attached: letters.removeAll()
+                        case nil: return .unnamed(interpreter: name)
+                        default: break
+                        }
                     }
                 }
             }
@@ -541,15 +571,15 @@ enum LaunchedCode: Equatable, Sendable {
         return isExMode ? .standardInput(interpreter: name) : .program(executable)
     }
 
-    /// Vim's long options that take a value, in the next word.
-    private static let vimLongValues: Set<String> = [
-        "--startuptime", "--log", "--servername", "--socketid", "--windowid", "--gui-dialog-file", "--clientserver", "--role",
-    ]
+    /// Vim's options but those `edited` reads by name, from its manual page.
+    private static let vimOptions = Options(
+        "AbCdDfFgHhi:lLmMnNo::O::p::rRsT:u:U:V::W:xXyYZ?",
+        words: """
+                --clean --echo-wid --help --literal --nofork --noplugin --not-a-term --ttyfail --version --serverlist
+                --startuptime: --log: --servername: --socketid: --windowid: --gui-dialog-file: --clientserver: --role:
+                """)
 
     // MARK: - Swift
-
-    /// Apple's Swift tools, by signing identifier, and the stubs `/usr/bin/swift` and `swiftc`.
-    private static let swiftTools: Set<String> = ["swift-frontend", "swift-driver", "swift", "swiftc"]
 
     /// The script a Swift tool named `name` runs, nil when the command line names none. The
     /// frontend runs one in immediate mode, `-interpret` anywhere in its line or passed on to
@@ -564,28 +594,73 @@ enum LaunchedCode: Equatable, Sendable {
         if isDriver, let first = arguments.first, !first.hasPrefix("-"), !first.contains("."), !first.contains("/") {
             return .unnamed(interpreter: name)
         }
-        switch scan(arguments, swiftOptions) {
+        switch scan(arguments, swiftOptions, each: { option, _, _ in option == "-e" }) {
         case .operand(let index): return scriptFile(arguments[index], interpreter: name)
         case .standardInput: return .standardInput(interpreter: name)
-        case .code: return .inline(interpreter: name)
-        case .named, .file, .nothing: return .unnamed(interpreter: name)
+        case .stopped: return .inline(interpreter: name)
+        case .unlisted, .nothing: return .unnamed(interpreter: name)
         }
     }
 
-    /// "python3.14", "perl5.34" and "node25" are their interpreters too, and so is the
-    /// "Python" in a Python framework's app.
-    private static func grammar(of name: String, in table: [String: Grammar]) -> Grammar? {
-        let name = name.lowercased()
-        return table[name] ?? table[String(name.reversed().drop { $0.isNumber || $0 == "." }.reversed())]
+    /// The swift driver's options, and the frontend's before a script it runs, from
+    /// `swift --help` and the line the driver gives the frontend.
+    private static let swiftOptions = Options(
+        words: """
+                -e: -D: -F: -I: -L: -j: -l: -module-name: -sdk: -target: -Xcc: -Xlinker: -Xfrontend: -Xllvm: -swift-version:
+                -enable-upcoming-feature: -enable-experimental-feature: -plugin-path: -load-plugin-library:
+                -load-plugin-executable: -load-resolved-plugin: -external-plugin-path: -in-process-plugin-server-path:
+                -cas-plugin-path: -resource-dir: -module-cache-path: -framework: -working-directory: -strict-concurrency:
+                -frontend -interpret -g -gnone -v -O -Onone -Ounchecked -Osize -suppress-warnings -warnings-as-errors
+                -parse-as-library -enable-bare-slash-regex -enable-testing -color-diagnostics -no-color-diagnostics
+                -enable-objc-interop -stack-check -static-stdlib -disable-implicit-concurrency-module-import
+                -disable-implicit-string-processing-module-import -wmo -whole-module-optimization -typecheck -parse -c -o:
+                -emit-module -emit-object -emit-executable -emit-library -emit-sil -emit-ir -emit-assembly -static
+                -D* -j* -I/* -L/* -F/*
+                """,
+        isGrouped: false)
+
+    // MARK: - Programs
+
+    /// What a program is to a command line that runs it.
+    private enum Kind {
+        /// The code is a script file, inline, or standard input, never its own.
+        case interpreter(Interpreter)
+        /// An interpreter only in a command line: a job run through java runs its jar, not
+        /// Apple's `/usr/bin/java`. A running JVM keeps its own name and signer, as a program
+        /// rather than a script.
+        case launcher(Interpreter)
+        /// A runtime that is also a program of its own: given a script file it runs it as an
+        /// interpreter does, and given one of its commands it runs its own code (`hosted`). A
+        /// running one whose line starts with a title (`isTitle`) reads as the program.
+        case runtime(Runtime)
+        /// It runs the command in its operands, by replacing itself with it or starting it as
+        /// a child.
+        case wrapper(Wrapper)
+        /// Apple's Swift tools, by signing identifier, and the stubs `/usr/bin/swift` and
+        /// `swiftc` (`swift`).
+        case swift
+        /// An editor that runs the Vim script it is given (`edited`).
+        case vim
+        /// It starts the app it names (`opened`).
+        case open
+        /// It runs the program after its `-exec` (`found`).
+        case find
+        /// It adds words from its standard input to the command it runs, which is then not
+        /// the one in its line.
+        case xargs
     }
 
-    // MARK: - Options
+    /// The kind of the program an identity names, nil for one that runs only its own code.
+    /// "python3.14", "perl5.34" and "node25" are their interpreters too, and so is the
+    /// "Python" in a Python framework's app.
+    private static func kind(of name: String) -> Kind? {
+        let name = name.lowercased()
+        return programs[name] ?? programs[String(name.reversed().drop { $0.isNumber || $0 == "." }.reversed())]
+    }
 
-    private enum Takes {
-        /// What runs is not the operand as given: code in the command line (inline, a command
-        /// in the option's value), the operands run by a shell or a session (`sudo -s`,
-        /// `screen -X`), a program found where the option says (`env -P`, `sudo -R`), or
-        /// nothing, where the option only asks about the command (`sudo -l`).
+    /// What an interpreter's option says of the code it runs.
+    private enum Decides {
+        /// The command line holds the code (`-c`, `-e`).
         case code
         /// What runs is a module, a package's script or a server the option asks for, by name:
         /// code the command line does not hold.
@@ -593,281 +668,498 @@ enum LaunchedCode: Equatable, Sendable {
         case standardInput
         /// The option's value is the file the code is in.
         case file
-        /// The option takes a value, in the same word or the next.
-        case value
-        /// The option takes a value in the same word, or in the next when that is not an
-        /// option (`deno --lock`).
-        case valueIfNotAnOption
-        /// The option takes a value only in the same word ("-i.bak"), if at all.
-        case attachedValue
-        /// The option takes octal digits in the same word ("-l012"), and the letters after
-        /// them are options again ("-lne").
-        case octal
-        /// As `octal`, or "x" and hexadecimal digits ("-0777", "-0x1F").
-        case octalOrHex
     }
 
-    private enum OperandsBeforeCommand { case none, one, assignments }
-
-    /// A runtime's first operand that is not what runs.
-    private enum Subcommand {
-        /// What runs is named after it, as without it (`deno run`, `dotnet exec`).
-        case runs
-        /// The words after it hold the code (`deno eval`).
-        case code
-    }
-
-    private struct Grammar {
-        var options: [String: Takes]
-        /// Single letters group into one word ("-ec").
-        var grouped = true
-        /// A word that starts with "+" is options turned off ("+o posix"), as in shells.
-        /// Elsewhere it is a file name.
-        var plusOptions = false
-        /// The first operand is a script file, not code (awk) or a class (java).
-        var operandIsScript = true
-        /// The first operand is the code itself (awk).
-        var operandIsCode = false
+    private struct Interpreter {
+        var options: Options
+        var decides: [String: Decides]
+        /// What the first operand is: a script file, the code itself (awk), or the name of
+        /// what runs, a class (java) or a target (make).
+        var operand = Operand.script
         /// Without code named, the interpreter reads standard input; make reads the makefile
         /// in its working directory.
         var readsStandardInput = true
         /// The code the command line holds is a shell's commands, whose first word can name a
         /// file to run.
         var codeIsCommands = false
-        /// A runtime's subcommands that run a script file or code.
-        var subcommands: [String: Subcommand] = [:]
-        /// Whether a runtime's first operand is a script file, and not one of its commands, a
-        /// name or a URL.
-        var isScriptFile: @Sendable (String) -> Bool = { _ in true }
         /// A running process of this interpreter whose line starts with a title (`isTitle`)
         /// reads as the program, as every runtime's does.
         var isProgramUnderATitle = false
-        /// What comes before the command a wrapper runs: `script`'s transcript file, `login`'s
-        /// user, `env`'s assignments.
-        var operandsBeforeCommand = OperandsBeforeCommand.none
-        /// A wrapper that, given no command, runs only its own code: it holds an assertion,
-        /// prints the environment or the architecture, or its usage. The others start a shell
-        /// the command line does not name (`script`, `login`, `screen`).
+
+        enum Operand { case script, code, name }
+    }
+
+    private struct Runtime {
+        var options: Options
+        var decides: [String: Decides]
+        /// The first operands that are not what runs.
+        var subcommands: [String: Subcommand]
+        /// Whether the first operand is a script file, and not one of the runtime's commands,
+        /// a name or a URL.
+        var isScriptFile: @Sendable (String) -> Bool
+
+        enum Subcommand {
+            /// What runs is named after it, as without it (`deno run`, `dotnet exec`).
+            case runs
+            /// The words after it hold the code (`deno eval`).
+            case code
+        }
+    }
+
+    private struct Wrapper {
+        var options: Options
+        /// The options with which the command is not followed: what runs is not the operand
+        /// as given. A command in the option's value, the operands run by a shell or a session
+        /// (`sudo -s`, `screen -X`), a program found where the option says (`env -P`,
+        /// `sudo -R`), or nothing, where the option only asks about the command (`sudo -l`).
+        var stops: Set<String> = []
+        /// What comes before the command: `script`'s transcript file, `login`'s user, `env`'s
+        /// assignments.
+        var before = Before.nothing
+        /// Given no command, the wrapper runs only its own code: it holds an assertion, prints
+        /// the environment or the architecture, or its usage. The others start a shell the
+        /// command line does not name (`script`, `login`, `screen`).
         var runsItselfWithoutCommand = false
+        /// arch: it runs its operand only under its own file name, and when the command line
+        /// names an architecture (`archRunsItsOperand`).
+        var choosesAnArchitecture = false
+
+        enum Before { case nothing, oneOperand, assignments }
     }
 
-    private enum Found {
-        /// Code in the command line, with the index of the word after the option's.
-        case code(next: Int)
-        case named, standardInput, file(String), operand(Int), nothing
+    // MARK: - Options
+
+    /// The options a program takes, written as its getopt(3) string: each letter, followed by
+    /// ":" when it takes a value, in the rest of its word or in the next word, or by "::"
+    /// when it takes one only in the rest of its word. `words` are the options that are a
+    /// whole word, separated by spaces: long options, and the options of a program whose
+    /// letters do not group. Each has the same marks, its value after "=" or in the next word;
+    /// one that ends in "*" stands for every option that starts so and is whole in its word
+    /// ("-Dname=value").
+    ///
+    /// From each program's manual page, usage or source, as its table says. An option no
+    /// table lists is not known to take a value, or to leave what runs as it is: a command
+    /// line is not read past one (`End.unlisted`).
+    private struct Options {
+        enum Value {
+            case none
+            /// In the rest of the word, or after "=", else the next word.
+            case required
+            /// Only in the rest of the word, or after "=".
+            case attached
+            /// As `attached`, else the next word when that is not an option (`deno --lock`).
+            case nextUnlessAnOption
+            /// Octal digits in the same word ("-l012"), and the letters after them are options
+            /// again ("-lne").
+            case octal
+            /// As `octal`, or "x" and hexadecimal digits ("-0777", "-0x1F").
+            case octalOrHex
+        }
+
+        var letters: [Character: Value] = [:]
+        var words: [String: Value] = [:]
+        var prefixes: [String] = []
+        /// A word that starts with "+" is options turned off ("+o posix"), as in shells.
+        /// Elsewhere it is a file name.
+        var plusOptions = false
+        /// Any long option that holds its value ("--useJIT=false") is one, listed or not.
+        var anyWithValue = false
+
+        /// `special` gives the options whose value no mark says, by name ("-l", "--lock").
+        /// A program whose letters do not group (`isGrouped` false) has them in `words`.
+        init(_ letters: String = "", words: String = "", special: [String: Value] = [:], plusOptions: Bool = false,
+             anyWithValue: Bool = false, isGrouped: Bool = true) {
+            precondition(isGrouped || letters.isEmpty)
+            var rest = Substring(letters)
+            // A leading "+" has getopt stop at the first operand, as every reading here does.
+            if rest.hasPrefix("+") { rest.removeFirst() }
+            while let letter = rest.popFirst() {
+                let colons = rest.prefix { $0 == ":" }.count
+                rest.removeFirst(colons)
+                self.letters[letter] = colons == 0 ? Value.none : colons == 1 ? .required : .attached
+            }
+            for var word in words.split(whereSeparator: \.isWhitespace) {
+                if word.hasSuffix("*") {
+                    prefixes.append(String(word.dropLast()))
+                    continue
+                }
+                let takes: Value = word.hasSuffix("::") ? .attached : word.hasSuffix(":") ? .required : .none
+                while word.hasSuffix(":") { word.removeLast() }
+                self.words[String(word)] = takes
+            }
+            for (option, takes) in special {
+                if self.words[option] != nil || option.count != 2 { self.words[option] = takes } else { self.letters[option.last!] = takes }
+            }
+            self.plusOptions = plusOptions
+            self.anyWithValue = anyWithValue
+        }
+
+        /// The whole-word option `argument` is, with the value it holds after "=".
+        func word(_ argument: String) -> (name: String, takes: Value, attached: Substring?)? {
+            if let takes = words[argument] { return (argument, takes, nil) }
+            if let equals = argument.firstIndex(of: "=") {
+                let name = String(argument[..<equals])
+                let value = argument[argument.index(after: equals)...]
+                if let takes = words[name] { return (name, takes, value) }
+                if anyWithValue, name.hasPrefix("--") { return (name, .attached, value) }
+            }
+            if let prefix = prefixes.first(where: { argument.hasPrefix($0) }) { return (prefix, .none, nil) }
+            return nil
+        }
     }
 
-    /// The first option that decides what runs, else the first operand.
-    private static func scan(_ arguments: [String], _ grammar: Grammar) -> Found {
-        var operand: Int?
+    /// Where the options of a command line end.
+    private enum End {
+        /// At the first operand, the word at this index.
+        case operand(Int)
+        /// At "-", which stands for the standard input.
+        case standardInput
+        /// At an option the table does not list.
+        case unlisted
+        /// With the command line.
+        case nothing
+        /// Where the caller stopped, at an option that decides.
+        case stopped
+    }
+
+    /// Reads the options before the first operand. `each` is given every option by its name
+    /// ("-c", "--eval"), the value it takes if the line has it, and the index of the word
+    /// after the two; it returns true to stop there.
+    private static func scan(_ arguments: [String], _ options: Options, each: (_ option: String, _ value: String?, _ next: Int) -> Bool) -> End {
         var index = 0
-        func value(attached: Substring?) -> String? {
-            if let attached { return String(attached) }
+        func value(_ takes: Options.Value, attached: Substring?) -> String? {
+            if let attached { return takes == .none ? nil : String(attached) }
+            switch takes {
+            case .required: break
+            case .nextUnlessAnOption: if index < arguments.count, arguments[index].hasPrefix("-") { return nil }
+            case .none, .attached, .octal, .octalOrHex: return nil
+            }
             guard index < arguments.count else { return nil }
             index += 1
             return arguments[index - 1]
         }
-        func taking(_ takes: Takes, attached: Substring?) -> Found? {
-            switch takes {
-            case .code: return .code(next: index)
-            case .named: return .named
-            case .standardInput: return .standardInput
-            case .file: return value(attached: attached).map(Found.file) ?? Found.nothing
-            case .value: _ = value(attached: attached); return nil
-            case .valueIfNotAnOption:
-                if attached == nil, index < arguments.count, !arguments[index].hasPrefix("-") { index += 1 }
-                return nil
-            case .attachedValue, .octal, .octalOrHex: return nil
-            }
-        }
         while index < arguments.count {
             let argument = arguments[index]
             index += 1
-            if argument == "--" {
-                if index < arguments.count { operand = index }
-                break
-            }
+            if argument == "--" { return index < arguments.count ? .operand(index) : .nothing }
             if argument == "-" { return .standardInput }
-            let isOption = argument.count > 1 && (argument.hasPrefix("-") || (grammar.plusOptions && argument.hasPrefix("+")))
-            guard isOption else {
-                operand = index - 1
-                break
-            }
-            if argument.hasPrefix("--") || !grammar.grouped {
-                let parts = argument.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-                guard let takes = grammar.options[String(parts[0])] else { continue }
-                if let found = taking(takes, attached: parts.count > 1 ? parts[1] : nil) { return found }
+            let isPlus = options.plusOptions && argument.hasPrefix("+")
+            guard argument.count > 1, argument.hasPrefix("-") || isPlus else { return .operand(index - 1) }
+            if !isPlus, let word = options.word(argument) {
+                if each(word.name, value(word.takes, attached: word.attached), index) { return .stopped }
                 continue
             }
+            guard !argument.hasPrefix("--") else { return .unlisted }
             var letters = argument.dropFirst()
             while let letter = letters.popFirst() {
-                guard let takes = grammar.options["-\(letter)"] else { continue }
-                if takes == .octal || takes == .octalOrHex {
-                    letters = takes == .octalOrHex && letters.first == "x"
-                        ? letters.dropFirst().drop(while: \.isHexDigit)
-                        : letters.drop { ("0"..."7").contains($0) }
-                    continue
+                guard let takes = options.letters[letter] else { return .unlisted }
+                switch takes {
+                case .octal: letters = letters.drop { ("0"..."7").contains($0) }
+                case .octalOrHex:
+                    letters = letters.first == "x" ? letters.dropFirst().drop(while: \.isHexDigit) : letters.drop { ("0"..."7").contains($0) }
+                case .none:
+                    if each("-\(letter)", nil, index) { return .stopped }
+                case .required, .attached, .nextUnlessAnOption:
+                    let taken = value(takes, attached: letters.isEmpty ? nil : letters)
+                    if each("-\(letter)", taken, index) { return .stopped }
+                    letters.removeAll()
                 }
-                if let found = taking(takes, attached: letters.isEmpty ? nil : letters) { return found }
-                if takes == .value || takes == .attachedValue { break }
             }
         }
-        return operand.map(Found.operand) ?? Found.nothing
+        return .nothing
     }
 
-    /// bash's `-O` takes a shell option; zsh's is a flag of its own (CORRECT_ALL).
-    private static let bash = Grammar(options: [
-        "-c": .code, "-s": .standardInput, "-o": .value, "-O": .value, "--rcfile": .value, "--init-file": .value,
-    ], plusOptions: true, codeIsCommands: true)
-    private static let zsh = Grammar(
-        options: ["-c": .code, "-s": .standardInput, "-o": .value, "--emulate": .value], plusOptions: true, codeIsCommands: true)
-    private static let shell = Grammar(options: ["-c": .code, "-s": .standardInput, "-o": .value], plusOptions: true, codeIsCommands: true)
-    /// The swift driver's options, and the frontend's around a script it runs.
-    private static let swiftOptions = Grammar(options: [
-        "-e": .code, "-D": .value, "-F": .value, "-I": .value, "-L": .value, "-j": .value,
-        "-module-name": .value, "-sdk": .value, "-target": .value, "-Xcc": .value, "-Xlinker": .value,
-        "-Xfrontend": .value, "-swift-version": .value, "-enable-upcoming-feature": .value,
-        "-plugin-path": .value, "-load-plugin-library": .value, "-load-plugin-executable": .value,
-        "-load-resolved-plugin": .value, "-external-plugin-path": .value, "-in-process-plugin-server-path": .value,
-        "-cas-plugin-path": .value,
-    ], grouped: false)
+    // MARK: - Tables
 
-    /// Interpreters: the code is a script file, inline, or standard input, never their own.
-    private static let interpreters: [String: Grammar] = [
-        "sh": bash, "bash": bash, "zsh": zsh, "ksh": shell, "csh": shell, "tcsh": shell, "dash": shell,
-        "python": Grammar(options: ["-c": .code, "-m": .named, "-W": .value, "-X": .value, "--check-hash-based-pycs": .value]),
-        "perl": Grammar(options: [
-            "-e": .code, "-E": .code, "-I": .value, "-M": .value, "-m": .value,
-            "-i": .attachedValue, "-l": .octal, "-0": .octalOrHex, "-C": .attachedValue,
-            "-d": .attachedValue, "-D": .attachedValue, "-x": .attachedValue, "-V": .attachedValue,
-        ]),
-        "ruby": Grammar(options: [
-            "-e": .code, "-I": .value, "-r": .value, "-C": .value, "-E": .value,
-            "-x": .attachedValue, "-0": .attachedValue, "-K": .attachedValue, "-T": .attachedValue,
-            "-W": .attachedValue, "-F": .attachedValue,
-            "--encoding": .value, "--external-encoding": .value, "--internal-encoding": .value,
-            "--enable": .value, "--disable": .value, "--dump": .value,
-        ]),
-        "php": Grammar(options: [
-            "-r": .code, "-R": .code, "-B": .code, "-E": .code, "-S": .named, "-f": .file, "-F": .file,
-            "-c": .value, "-d": .value, "-z": .value, "-t": .value,
-        ]),
-        "node": Grammar(options: [
-            "-e": .code, "--eval": .code, "-p": .code, "--print": .code, "-pe": .code, "--run": .named,
-            "-r": .value, "--require": .value, "--import": .value, "--loader": .value, "--experimental-loader": .value,
-            "-C": .value, "--conditions": .value, "--input-type": .value, "--title": .value, "--env-file": .value,
-        ], grouped: false),
-        "osascript": Grammar(options: ["-e": .code, "-l": .value, "-s": .value]),
-        // Options from `jsc --help`. One of its VM's holds its value ("--useJIT=false").
-        "jsc": Grammar(options: ["-e": .code, "-f": .file, "-p": .value, "--strict-file": .file, "--module-file": .file], grouped: false),
-        "tclsh": Grammar(options: ["-encoding": .value], grouped: false),
-        "wish": Grammar(options: [
-            "-encoding": .value, "-colormap": .value, "-display": .value, "-geometry": .value,
-            "-name": .value, "-use": .value, "-visual": .value,
-        ], grouped: false),
-        "make": Grammar(options: [
-            "-f": .file, "--file": .file, "--makefile": .file, "-C": .value, "--directory": .value,
-            "-I": .value, "--include-dir": .value, "-o": .value, "--old-file": .value, "-W": .value, "--what-if": .value,
-        ], operandIsScript: false, readsStandardInput: false),
-        "expect": Grammar(options: ["-c": .code, "-f": .file, "-b": .file, "-D": .value], grouped: false),
-        "awk": Grammar(options: ["-f": .file, "-v": .value, "-F": .value], operandIsScript: false, operandIsCode: true),
+    private static let shellDecides: [String: Decides] = ["-c": .code, "-s": .standardInput]
+
+    /// bash's letters are those of its `set`, and its own; `-O` takes a shell option.
+    private static let bash = Interpreter(
+        options: Options(
+            "abefhkmnptuvxBCEHPTcilrsDo:O:",
+            words: """
+                --debugger --dump-po-strings --dump-strings --help --init-file: --rcfile: --login --noediting --noprofile
+                --norc --posix --restricted --verbose --version
+                """,
+            plusOptions: true),
+        decides: shellDecides, codeIsCommands: true)
+
+    /// Every letter is one of zsh's options (zshoptions, "Single letter options"; `-O` is a
+    /// flag of its own, CORRECT_ALL), and every long option the name of one.
+    private static let zsh = Interpreter(
+        options: Options(
+            "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghiklmnprstuvwxyo:", words: "--emulate: --help --version --*",
+            plusOptions: true),
+        decides: shellDecides, codeIsCommands: true)
+
+    /// Every program a command line is read by, under the name its identity gives. Each one's
+    /// options are from its manual page, unless its entry says where else.
+    private static let programs: [String: Kind] = [
+        "sh": .interpreter(bash), "bash": .interpreter(bash), "zsh": .interpreter(zsh),
+        "ksh": .interpreter(Interpreter(
+            options: Options("abcefhikmnprstuvxBCDPo:R:", plusOptions: true), decides: shellDecides, codeIsCommands: true)),
+        "csh": .interpreter(tcsh), "tcsh": .interpreter(tcsh),
+        "dash": .interpreter(Interpreter(
+            options: Options("aCefnuvxIimqVEbclso:", plusOptions: true), decides: shellDecides, codeIsCommands: true)),
+        // Letters from CPython's getopt string (`Python/getopt.c`).
+        "python": .interpreter(Interpreter(
+            options: Options(
+                "bBc:dEhiIJm:OPqRsStuvVW:xX:?", words: "--check-hash-based-pycs: --help --help-all --help-env --help-xoptions --version"),
+            decides: ["-c": .code, "-m": .named])),
+        "perl": .interpreter(Interpreter(
+            options: Options("acC::d::D::e:E:fF::ghi::I:m:M:npsStTuUvV::wWx::X", special: ["-l": .octal, "-0": .octalOrHex]),
+            decides: ["-e": .code, "-E": .code])),
+        "ruby": .interpreter(Interpreter(
+            options: Options(
+                "0::aC:cde:E:F::hi::I:K::lnpr:sST::UvwW::x::y",
+                words: """
+                --copyright --debug --verbose --version --help --yydebug --jit --yjit --rjit --mjit --encoding:
+                --external-encoding: --internal-encoding: --enable: --disable: --dump: --backtrace-limit: --parser:
+                --crash-report: --enable-* --disable-* --jit-* --yjit-* --rjit-* --mjit-*
+                """),
+            decides: ["-e": .code])),
+        // Options from `php --help`.
+        "php": .interpreter(Interpreter(
+            options: Options("ac:nd:ef:hilmr:B:R:F:E:HS:t:svwz:qC", words: "--ini --rf: --rc: --re: --rz: --ri: --help --version"),
+            decides: ["-r": .code, "-R": .code, "-B": .code, "-E": .code, "-S": .named, "-f": .file, "-F": .file])),
+        // Options from `node --help` (26), where a boolean has a `--no-` form too, with the
+        // options of V8 its documentation names, which hold their values, and the ones with
+        // a value that earlier releases had.
+        "node": .interpreter(Interpreter(
+            options: Options(
+                words: """
+                --abort-on-uncaught-exception --addons --allow-addons --allow-child-process --allow-ffi --allow-fs-read:
+                --allow-fs-vfs --allow-fs-write: --allow-inspector --allow-net --allow-openssl-store --allow-wasi
+                --allow-worker --async-context-frame --bench --bench-isolation: --bench-name-pattern: --bench-reporter:
+                --bench-reporter-destination: --bench-samples: --bench-warmup: --build-sea: --build-snapshot
+                --build-snapshot-config: --check --completion-bash --conditions: --config-file: --cpu-prof
+                --cpu-prof-dir: --cpu-prof-interval: --cpu-prof-name: --debug-port: --deprecation --diagnostic-dir:
+                --disable-proto: --disable-sigusr1 --disable-warning: --disable-wasm-trap-handler
+                --disallow-code-generation-from-strings --dns-result-order: --enable-etw-stack-walking --enable-fips
+                --enable-fips-indicator-events --enable-network-family-autoselection --enable-source-maps --entry-url
+                --env-file: --env-file-if-exists: --eval: --experimental-addon-modules --experimental-bench
+                --experimental-config-file: --experimental-default-config-file: --experimental-detect-module
+                --experimental-eventsource --experimental-ffi --experimental-global-navigator
+                --experimental-import-meta-resolve --experimental-import-text --experimental-inspector-network-resource
+                --experimental-loader: --experimental-network-inspection --experimental-package-map:
+                --experimental-print-required-tla --experimental-repl-await --experimental-require-module
+                --experimental-sea-config: --experimental-sqlite --experimental-storage-inspection
+                --experimental-stream-iter --experimental-strip-types --experimental-test-coverage
+                --experimental-test-isolation: --experimental-test-module-mocks --experimental-test-tag-filter:
+                --experimental-vfs --experimental-vm-modules --experimental-web-worker --experimental-websocket
+                --experimental-webstorage --experimental-worker-inspection --expose-gc --extra-info-on-fatal-exception
+                --force-async-hooks-checks --force-context-aware --force-fips::
+                --force-node-api-uncaught-exceptions-policy --frozen-intrinsics --global-search-paths --heap-prof
+                --heap-prof-dir: --heap-prof-interval: --heap-prof-name: --heapsnapshot-near-heap-limit:
+                --heapsnapshot-signal: --help --icu-data-dir: --import: --input-type: --insecure-http-parser --inspect::
+                --inspect-brk:: --inspect-port: --inspect-publish-uid: --inspect-wait:: --interactive
+                --interpreted-frames-native-stack --jitless --loader: --localstorage-file: --max-http-header-size:
+                --max-old-space-size-percentage: --network-family-autoselection
+                --network-family-autoselection-attempt-timeout: --node-memory-debug --node-snapshot --openssl-config:
+                --openssl-legacy-provider --openssl-shared-config --pending-deprecation --permission --permission-audit
+                --preserve-symlinks --preserve-symlinks-main --print: --process-timeout: --prof --prof-process
+                --redirect-warnings: --report-compact --report-dir: --report-directory: --report-exclude-env
+                --report-exclude-network --report-filename: --report-on-fatalerror --report-on-process-timeout
+                --report-on-signal --report-signal: --report-uncaught-exception --require: --require-module --run:
+                --secure-heap: --secure-heap-min: --snapshot-blob: --strip-types --test --test-concurrency:
+                --test-coverage-branches: --test-coverage-exclude: --test-coverage-functions:
+                --test-coverage-include-all --test-coverage-include: --test-coverage-lines: --test-force-exit
+                --test-global-setup: --test-isolation: --test-name-pattern: --test-only --test-random-seed:
+                --test-randomize --test-reporter: --test-reporter-destination: --test-rerun-failures: --test-shard:
+                --test-skip-pattern: --test-timeout: --test-update-snapshots --throw-deprecation --title:
+                --tls-cipher-list: --tls-keylog: --tls-max-v1.2 --tls-max-v1.3 --tls-min-v1.0 --tls-min-v1.1
+                --tls-min-v1.2 --tls-min-v1.3 --trace-deprecation --trace-env --trace-env-js-stack
+                --trace-env-native-stack --trace-event-categories: --trace-event-file-pattern: --trace-exit
+                --trace-promises --trace-require-module: --trace-sigint --trace-sync-io --trace-tls --trace-uncaught
+                --trace-warnings --track-heap-objects --unhandled-rejections: --use-bundled-ca --use-env-proxy
+                --use-largepages: --use-openssl-ca --use-system-ca --v8-options --v8-pool-size: --version --vfs-load:
+                --warnings --watch --watch-kill-signal: --watch-path: --watch-preserve-output --webstorage
+                --worker-snapshot --zero-fill-buffers -C: -c -e: -h -i -p: -pe: -r: -v --no-*
+                --max-old-space-size:: --max-semi-space-size:: --stack-size:: --stack-trace-limit:: --perf-basic-prof
+                --perf-basic-prof-only-functions --perf-prof --perf-prof-unwinding-info --harmony*
+                --experimental-default-type: --experimental-specifier-resolution: --es-module-specifier-resolution:
+                --experimental-policy: --policy-integrity: --experimental-permission --experimental-modules
+                --experimental-json-modules --experimental-wasm-modules --experimental-fetch --experimental-global-webcrypto
+                --experimental-global-customevent --experimental-network-imports --experimental-top-level-await
+                --experimental-shadow-realm --experimental-transform-types --experimental-test-snapshots
+                --experimental-wasi-unstable-preview1 --experimental-worker --experimental-report --experimental-watch
+                """,
+                isGrouped: false),
+            decides: ["-e": .code, "--eval": .code, "-p": .code, "--print": .code, "-pe": .code, "--run": .named])),
+        "osascript": .interpreter(Interpreter(options: Options("l:is:e:"), decides: ["-e": .code])),
+        // Options from `jsc --help`. Any other with a value is one of its VM's ("--useJIT=false").
+        "jsc": .interpreter(Interpreter(
+            options: Options(
+                words: """
+                -d -s -e: -f: -h --help -i -m -p: -x --signal-expected --sample --test262-async --strict-file::
+                --module-file:: --exception:: --ignoreUncaughtExceptions --watchdog-exception-ok --dumpException --footprint
+                --options --dumpOptions --crash-vm:: --destroy-vm --can-block-is-false --singleStringSubArgList::
+                --wasm-debugger::
+                """,
+                anyWithValue: true, isGrouped: false),
+            decides: ["-e": .code, "-f": .file, "--strict-file": .file, "--module-file": .file])),
+        "tclsh": .interpreter(Interpreter(options: Options(words: "-encoding:", isGrouped: false), decides: [:])),
+        "wish": .interpreter(Interpreter(
+            options: Options(words: "-encoding: -colormap: -display: -geometry: -name: -sync -use: -visual:", isGrouped: false),
+            decides: [:])),
+        // `-j` and `-l` take a number in the next word, when it is there.
+        "make": .interpreter(Interpreter(
+            options: Options(
+                "bBC:deEf:hiI:j::kl::LmnNo:pqrRsStvwW:",
+                words: """
+                --always-make --directory: --debug:: --environment-overrides --file: --makefile: --ignore-errors
+                --include-dir: --jobs:: --keep-going --load-average:: --max-load:: --check-symlink-times --just-print
+                --dry-run --recon --old-file: --assume-old: --print-data-base --question --no-builtin-rules
+                --no-builtin-variables --silent --quiet --no-keep-going --stop --touch --version --print-directory
+                --no-print-directory --what-if: --new-file: --assume-new: --warn-undefined-variables --help
+                """,
+                special: ["-j": .nextUnlessAnOption, "-l": .nextUnlessAnOption]),
+            decides: ["-f": .file, "--file": .file, "--makefile": .file], operand: .name, readsStandardInput: false)),
+        "expect": .interpreter(Interpreter(options: Options("b:c:dD:f:inNv"), decides: ["-c": .code, "-f": .file, "-b": .file])),
+        "awk": .interpreter(Interpreter(
+            options: Options("f:F:v:d::", words: "-safe -version --version --csv"), decides: ["-f": .file], operand: .code)),
         // After `-e` code, lua also runs a script the line names: read as the code alone.
-        "lua": Grammar(options: ["-e": .code, "-l": .value], isProgramUnderATitle: true),
-    ]
+        "lua": .interpreter(Interpreter(options: Options("e:il:vEW"), decides: ["-e": .code], isProgramUnderATitle: true)),
 
-    /// Runtimes that are also programs of their own: given a script file they run it as an
-    /// interpreter does, and given one of their commands they run their own code (`hosted`).
-    /// A running one whose line starts with a title (`isTitle`) reads as the program.
-    private static let runtimes: [String: Grammar] = [
+        "java": .launcher(Interpreter(
+            options: Options(
+                words: """
+                -jar: -cp: -classpath: --class-path: -p: --module-path: --upgrade-module-path: --add-modules:
+                --enable-native-access: --limit-modules: --source: -m: --module: -d: --describe-module: --add-reads:
+                --add-exports: --add-opens: --patch-module: --finalization: --illegal-native-access:
+                --sun-misc-unsafe-memory-access: -version -showversion --version --show-version
+                --show-module-resolution -? -h -help --help -X --help-extra --dry-run --validate-modules --list-modules
+                --enable-preview -ea -da -esa -dsa -enableassertions -disableassertions -enablesystemassertions
+                -disablesystemassertions -verbose -server -client -D* -X* -ea:* -da:* -enableassertions:*
+                -disableassertions:* -agentlib:* -agentpath:* -javaagent:* -splash:* -verbose:*
+                """,
+                isGrouped: false),
+            decides: ["-jar": .file, "-m": .named, "--module": .named], operand: .name)),
+
         // Options from Bun's own declarations (`src/runtime/cli/Arguments.rs`); one whose value
         // is optional takes it only after "=". Bun runs an absolute path or one that starts with
         // "./" as a file, and a name with a source file's extension too; after `run`, a script
         // of that name in package.json would run first, which the line does not show.
-        "bun": Grammar(options: [
-            "-e": .code, "--eval": .code, "-p": .code, "--print": .code, "--aot-program-file": .file, "-c": .attachedValue,
-            "--env-file": .value, "--cwd": .value, "--main-fields": .value, "--extension-order": .value,
-            "--tsconfig-override": .value, "-d": .value, "--define": .value, "--drop": .value, "--feature": .value,
-            "-l": .value, "--loader": .value, "--jsx-factory": .value, "--jsx-fragment": .value, "--jsx-import-source": .value,
-            "--jsx-runtime": .value, "--watch-kill-signal": .value, "-r": .value, "--preload": .value, "--require": .value,
-            "--import": .value, "--cpu-prof-name": .value, "--cpu-prof-dir": .value, "--cpu-prof-interval": .value,
-            "--heap-prof-name": .value, "--heap-prof-dir": .value, "--heap-prof-interval": .value, "--install": .value,
-            "--port": .value, "-u": .value, "--origin": .value, "--conditions": .value, "--fetch-preconnect": .value,
-            "--max-http-header-size": .value, "--dns-result-order": .value, "--redirect-warnings": .value,
-            "--disable-warning": .value, "--title": .value, "--unhandled-rejections": .value, "--console-depth": .value,
-            "--user-agent": .value, "--cron-title": .value, "--cron-period": .value, "--trace-event-categories": .value,
-            "--trace-event-file-pattern": .value, "--stack-trace-limit": .value,
-            "--network-family-autoselection-attempt-timeout": .value, "--tls-keylog": .value, "--aot-graph-fd": .value,
-            "--aot-checked": .value, "--aot-decode-crash-report": .value, "-F": .value, "--filter": .value, "--shell": .value,
-            "--elide-lines": .value,
-        ], subcommands: ["run": .runs], isScriptFile: { word in
-            word.hasPrefix("/") || word.hasPrefix("./")
-                || ["js", "jsx", "ts", "tsx", "mjs", "cjs", "mts", "cts"].contains((word as NSString).pathExtension)
-        }),
-        // Options from `deno run --help` and `deno serve --help` (2.9); one shown as `[=VALUE]`
-        // takes its value only in the same word. `--import` is `--preload` under a name the
-        // help does not list. `deno run` runs a file, or else a task of that name, a package
-        // or a URL: a word with a ":" or with neither a "/" nor an extension is not read as a
-        // file.
-        "deno": Grammar(options: [
-            "--ext": .value, "--import-map": .value, "--node-modules-linker": .value, "-c": .value, "--config": .value,
-            "--lock": .valueIfNotAnOption, "--cert": .value, "--min-dep-age": .value, "--inspect-publish-uid": .value,
-            "--location": .value, "--seed": .value, "--preload": .value, "--import": .value, "--require": .value,
-            "--conditions": .value,
-            "-L": .value, "--log-level": .value, "--port": .value, "--host": .value,
-            "-r": .attachedValue, "-P": .attachedValue, "-R": .attachedValue, "-W": .attachedValue, "-I": .attachedValue,
-            "-N": .attachedValue, "-E": .attachedValue, "-S": .attachedValue,
-        ], subcommands: ["run": .runs, "serve": .runs, "eval": .code], isScriptFile: { word in
-            !word.contains(":") && (word.contains("/") || !(word as NSString).pathExtension.isEmpty)
-        }),
+        "bun": .runtime(Runtime(
+            options: Options(
+                "F:bc::d:e:hil:p:r:u:v",
+                words: """
+                --all --aot --aot-allow-code-from-disk --aot-build-id --aot-checked: --aot-decode-crash-report:
+                --aot-graph-fd: --aot-huge-heap --aot-program-file: --breakpoint-resolve: --bun --check --conditions:
+                --config:: --console-depth: --cpu-prof --cpu-prof-dir: --cpu-prof-interval: --cpu-prof-md
+                --cpu-prof-name: --cron-period: --cron-title: --cwd: --debug-aot --define: --disable-warning:
+                --disallow-code-generation-from-strings:: --dns-result-order: --drop: --elide-lines: --env-file: --eval:
+                --experimental-http2-fetch --experimental-http3-fetch --experimental-stream-iter --expose-gc
+                --expose-internals --extension-order: --feature: --fetch-preconnect: --filter: --heap-prof
+                --heap-prof-dir: --heap-prof-interval: --heap-prof-md --heap-prof-name: --help --hot --if-present
+                --ignore-dce-annotations --import: --insecure-http-parser --inspect:: --inspect-brk:: --inspect-wait::
+                --install: --interactive --jsx-factory: --jsx-fragment: --jsx-import-source: --jsx-runtime:
+                --jsx-side-effects --loader: --main-fields: --max-http-header-size:
+                --network-family-autoselection-attempt-timeout: --no-addons --no-clear-screen --no-deprecation
+                --no-env-file --no-exit-on-error --no-ffi-cc --no-install --no-macros --no-orphans --no-warnings
+                --origin: --parallel --pending-deprecation --port: --prefer-latest --prefer-offline --preload:
+                --preserve-symlinks --preserve-symlinks-main --print: --redirect-warnings: --redis-preconnect --require:
+                --revision --runExternalCode --sequential --shell: --silent --smol --sql-preconnect --stack-trace-limit:
+                --throw-deprecation --title: --tls-keylog: --trace-deprecation --trace-env --trace-env-js-stack
+                --trace-env-native-stack --trace-event-categories: --trace-event-file-pattern: --trace-events-enabled
+                --trace-exit --trace-warnings --tsconfig-override: --unhandled-rejections: --use-bundled-ca
+                --use-openssl-ca --use-system-ca --user-agent: --version --watch --watch-kill-signal: --workspaces
+                --zero-fill-buffers
+                """),
+            decides: ["-e": .code, "--eval": .code, "-p": .code, "--print": .code, "--aot-program-file": .file],
+            subcommands: ["run": .runs],
+            isScriptFile: { word in
+                word.hasPrefix("/") || word.hasPrefix("./")
+                    || ["js", "jsx", "ts", "tsx", "mjs", "cjs", "mts", "cts"].contains((word as NSString).pathExtension)
+            })),
+        // Options from `deno run --help`, `deno serve --help` and `deno eval --help` (2.9); one
+        // shown as `[=VALUE]` takes its value only in the same word. `--import` is `--preload`
+        // under a name the help does not list. `deno run` runs a file, or else a task of that
+        // name, a package or a URL: a word with a ":" or with neither a "/" nor an extension is
+        // not read as a file.
+        "deno": .runtime(Runtime(
+            options: Options(
+                "AE::I::L:N::P::R::S::VW::c:h::qr::",
+                words: """
+                --allow-all --allow-env:: --allow-ffi:: --allow-import:: --allow-net:: --allow-read:: --allow-run::
+                --allow-scripts:: --allow-sys:: --allow-write:: --cached-only --cert: --check:: --conditions: --config:
+                --coverage:: --deny-env:: --deny-ffi:: --deny-import:: --deny-net:: --deny-read:: --deny-run::
+                --deny-sys:: --deny-write:: --env-file:: --ext: --frozen-lockfile:: --frozen:: --help:: --hmr --host:
+                --ignore-env:: --ignore-read:: --import-map: --import: --inspect:: --inspect-brk:: --inspect-publish-uid:
+                --inspect-wait:: --location: --lock --log-level: --min-dep-age: --no-check:: --no-clear-screen
+                --no-code-cache --no-config --no-lock --no-npm --no-prompt --no-remote --node-modules-dir::
+                --node-modules-linker: --open --parallel --permission-set:: --port: --preload: --quiet --reload::
+                --require: --seed: --unsafely-ignore-certificate-errors:: --use-env-proxy --v8-flags:: --vendor::
+                --version --watch:: --watch-exclude:: --watch-hmr:: --unstable*
+                """,
+                special: ["--lock": .nextUnlessAnOption]),
+            decides: [:],
+            subcommands: ["run": .runs, "serve": .runs, "eval": .code],
+            isScriptFile: { word in !word.contains(":") && (word.contains("/") || !(word as NSString).pathExtension.isEmpty) })),
         // Options from Microsoft's page for the `dotnet` command: it runs an application's
         // .dll, and any other first word is one of its commands.
-        "dotnet": Grammar(options: [
-            "--additionalprobingpath": .value, "--additional-deps": .value, "--fx-version": .value, "--roll-forward": .value,
-            "--depsfile": .value, "--runtimeconfig": .value,
-        ], grouped: false, subcommands: ["exec": .runs], isScriptFile: { ($0 as NSString).pathExtension.lowercased() == "dll" }),
+        "dotnet": .runtime(Runtime(
+            options: Options(
+                words: """
+                --additionalprobingpath: --additional-deps: --fx-version: --roll-forward: --depsfile: --runtimeconfig:
+                -d --diagnostics -h --help --info --list-runtimes --list-sdks --version
+                """,
+                isGrouped: false),
+            decides: [:], subcommands: ["exec": .runs],
+            isScriptFile: { ($0 as NSString).pathExtension.lowercased() == "dll" })),
+
+        "swift-frontend": .swift, "swift-driver": .swift, "swift": .swift, "swiftc": .swift,
+        "vim": .vim, "open": .open, "find": .find, "xargs": .xargs,
+
+        "nohup": .wrapper(Wrapper(options: Options())),
+        // An increment may be the option itself ("-10").
+        "nice": .wrapper(Wrapper(options: Options("n:0123456789"), runsItselfWithoutCommand: true)),
+        "time": .wrapper(Wrapper(options: Options("ahlo:p"), runsItselfWithoutCommand: true)),
+        "caffeinate": .wrapper(Wrapper(options: Options("dimsut:w:"), runsItselfWithoutCommand: true)),
+        "sandbox-exec": .wrapper(Wrapper(options: Options("f:n:p:D:"))),
+        "arch": .wrapper(Wrapper(
+            options: Options(words: "-arch: -d: -e: -c -h " + archNames.joined(separator: " "), isGrouped: false),
+            runsItselfWithoutCommand: true, choosesAnArchitecture: true)),
+        // env's -P names where to look for the program, a search that is not followed, and
+        // -S holds the command in its value.
+        "env": .wrapper(Wrapper(options: Options("+0C:iP:S:u:v"), stops: ["-P", "-S"], before: .assignments, runsItselfWithoutCommand: true)),
+        "script": .wrapper(Wrapper(options: Options("adeFkpqrt:T:"), before: .oneOperand)),
+        "login": .wrapper(Wrapper(options: Options("fh:lpq"), before: .oneOperand)),
+        "xcrun": .wrapper(Wrapper(options: Options(
+            words: """
+                -sdk: --sdk: -toolchain: --toolchain: -v --verbose -n --no-cache -k --kill-cache -l --log -f --find -r --run
+                --show-sdk-path --show-sdk-version --show-sdk-build-version --show-sdk-platform-path
+                --show-sdk-platform-version --show-toolchain-path -h --help --version
+                """,
+            isGrouped: false))),
+        // Letters from sudo's getopt string (`src/parse_args.c`); `-h` is a host when one
+        // follows it. -R changes the root folder before sudo runs the command, so the file
+        // that runs is the one at the command's path under that folder; -e, -i and -s run an
+        // editor or a shell; -l runs nothing, and says whether the command is allowed; -v,
+        // -K, -V and --help run no command either.
+        "sudo": .wrapper(Wrapper(
+            options: Options(
+                "+Aa:BbC:c:D:Eeg:Hh::iKklNnPp:R:r:SsT:t:U:u:Vv",
+                words: """
+                --askpass --auth-type: --background --bell --close-from: --login-class: --chdir: --preserve-env:: --edit
+                --group: --set-home --help --host: --login --remove-timestamp --reset-timestamp --list --non-interactive
+                --no-update --preserve-groups --prompt: --chroot: --role: --stdin --shell --type: --command-timeout:
+                --other-user: --user: --version --validate
+                """,
+                special: ["-h": .nextUnlessAnOption]),
+            stops: [
+                "-R", "-e", "-i", "-l", "-s", "-v", "-K", "-V",
+                "--chroot", "--edit", "--login", "--list", "--shell", "--validate", "--remove-timestamp", "--version", "--help",
+            ],
+            before: .assignments)),
+        // -X sends a command to a session that is running.
+        "screen": .wrapper(Wrapper(
+            options: Options("aAc:dDe:fh:ilLmOp:qrRs:S:t:T:UvxX", words: "-ls -list -wipe -ln -fn -fa"), stops: ["-X"])),
     ]
 
-    /// Interpreters only in a command line: a job run through java runs its jar, not Apple's
-    /// `/usr/bin/java`. A running JVM keeps its own name and signer, as a program rather than
-    /// a script.
-    private static let launchers: [String: Grammar] = [
-        "java": Grammar(options: [
-            "-jar": .file, "-m": .named, "--module": .named,
-            "-cp": .value, "-classpath": .value, "--class-path": .value, "-p": .value, "--module-path": .value,
-            "--upgrade-module-path": .value, "--add-modules": .value, "--limit-modules": .value, "--source": .value,
-        ], grouped: false, operandIsScript: false),
-    ]
+    private static let tcsh = Interpreter(
+        options: Options("bcdD::efFilmnqstvVxX", words: "--help --version"), decides: shellDecides, codeIsCommands: true)
 
-    /// Wrappers: they run the command in their operands, by replacing themselves with it or
-    /// starting it as a child.
-    private static let wrappers: [String: Grammar] = [
-        "nohup": Grammar(options: [:]),
-        "nice": Grammar(options: ["-n": .value], runsItselfWithoutCommand: true),
-        "time": Grammar(options: ["-o": .value], runsItselfWithoutCommand: true),
-        "caffeinate": Grammar(options: ["-t": .value, "-w": .value], runsItselfWithoutCommand: true),
-        "sandbox-exec": Grammar(options: ["-f": .value, "-n": .value, "-p": .value, "-D": .value]),
-        "arch": Grammar(options: ["-arch": .value, "-d": .value, "-e": .value], grouped: false, runsItselfWithoutCommand: true),
-        // env's -P names where to look for the program, a search that is not followed.
-        "env": Grammar(
-            options: ["-u": .value, "-P": .code, "-C": .value, "-S": .code], operandsBeforeCommand: .assignments,
-            runsItselfWithoutCommand: true),
-        "script": Grammar(options: ["-t": .value, "-T": .value], operandsBeforeCommand: .one),
-        "login": Grammar(options: ["-h": .value], operandsBeforeCommand: .one),
-        "xcrun": Grammar(options: ["-sdk": .value, "--sdk": .value, "-toolchain": .value, "--toolchain": .value], grouped: false),
-        // sudo's -R changes the root folder before it runs the command, so the file that runs
-        // is the one at the command's path under that folder; -l runs nothing, and says
-        // whether the command is allowed; -v, -K, -V and --help run no command either.
-        "sudo": Grammar(options: [
-            "-C": .value, "-D": .value, "-g": .value, "-h": .value, "-p": .value, "-R": .code, "-r": .value,
-            "-T": .value, "-t": .value, "-U": .value, "-u": .value, "-e": .code, "-i": .code, "-l": .code, "-s": .code,
-            "-v": .code, "-K": .code, "-V": .code, "--validate": .code, "--remove-timestamp": .code, "--version": .code, "--help": .code,
-            "--close-from": .value, "--chdir": .value, "--group": .value, "--host": .value, "--prompt": .value,
-            "--chroot": .code, "--command-timeout": .value, "--other-user": .value, "--user": .value,
-            "--edit": .code, "--list": .code, "--login": .code, "--shell": .code,
-        ], operandsBeforeCommand: .assignments),
-        "screen": Grammar(options: [
-            "-c": .value, "-e": .value, "-h": .value, "-p": .value, "-S": .value, "-s": .value,
-            "-T": .value, "-t": .value, "-X": .code,
-        ]),
-    ]
+    /// The options of arch that name an architecture, from its manual page.
+    private static let archNames = ["-32", "-64", "-i386", "-x86_64", "-x86_64h", "-arm64", "-arm64e"]
 }

@@ -72,6 +72,85 @@ final class LaunchedCodeTests: XCTestCase {
         }
     }
 
+    /// An option no table lists may take a value, or choose what runs: a line is not read
+    /// past one. An interpreter's then runs unnamed code, and a wrapper's command is not
+    /// followed.
+    func testAnOptionNoTableListsIsNotReadPast() {
+        let unnamed: [(String, [String])] = [
+            ("/opt/homebrew/bin/node", ["--unlisted-option", "/x/value", "/x/app.js"]),
+            ("/opt/homebrew/bin/node", ["--unlisted-option=/x/value", "/x/app.js"]),
+            ("/usr/bin/python3", ["-Z", "/x/a.py"]),
+            ("/usr/bin/perl", ["-Z", "/x/a.pl"]),
+            ("/bin/bash", ["--unlisted", "/x/run.sh"]),
+            ("/bin/zsh", ["-j", "/x/run.sh"]),
+            ("/usr/bin/ruby", ["--unlisted", "/x/a.rb"]),
+            ("/usr/bin/osascript", ["-Z", "/x/a.scpt"]),
+            ("/usr/bin/java", ["--unlisted", "/x/value", "-jar", "/x/a.jar"]),
+            ("/usr/bin/swift", ["-unlisted", "/x/value", "/x/a.swift"]),
+            ("/usr/bin/vim", ["-j", "-S", "/x/a.vim"]),
+            ("/usr/bin/vim", ["--unlisted", "-S", "/x/a.vim"]),
+        ]
+        for (program, arguments) in unnamed {
+            XCTAssertEqual(signer(program, arguments), .unnamed, "\(program) \(arguments)")
+        }
+        for runtime in ["/opt/homebrew/bin/deno", "/opt/homebrew/bin/bun"] {
+            let file = URL(fileURLWithPath: runtime).lastPathComponent
+            let named = ProcessEntry.name(path: runtime, arguments: [file, "run", "--unlisted", "/x/value", "/x/a.ts"], command: file)
+            XCTAssertEqual(named.runs, .unnamedCode(interpreter: file))
+        }
+        let notFollowed: [(String, [String])] = [
+            ("/usr/bin/sudo", ["--unlisted", "/bin/ls", "/x/agent"]),
+            ("/usr/bin/sudo", ["-Z", "/x/agent"]),
+            ("/usr/bin/env", ["-Z", "/x/agent"]),
+            ("/usr/bin/nohup", ["-x", "/x/agent"]),
+            ("/usr/bin/nice", ["-x", "/x/agent"]),
+            ("/usr/bin/caffeinate", ["-x", "/x/agent"]),
+            ("/usr/bin/time", ["-x", "/x/agent"]),
+            ("/usr/bin/sandbox-exec", ["-x", "/x/agent"]),
+            ("/usr/bin/arch", ["-arm64", "-x", "/x/agent"]),
+            ("/usr/bin/script", ["-x", "/x/typescript", "/x/agent"]),
+            ("/usr/bin/login", ["-x", "user", "/x/agent"]),
+            ("/usr/bin/screen", ["-Z", "/x/agent"]),
+            ("/usr/bin/open", ["-x", "/x/Example.app"]),
+        ]
+        for (program, arguments) in notFollowed {
+            XCTAssertNil(signer(program, arguments), "\(program) \(arguments)")
+        }
+        // The options a table lists are read as before, with the values they take.
+        let scripts: [(String, [String], String)] = [
+            ("/opt/homebrew/bin/node", ["--max-old-space-size=4096", "--no-warnings", "--enable-source-maps", "--require", "/x/hook.js", "/x/app.js"], "/x/app.js"),
+            ("/opt/homebrew/bin/node", ["--experimental-loader", "/x/loader.mjs", "--inspect=9229", "--node-snapshot", "/x/app.js"], "/x/app.js"),
+            ("/usr/bin/java", ["-Xmx1g", "-Dname=/x/value", "-XX:+UseG1GC", "--add-opens", "java.base/java.lang=ALL-UNNAMED", "-jar", "/x/a.jar"], "/x/a.jar"),
+            ("/usr/bin/python3", ["-BIu", "-X", "dev", "/x/a.py"], "/x/a.py"),
+            ("/usr/bin/perl", ["-wT", "-F:", "-Mstrict", "/x/a.pl"], "/x/a.pl"),
+            ("/usr/bin/ruby", ["--disable-gems", "--enable=frozen-string-literal", "-w", "/x/a.rb"], "/x/a.rb"),
+            ("/bin/zsh", ["-f", "--no-rcs", "--emulate", "sh", "/x/run.sh"], "/x/run.sh"),
+            ("/bin/bash", ["--noprofile", "--norc", "-eu", "-o", "pipefail", "/x/run.sh"], "/x/run.sh"),
+            ("/bin/dash", ["-eu", "/x/run.sh"], "/x/run.sh"),
+            ("/bin/ksh", ["-R", "/x/xref", "/x/run.sh"], "/x/run.sh"),
+            ("/bin/tcsh", ["-f", "-Dname=/x/value", "/x/run.csh"], "/x/run.csh"),
+            ("/usr/bin/swift", ["-O", "-DDEBUG", "-I/x/include", "/x/a.swift"], "/x/a.swift"),
+            ("/usr/bin/make", ["-j", "4", "-k", "--file=/x/Makefile"], "/x/Makefile"),
+            ("/usr/bin/expect", ["-df", "/x/a.exp"], "/x/a.exp"),
+        ]
+        for (program, arguments, path) in scripts {
+            XCTAssertEqual(code(program, arguments), script(path, run: program), "\(program) \(arguments)")
+        }
+        let followed: [(String, [String])] = [
+            ("/usr/bin/sudo", ["-nEH", "--preserve-env=HOME", "-u", "root", "/x/agent"]),
+            ("/usr/bin/nice", ["-10", "/x/agent"]),
+            ("/usr/bin/caffeinate", ["-dimsu", "-t", "60", "/x/agent"]),
+            ("/usr/bin/time", ["-lp", "-o", "/x/log", "/x/agent"]),
+            ("/usr/bin/script", ["-aqF", "/x/typescript", "/x/agent"]),
+            ("/usr/bin/screen", ["-dmS", "name", "-L", "/x/agent"]),
+            ("/usr/bin/env", ["-i", "-u", "HOME", "A=1", "/x/agent"]),
+            ("/usr/bin/open", ["-gjnF", "-a", "/x/agent"]),
+        ]
+        for (program, arguments) in followed {
+            XCTAssertEqual(signer(program, arguments), .developerID(name: "/x/agent"), "\(program) \(arguments)")
+        }
+    }
+
     func testEachInterpreterReadsItsOptionsByItsOwnManualPage() {
         let scripts: [(String, [String], String)] = [
             ("/bin/zsh", ["-O", "/x/run.sh", "/bin/ls"], "/x/run.sh"),
