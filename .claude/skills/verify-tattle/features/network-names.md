@@ -478,11 +478,15 @@ Preconditions:
   runs each: all 240 named, their rows there a median 8 to 9 ms after the event.
 - What a flood of new flows costs behind the namer, simulated on the test Mac (release build
   of the tests, not the app): a stand-in capture delivers new TCP flows at a fixed rate, each a
-  SYN and a ClientHello with a name and an address of its own, to a `NetworkObserver` with an
-  empty socket table and a database on disk. The simulation is `CaptureFloodSimulationTests`,
+  SYN and a ClientHello with a name and an address of its own, to a `NetworkObserver` with a
+  database on disk, whose socket table holds each flow's socket, as the test process's, for a
+  second from its SYN (`TATTLE_FLOOD_OPEN` seconds; 0 leaves the table empty, as for flows that
+  are forged or gone before a reading, and as it was in every run below but the last). The
+  simulation is `CaptureFloodSimulationTests`,
   which runs only when `TATTLE_FLOOD_RATE` gives the flows a second (`TATTLE_FLOOD_SECONDS`
   how long, 30): `TATTLE_FLOOD_RATE=1000 swift test -c release -Xswiftc -enable-testing
-  --filter CaptureFloodSimulationTests`. Each second it prints what the observer holds, the
+  --filter CaptureFloodSimulationTests`. Each second it prints what the observer holds and
+  how many rows it lists, the
   process's footprint, how long a block queued on the main thread waited (`lag`) and how late
   a 100 ms timer on its run loop fired (`timer`); the lines stop while the main thread is
   held. 2026-11-15, `845a497` (nothing capped) against `e1a4f83` (the kinds, the pending names
@@ -504,8 +508,18 @@ Preconditions:
     before, one run each on an Apple M4 Max under macOS 26.7.2: 40,000 a second for 10 s
     dropped 416,464 of the 800,000 events before and 331,516 after, so about 19,000 and 23,000
     flows a second handled. Before, 3,000 and 12,000 a second dropped none there. The
-    simulation's socket table is empty, so no outcome has a row to change. That one
+    simulation's socket table was empty, so no outcome had a row to change. That one
     transaction is what a batch makes rests on `testABatchOfOutcomesIsOneWriteToHistory`.
+  - With each flow's socket in the table for a second, 2026-12-23 on the development Mac
+    (debug build, 8 s, other builds running beside it, so the figures say more of the load
+    than of the build), three rounds a side, against the commit before readings were held for
+    their turn: at 200 flows a second about 200 rows listed, no event dropped and `lag` under
+    20 ms; at 1,000 a second about 10,000 of the 16,000 events dropped on both sides, `timer`
+    up to 1.3 s before and 1.8 s after, the main thread caught up 1 to 4 s after the last flow
+    before and 2 to 4 s after; at 3,000 a second 37,000 to 43,500 of the 48,000 dropped on
+    both, caught up after 3 to 10 s before and 5 s after. With the table empty, 3,000 a second
+    made about 300 readings and dropped no event on either side in the rounds the Mac was not
+    saturated in.
 - A process's own name for itself proven 2026-11-09 at `d92575d`, run `2026-11-09T192510`:
   `exec -a` with `.`, `..` and `~` read as that text in the row and in `processName`, with no
   dependence on the app's working directory or home. A home folder (`~`, `~user`) or a relative

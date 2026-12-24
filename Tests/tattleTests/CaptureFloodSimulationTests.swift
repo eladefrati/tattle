@@ -7,9 +7,11 @@ import XCTest
 /// What a flood of new flows costs behind the namer, which a cap on what the Network observer
 /// holds is judged by. A stand-in capture delivers new TCP flows at a fixed rate, each a SYN
 /// and a ClientHello with a server name of its own to an address of its own, so every flow
-/// reports an opening and a name no other has; the socket table is empty, as it is for flows
-/// that are forged or gone before a reading. Once a second it prints the flows delivered, the
-/// flow events dropped on the way to the main actor (two a flow), the readings of the socket table asked for so far, the outcomes, openings and kinds the observer holds, the process's memory footprint, how long
+/// reports an opening and a name no other has. The socket table holds each flow's socket, as
+/// this process's, for a second from its SYN, so the flood's connections get their rows, their
+/// owner and their history; `TATTLE_FLOOD_OPEN` sets that time in seconds, and 0 leaves the
+/// table empty, as it is for flows that are forged or gone before a reading. Once a second it prints the flows delivered, the
+/// flow events dropped on the way to the main actor (two a flow), the readings of the socket table asked for so far, the rows listed, the outcomes, openings and kinds the observer holds, the process's memory footprint, how long
 /// a block queued on the main thread waited to run and how late a timer on its run loop
 /// fired; after the flood, how long the main thread took to catch up. It asserts nothing: the numbers depend on the machine and its
 /// load. Runs only when `TATTLE_FLOOD_RATE` gives the flows per second; `TATTLE_FLOOD_SECONDS`
@@ -25,6 +27,8 @@ final class CaptureFloodSimulationTests: XCTestCase {
         private let started = Date()
         private let sent = OSAllocatedUnfairLock(initialState: 0)
         private let ended = OSAllocatedUnfairLock<Date?>(initialState: nil)
+        /// How many flows had been delivered at the end of each read that delivered any, and when.
+        private let batches = OSAllocatedUnfairLock(initialState: [(through: Int, at: Date)]())
 
         init(rate: Double, seconds: Double) {
             self.rate = rate
@@ -32,6 +36,15 @@ final class CaptureFloodSimulationTests: XCTestCase {
         }
 
         var delivered: Int { sent.withLock { $0 } }
+
+        /// The flows whose SYN was delivered within the last `seconds`.
+        func delivered(within seconds: Double) -> Range<Int> {
+            let since = Date().addingTimeInterval(-seconds)
+            return batches.withLock { batches in
+                batches.removeFirst(max((batches.lastIndex { $0.at < since } ?? 0) - 1, 0))
+                return (batches.last { $0.at < since }?.through ?? 0)..<(batches.last?.through ?? 0)
+            }
+        }
         /// When the last flow was delivered.
         var finished: Date? { ended.withLock { $0 } }
 
@@ -44,6 +57,7 @@ final class CaptureFloodSimulationTests: XCTestCase {
                 handle(now, CaptureFloodSimulationTests.segment(of: flow, flags: 0x02, seq: 1, payload: []))
                 handle(now, CaptureFloodSimulationTests.segment(of: flow, flags: 0x18, seq: 2, payload: CaptureFloodSimulationTests.hello(flow)))
             }
+            if due > delivered { batches.withLock { $0.append((due, Date())) } }
             sent.withLock { $0 = max($0, due) }
             if due == total { ended.withLock { $0 = $0 ?? Date() } }
             usleep(10_000)
@@ -63,6 +77,13 @@ final class CaptureFloodSimulationTests: XCTestCase {
         return [0x45, 0, UInt8(total >> 8), UInt8(total & 0xff), 0, 0, 0, 0, 64, 6, 0, 0] + me + remote
             + [UInt8(port >> 8), UInt8(port & 0xff), 0x01, 0xbb, 0, 0, 0, UInt8(seq), 0, 0, 0, 0, 0x50, flags, 0xff, 0xff, 0, 0, 0, 0]
             + payload
+    }
+
+    /// The socket of flow number `flow`, held by this process.
+    private static func socket(of flow: Int) -> SocketEntry {
+        SocketEntry(proto: .tcp, isIPv6: false, localAddress: me.map(String.init).joined(separator: "."), localPort: UInt16(1024 + flow % 60000),
+                    remoteAddress: "11.\(flow >> 16 & 0xff).\(flow >> 8 & 0xff).\(flow & 0xff)", remotePort: 443,
+                    tcpState: SocketEntry.tcpEstablished, pid: getpid(), effectivePid: 0, uid: getuid())
     }
 
     private static func footprint() -> Double {
@@ -126,6 +147,7 @@ final class CaptureFloodSimulationTests: XCTestCase {
         }
         let seconds = Double(environment["TATTLE_FLOOD_SECONDS"] ?? "") ?? 30
         let label = environment["TATTLE_FLOOD_LABEL"] ?? "this build"
+        let open = Double(environment["TATTLE_FLOOD_OPEN"] ?? "") ?? 1
 
         // On disk with the write-ahead log, as the app's is.
         let folder = FileManager.default.temporaryDirectory.appending(path: "tattle-flood-\(getpid())", directoryHint: .isDirectory)
@@ -141,8 +163,8 @@ final class CaptureFloodSimulationTests: XCTestCase {
             settings: try AppSettings(store: SettingsStore(database: database)),
             socketTable: {
                 readings.withLock { $0 += 1 }
-                return []
-            }, processRecords: { nil },
+                return flood.delivered(within: open).map(Self.socket(of:))
+            },
             sniffer: { onEvents, onStatus in
                 Sniffer(open: { _ in flood },
                         host: Sniffer.Host(primaryInterface: { "en0" }, hardwareAddress: { _ in nil }, addresses: { _ in [me] }, resolvers: { [] }),
@@ -154,8 +176,9 @@ final class CaptureFloodSimulationTests: XCTestCase {
         func line(_ phase: String) -> (last: Double, waiting: Int) {
             let held = observer.held
             let wait = lag.reading()
-            print(String(format: "FLOOD %@ %@ t=%.0fs delivered=%d dropped=%d readings=%d outcomes=%d openings=%d kinds=%d footprint=%.0fMB lag=%.0fms waiting=%d timer=%.0fms",
-                         label, phase, Date().timeIntervalSince(began), flood.delivered, observer.eventsDropped, readings.withLock { $0 }, held.outcomes, held.openings, held.kinds,
+            print(String(format: "FLOOD %@ %@ t=%.0fs delivered=%d dropped=%d readings=%d rows=%d outcomes=%d openings=%d kinds=%d footprint=%.0fMB lag=%.0fms waiting=%d timer=%.0fms",
+                         label, phase, Date().timeIntervalSince(began), flood.delivered, observer.eventsDropped, readings.withLock { $0 },
+                         observer.snapshot?.connections.count ?? 0, held.outcomes, held.openings, held.kinds,
                          Self.footprint(), wait.last * 1000, wait.waiting, wait.late * 1000))
             return (wait.last, wait.waiting)
         }
