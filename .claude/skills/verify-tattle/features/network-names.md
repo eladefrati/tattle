@@ -470,14 +470,6 @@ Preconditions:
   - The flood simulation below, 10 s, debug build: at 200 flows a second 212 readings of the
     socket table before and 219 after; at 3,000 a second 245 and 388, with no event dropped on
     either side.
-- A reading asked for while another resolves its owners takes its table at once and is
-  folded in its turn, simulated 2026-12-23 on the development Mac (debug build, other builds
-  running beside it) against the commit before the change: the second flow of a burst
-  (`TATTLE_SIM_SECOND=5`), lifetimes 12 and 16 ms, four rounds of 60 runs a lifetime, the
-  sides in alternating order. Rows not named with a path: 198 of 480 before and 165 after, a
-  round's count from 0 to 53 of 60 before and from 0 to 55 after; of those, missing 2 before
-  and 1 after. No difference shows under that load. A single flow, lifetimes 26 to 42 ms, 40
-  runs each: all 240 named, their rows there a median 8 to 9 ms after the event.
 - What a flood of new flows costs behind the namer, simulated on the test Mac (release build
   of the tests, not the app): a stand-in capture delivers new TCP flows at a fixed rate, each a
   SYN and a ClientHello with a name and an address of its own, to a `NetworkObserver` with a

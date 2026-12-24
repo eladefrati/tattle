@@ -52,14 +52,7 @@ final class NetworkObserver {
     private var history: Task<Void, Never>?
     private var sniffer: Sniffer?
     private var isPolling = false
-    /// A reading was asked for that no table has been taken for yet.
     private var pollRequested = false
-    /// The task in which the reading being made reads its table.
-    private var tableBeingTaken: Task<Taken, Error>?
-    /// The readings taken while another resolved its owners, or asked for meanwhile, oldest first.
-    private var heldReadings: [HeldReading] = []
-    /// Takes those readings, one at a time.
-    private var taking: Task<Void, Never>?
     private var promptPollScheduled = false
     /// A flow opened since the last reading made for one was asked for.
     private var openedSincePromptPoll = false
@@ -86,34 +79,6 @@ final class NetworkObserver {
     /// How many times an owner is read again for a reading that was not settled. A file that
     /// keeps changing never settles, and each reading of it reads the file's signature.
     static let ownerReadings = 3
-
-    /// The most readings held for their turn while another resolves its owners. Each holds a
-    /// whole socket table, and a burst of flows asks for one every `promptPollDelay`. A
-    /// reading asked for past these is taken once those held have been folded.
-    static let readingsHeld = 64
-
-    /// One reading as it was taken: the socket table and, read in the same moment, the lines
-    /// of the processes whose owner it may take to resolve, each with the kernel's number for
-    /// its program, its hash of the code and what it held of the code.
-    private struct Taken: Sendable {
-        var at: Date
-        var entries: [SocketEntry]
-        /// The pids whose lines were read.
-        var pids: Set<Int32> = []
-        /// Those that had an owner their process no longer matched (`ConnectionOwner.unresolved`).
-        var replaced: Set<Int32> = []
-        var programVersions: [Int32: Int32] = [:]
-        var codeHashes: [Int32: Data] = [:]
-        var codes: [Int32: RunningCode.State] = [:]
-        /// Nil when there was no line to read, or the process table could not be read.
-        var lines: ProcessLines?
-    }
-
-    private enum HeldReading: Sendable {
-        case taken(Taken)
-        /// Why the socket table could not be read.
-        case failed(String)
-    }
 
     /// `signature` reads a file's signature and `executable` a process's, for its pid, its
     /// executable's path and what the kernel held of its code before its line was read.
@@ -369,63 +334,24 @@ final class NetworkObserver {
 
     // MARK: Polling
 
-    /// One reading of the socket table. Readings are folded one at a time, in the order their
-    /// tables were read, so an older table is never folded in after a newer one and closes
-    /// connections that are still there. One asked for while another resolves its owners takes
-    /// its table at once and is folded when its turn comes (`askedMeanwhile`), and is not waited
-    /// for here: resolving owners can take seconds, at launch above all, and a connection that
-    /// opens and closes meanwhile would otherwise be in no table. Tests take their readings
-    /// here, under the same rule. A reading waits for the history `start` reads, so that none
-    /// adds rows before the previous run's are closed, or marks a first contact without the
+    /// One reading of the socket table. Readings never overlap: a reading that would
+    /// have, runs after the current one, so an older table is never folded in after a
+    /// newer one and closes connections that are still there. Tests take their readings here,
+    /// under the same rule. A reading waits for the history `start` reads, so that none adds
+    /// rows before the previous run's are closed, or marks a first contact without the
     /// addresses reached before.
     func poll() async {
         await history?.value
-        guard !isPolling, taking == nil else {
-            askedMeanwhile()
+        guard !isPolling else {
+            pollRequested = true
             return
         }
         isPolling = true
-        await read()
-        await foldHeld()
+        repeat {
+            pollRequested = false
+            await read()
+        } while pollRequested
         isPolling = false
-    }
-
-    /// Reads the socket table and the owners of the connections that open in it, and folds
-    /// them in. The owners are resolved in the task that follows the table's (`take`) without
-    /// coming back here in between, so the reading comes back whole.
-    private func read() async {
-        let now = Date()
-        let (signature, executable, readAgain, readings) = (signature, executable, ownersToReadAgain, Self.ownerReadings)
-        // Nothing else is being folded, so the tracker and the owners are as the fold will find them.
-        let table = takingTable(at: now, wide: false)
-        tableBeingTaken = table
-        defer { tableBeingTaken = nil }
-        let reading: (taken: Taken, owners: [Int32: ConnectionOwner], readAgain: [Int32: Int])
-        do {
-            reading = try await Task.detached(priority: .utility) {
-                let taken = try await table.value
-                let resolved = Self.resolve(taken.pids, taken: taken, readAgain: readAgain, readings: readings, signature: signature, executable: executable)
-                return (taken, resolved.owners, resolved.readAgain)
-            }.value
-        } catch {
-            self.error = String(describing: error)
-            return
-        }
-        error = nil
-        fold(entries: reading.taken.entries, resolved: reading.owners, readAgain: reading.readAgain, now: now)
-    }
-
-    /// Starts taking the table, against the tracker and the owners as they are now.
-    private func takingTable(at now: Date, wide: Bool) -> Task<Taken, Error> {
-        let (socketTable, processRecords, running, tracker) = (socketTable, processRecords, running, tracker)
-        // An owner the process table could not be read for is read at every reading until it
-        // can be, whether or not its process opens another connection.
-        let unknown = Set(self.owners.filter { $0.value == .unknown }.keys)
-        let owners = owners.filter { ownersToReadAgain[$0.key] == nil && !unknown.contains($0.key) }
-        return Task.detached(priority: .utility) {
-            try Self.take(at: now, wide: wide, socketTable: socketTable, processRecords: processRecords, running: running,
-                          tracker: tracker, owners: owners, unknown: unknown)
-        }
     }
 
     /// Reads the socket table and, in the same moment, the lines of the owners to resolve: a
@@ -433,131 +359,56 @@ final class NetworkObserver {
     /// the main actor or any signature read can hold it up. The kernel's number for each
     /// one's program and its hash of the code are read before its line: a process that
     /// replaces itself in between then keeps a number that is not its owner's, and is read
-    /// again at its next connection. `wide` reads the line of every process that opens a
-    /// connection, known or not, for a table folded later: which owners are known has changed
-    /// by then.
-    private nonisolated static func take(
-        at now: Date, wide: Bool, socketTable: () throws -> [SocketEntry], processRecords: () -> ProcessRecords?, running: RunningProcesses,
-        tracker: ConnectionTracker, owners: [Int32: ConnectionOwner], unknown: Set<Int32>
-    ) throws -> Taken {
-        var taken = Taken(at: now, entries: try socketTable())
-        let opened = tracker.openingPids(taken.entries).union(unknown)
-        guard !opened.isEmpty else { return taken }
-        let records = processRecords()
-        let unresolved = ConnectionOwner.unresolved(opened: opened, known: owners, running: running)
-        taken.replaced = unresolved.filter { owners[$0] != nil }
-        taken.pids = wide ? opened : unresolved
-        for pid in taken.pids {
-            taken.programVersions[pid] = running.programVersion(pid)
-            taken.codeHashes[pid] = running.codeHash(pid)
-            taken.codes[pid] = running.code(pid)
-        }
-        taken.lines = records?.lines(taken.pids)
-        return taken
-    }
-
-    /// A reading asked for while another is being made or folded. While that one resolves
-    /// its owners, which is what can take long, the table is taken now and held for its turn.
-    /// Otherwise it is taken once the readings held have been folded, and so is one asked for
-    /// while a table is being taken or as many are held as may be: folding is the main
-    /// actor's own work, and more tables to fold only add to it.
-    private func askedMeanwhile() {
-        guard tableBeingTaken != nil, taking == nil, heldReadings.count < Self.readingsHeld else {
-            pollRequested = true
-            return
-        }
-        taking = Task { [weak self] in await self?.takeHeld() }
-    }
-
-    /// Takes a table and holds it, and another for a reading asked for meanwhile, while a
-    /// reading is still resolving its owners.
-    private func takeHeld() async {
-        repeat {
-            // After the table of the reading being made, so that tables are held in the order
-            // they were read.
-            _ = await tableBeingTaken?.result
-            pollRequested = false
-            do {
-                heldReadings.append(.taken(try await takingTable(at: Date(), wide: true).value))
-            } catch {
-                heldReadings.append(.failed(String(describing: error)))
-            }
-        } while pollRequested && tableBeingTaken != nil && heldReadings.count < Self.readingsHeld
-        taking = nil
-        await drain()
-    }
-
-    /// Folds the readings held, unless one is being made or folded: that one folds them after
-    /// its own.
-    private func drain() async {
-        guard !isPolling else { return }
-        isPolling = true
-        await foldHeld()
-        isPolling = false
-    }
-
-    /// Folds the readings held, oldest first, until none is held, being taken or asked for.
-    /// Each is folded in a turn of the main actor of its own, so that whatever else waits for
-    /// it, the panel included, waits for no more than one fold.
-    private func foldHeld() async {
-        while true {
-            if !heldReadings.isEmpty {
-                await Task.yield()
-                await fold(heldReadings.removeFirst())
-            } else if let taking {
-                await taking.value
-            } else if pollRequested {
-                taking = Task { [weak self] in await self?.takeHeld() }
-            } else {
-                return
-            }
-        }
-    }
-
-    /// Folds a reading that was held: the owners its connections need now are resolved from
-    /// the lines read with its table, since the readings folded before it have resolved some
-    /// of them. One of those is not the owner of a pid whose process had replaced itself with
-    /// another program by the time this table was taken: it is told by what was read with
-    /// the table, as any owner is by what the kernel says (`ConnectionOwner.unresolved`).
-    private func fold(_ held: HeldReading) async {
-        guard case .taken(let taken) = held else {
-            if case .failed(let why) = held { error = why }
-            return
-        }
-        let unknown = Set(owners.filter { $0.value == .unknown }.keys)
-        let opened = tracker.openingPids(taken.entries).union(unknown)
-        // A process with no line or no path then is not told from its owner by its name.
-        let then = RunningProcesses(
-            executable: { taken.lines?.entries[$0]?.path }, commandName: { _ in nil }, started: { taken.lines?.entries[$0]?.started },
-            programVersion: { taken.programVersions[$0] }, codeHash: { taken.codeHashes[$0] })
-        let replaced = ConnectionOwner.unresolved(opened: opened.filter { owners[$0] != nil }, known: owners, running: then)
-        let unresolved = opened.filter { pid in
-            taken.pids.contains(pid)
-                && (taken.replaced.contains(pid) || replaced.contains(pid) || owners[pid] == nil || unknown.contains(pid) || ownersToReadAgain[pid] != nil)
-        }
-        var resolved: (owners: [Int32: ConnectionOwner], readAgain: [Int32: Int]) = ([:], ownersToReadAgain)
-        if !unresolved.isEmpty {
-            let (signature, executable, readAgain, readings) = (signature, executable, ownersToReadAgain, Self.ownerReadings)
-            resolved = await Task.detached(priority: .utility) {
-                Self.resolve(unresolved, taken: taken, readAgain: readAgain, readings: readings, signature: signature, executable: executable)
+    /// again at its next connection. The owners are resolved in the same task, so the reading
+    /// comes back whole.
+    private func read() async {
+        let now = Date()
+        // Readings never overlap, so the tracker and the owners are as the fold will find them.
+        let (socketTable, processRecords, running, tracker) = (socketTable, processRecords, running, tracker)
+        let (signature, executable, readAgain, readings) = (signature, executable, ownersToReadAgain, Self.ownerReadings)
+        // An owner the process table could not be read for is read at every reading until it
+        // can be, whether or not its process opens another connection.
+        let unknown = Set(self.owners.filter { $0.value == .unknown }.keys)
+        let owners = owners.filter { ownersToReadAgain[$0.key] == nil && !unknown.contains($0.key) }
+        let reading: (entries: [SocketEntry], owners: [Int32: ConnectionOwner], readAgain: [Int32: Int])
+        do {
+            reading = try await Task.detached(priority: .utility) {
+                let entries = try socketTable()
+                let opened = tracker.openingPids(entries).union(unknown)
+                guard !opened.isEmpty else { return (entries, [:], readAgain) }
+                let records = processRecords()
+                let unresolved = ConnectionOwner.unresolved(opened: opened, known: owners, running: running)
+                var programVersions: [Int32: Int32] = [:]
+                var codeHashes: [Int32: Data] = [:]
+                var codes: [Int32: RunningCode.State] = [:]
+                for pid in unresolved {
+                    programVersions[pid] = running.programVersion(pid)
+                    codeHashes[pid] = running.codeHash(pid)
+                    codes[pid] = running.code(pid)
+                }
+                let lines = records?.lines(unresolved)
+                let resolved = Self.resolve(unresolved, lines: lines, programVersions: programVersions, codeHashes: codeHashes, codes: codes,
+                                            readAgain: readAgain, readings: readings, signature: signature, executable: executable)
+                return (entries, resolved.owners, resolved.readAgain)
             }.value
+        } catch {
+            self.error = String(describing: error)
+            return
         }
-        // An owner whose line was not read with this table is read with the next.
-        for pid in opened where owners[pid] == nil && resolved.owners[pid] == nil { resolved.owners[pid] = .unknown }
         error = nil
-        fold(entries: taken.entries, resolved: resolved.owners, readAgain: resolved.readAgain, now: taken.at)
+        fold(entries: reading.entries, resolved: reading.owners, readAgain: reading.readAgain, now: now)
     }
 
-    /// The owners of `unresolved`, from the lines read with the table (`taken`), and how many
-    /// more times each is to be read. An owner is resolved once per process and program
+    /// The owners of `unresolved`, from the lines read with the table, and how many more times
+    /// each is to be read. An owner is resolved once per process and program
     /// (`ConnectionOwner.unresolved`). One that rests on a reading that was not settled is the
     /// owner of the connections opening now, and is read again for the next, a few times at
     /// most. One the process table could not be read for is among `unresolved` until it is read.
     private nonisolated static func resolve(
-        _ unresolved: Set<Int32>, taken: Taken, readAgain: [Int32: Int], readings: Int,
+        _ unresolved: Set<Int32>, lines: ProcessLines?, programVersions: [Int32: Int32], codeHashes: [Int32: Data],
+        codes: [Int32: RunningCode.State], readAgain: [Int32: Int], readings: Int,
         signature: (String) -> CodeSignature?, executable: (Int32, String, RunningCode.State?) -> SignatureCache.ProcessReading
     ) -> (owners: [Int32: ConnectionOwner], readAgain: [Int32: Int]) {
-        let (lines, programVersions, codeHashes, codes) = (taken.lines, taken.programVersions, taken.codeHashes, taken.codes)
         var result: [Int32: ConnectionOwner] = [:]
         var readAgain = readAgain
         for pid in unresolved {
