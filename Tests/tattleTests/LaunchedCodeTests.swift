@@ -283,6 +283,71 @@ final class LaunchedCodeTests: XCTestCase {
         }
     }
 
+    /// An interpreter that lets its script set a title has the same line under one, and always
+    /// runs code: what follows the title is the first of its environment, empty words, or the
+    /// spaces perl fills its line with, none of them a script's path. The process reads as the
+    /// interpreter running code the line does not name, under the title, in Network and in
+    /// Processes.
+    func testAnInterpreterWhoseLineIsItsTitleRunsCodeTheLineDoesNotName() throws {
+        let title = "my-upload-server-of-long-name-longer"
+        let planted = "AAA_TOKEN=/srv/planted.from-the-environment"
+        let interpreters = ["/opt/homebrew/bin/node", "/usr/bin/perl5.34", "/opt/homebrew/bin/python3.14", "/usr/bin/ruby", "/opt/homebrew/bin/php"]
+        let started = Date(timeIntervalSince1970: 1_700_000_000)
+        for path in interpreters {
+            let file = URL(fileURLWithPath: path).lastPathComponent
+            for line in [[title, planted, "SHELL=/bin/zsh"], [title, "", planted], [title, String(repeating: " ", count: 40), planted], [title, ""]] {
+                let named = ProcessEntry.name(path: path, arguments: line, command: file)
+                XCTAssertEqual(named.name, title, "\(file) \(line)")
+                XCTAssertNil(named.script, "\(file) \(line)")
+                XCTAssertEqual(named.runs, .unnamedCode(interpreter: file), "\(file) \(line)")
+
+                let signature = CodeSignature(signer: .developerID(name: "EXAMPLE DEVELOPER"), identifier: file, teamIdentifier: "EXAMPLE123")
+                let listed = ProcessEntry(pid: 7, parentPid: 1, uid: 501, name: file, path: path, arguments: line, workingDirectory: "/srv", started: started)
+
+                // Network: the row, the key its answer is kept under, its identity and history.
+                let owner = ConnectionOwner.resolve(pid: 7, in: [7: listed], runningApp: { _ in nil }, responsible: { _ in nil },
+                                                    executable: { _, _ in signature }, signature: { _ in nil })
+                XCTAssertEqual(owner.processName, title, "\(file) \(line)")
+                XCTAssertEqual(owner.explainKey, title, "\(file) \(line)")
+                XCTAssertEqual(owner.signature?.signer, .unnamed, "\(file) \(line)")
+                XCTAssertEqual(owner.interpreterSignature?.signer, signature.signer, "\(file) \(line)")
+                XCTAssertNil(owner.identity, "\(file) \(line)")
+                let connection = Connection(id: "1", proto: .tcp, pid: 7, uid: 501, localPort: 50000, remoteAddress: "203.0.113.5", remotePort: 443, isIPv6: false,
+                                            scope: .remote, tcpState: SocketEntry.tcpEstablished, firstSeen: started, lastSeen: started, ended: nil, preExisting: false)
+                let live = LiveConnection(connection: connection, owner: owner, isNew: false)
+                XCTAssertEqual(ConnectionRecord(live).processName, title, "\(file) \(line)")
+
+                // Processes: the row, its key and what the model is told of it.
+                let snapshot = ProcessSnapshot.build(entries: [listed.named(signature: signature)], previous: nil, signature: { _ in signature },
+                                                     responsible: { _ in nil }, takenAt: started)
+                let item = try XCTUnwrap(snapshot.item(pid: 7))
+                XCTAssertEqual(item.name, title, "\(file) \(line)")
+                XCTAssertEqual(item.explainKey, title, "\(file) \(line)")
+                XCTAssertEqual(item.signerText, "\(file), unnamed code", "\(file) \(line)")
+                XCTAssertNil(item.identity, "\(file) \(line)")
+
+                let said = [named.name, named.program, owner.program, owner.identity?.text, item.program, item.identity?.text].compactMap { $0 }
+                    + (item.facts + live.facts(now: started)).flatMap { [$0.value, $0.promptValue ?? ""] + $0.promptParts.map(\.text) }
+                XCTAssertFalse(said.contains { $0.contains("planted") || $0.contains("AAA_TOKEN") }, "\(file) \(line): \(said)")
+            }
+        }
+
+        // The line a process was started with is read as it stands, by any name the interpreter
+        // goes by, and so is a shell's under the name it was started by.
+        let lines: [(String, [String], String)] = [
+            ("/opt/homebrew/Cellar/node/26.13.1/bin/node", ["node", "/x/a.js"], "/x/a.js"),
+            ("/usr/bin/perl5.34", ["perl", "/x/a.pl"], "/x/a.pl"),
+            ("/opt/homebrew/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python", ["python3", "/x/a.py"], "/x/a.py"),
+            ("/usr/bin/ruby", ["/usr/bin/ruby", "/x/a.rb"], "/x/a.rb"),
+            ("/opt/homebrew/bin/php", ["php", "/x/a.php"], "/x/a.php"),
+            ("/bin/bash", ["sh", "/x/a.sh"], "/x/a.sh"),
+            ("/bin/zsh", ["-zsh", "/x/a.sh"], "/x/a.sh"),
+        ]
+        for (path, line, script) in lines {
+            XCTAssertEqual(ProcessEntry.name(path: path, arguments: line, command: "").script, script, "\(line)")
+        }
+    }
+
     /// lua is an interpreter only: its options from the manual's "Lua Standalone".
     func testLuaRunsAScriptCodeOrItsStandardInput() {
         let lua = "/opt/homebrew/bin/lua"

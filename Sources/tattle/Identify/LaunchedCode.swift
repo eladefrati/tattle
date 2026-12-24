@@ -107,7 +107,10 @@ enum LaunchedCode: Equatable, Sendable {
             guard let arguments else { return .unnamed(interpreter: name) }
             if let code = swift(name, arguments: arguments) { return code }
         case .interpreter(let interpreter):
-            if interpreter.isProgramUnderATitle, isTitle(startedAs, of: executable) { return .program(executable) }
+            if isTitle(startedAs, of: executable) {
+                if interpreter.isProgramUnderATitle { return .program(executable) }
+                if interpreter.writesItsTitle { return .unnamed(interpreter: name) }
+            }
             return interpreted(by: name, arguments: arguments, interpreter)
         case .runtime(let runtime):
             if isTitle(startedAs, of: executable) { return .program(executable) }
@@ -706,6 +709,11 @@ enum LaunchedCode: Equatable, Sendable {
         /// A running process of this interpreter whose line starts with a title (`isTitle`)
         /// reads as the program, as every runtime's does.
         var isProgramUnderATitle = false
+        /// A script of this interpreter can write a title over its process's line (node's
+        /// `process.title`, perl's and ruby's `$0`, php's `cli_set_process_title`, Python's
+        /// setproctitle), and the interpreter runs no code of its own. A running process of it
+        /// whose line starts with a title (`isTitle`) runs code the line no longer names.
+        var writesItsTitle = false
 
         enum Operand { case script, code, name }
     }
@@ -940,10 +948,10 @@ enum LaunchedCode: Equatable, Sendable {
         "python": .interpreter(Interpreter(
             options: Options(
                 "bBc:dEhiIJm:OPqRsStuvVW:xX:?", words: "--check-hash-based-pycs: --help --help-all --help-env --help-xoptions --version"),
-            decides: ["-c": .code, "-m": .named])),
+            decides: ["-c": .code, "-m": .named], writesItsTitle: true)),
         "perl": .interpreter(Interpreter(
             options: Options("acC::d::D::e:E:fF::ghi::I:m:M:npsStTuUvV::wWx::X", special: ["-l": .octal, "-0": .octalOrHex]),
-            decides: ["-e": .code, "-E": .code])),
+            decides: ["-e": .code, "-E": .code], writesItsTitle: true)),
         "ruby": .interpreter(Interpreter(
             options: Options(
                 "0::aC:cde:E:F::hi::I:K::lnpr:sST::UvwW::x::y",
@@ -952,11 +960,11 @@ enum LaunchedCode: Equatable, Sendable {
                 --external-encoding: --internal-encoding: --enable: --disable: --dump: --backtrace-limit: --parser:
                 --crash-report: --enable-* --disable-* --jit-* --yjit-* --rjit-* --mjit-*
                 """),
-            decides: ["-e": .code])),
+            decides: ["-e": .code], writesItsTitle: true)),
         // Options from `php --help`.
         "php": .interpreter(Interpreter(
             options: Options("ac:nd:ef:hilmr:B:R:F:E:HS:t:svwz:qC", words: "--ini --rf: --rc: --re: --rz: --ri: --help --version"),
-            decides: ["-r": .code, "-R": .code, "-B": .code, "-E": .code, "-S": .named, "-f": .file, "-F": .file])),
+            decides: ["-r": .code, "-R": .code, "-B": .code, "-E": .code, "-S": .named, "-f": .file, "-F": .file], writesItsTitle: true)),
         // Options from `node --help` (26), where a boolean has a `--no-` form too, with the
         // options of V8 its documentation names, which hold their values, and the ones with
         // a value that earlier releases had.
@@ -1020,7 +1028,7 @@ enum LaunchedCode: Equatable, Sendable {
                 --experimental-wasi-unstable-preview1 --experimental-worker --experimental-report --experimental-watch
                 """,
                 isGrouped: false),
-            decides: ["-e": .code, "--eval": .code, "-p": .code, "--print": .code, "-pe": .code, "--run": .named])),
+            decides: ["-e": .code, "--eval": .code, "-p": .code, "--print": .code, "-pe": .code, "--run": .named], writesItsTitle: true)),
         "osascript": .interpreter(Interpreter(options: Options("l:is:e:"), decides: ["-e": .code])),
         // Options from `jsc --help`. Any other with a value is one of its VM's ("--useJIT=false").
         "jsc": .interpreter(Interpreter(

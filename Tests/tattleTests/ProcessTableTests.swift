@@ -174,6 +174,53 @@ final class ProcessTableTests: XCTestCase {
         XCTAssertNil(ProcessEntry.name(path: "/usr/libexec/trustd", arguments: nil, command: "trustd").program)
     }
 
+    /// On this machine: a node script and a perl script each set a title longer than their
+    /// command line, with one variable in their environment. The kernel then gives the
+    /// variable among the arguments, and nothing read of the process may hold it.
+    func testAScriptWithALongTitleIsNotNamedForItsEnvironment() throws {
+        let interpreters = ["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/perl"].filter(FileManager.default.isExecutableFile(atPath:))
+        try XCTSkipUnless(!interpreters.isEmpty, "neither node nor perl here")
+        let folder = FileManager.default.temporaryDirectory.appending(path: "tattle-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let title = "upload-server-" + String(repeating: "t", count: 4096)
+        for interpreter in interpreters {
+            let isNode = interpreter.hasSuffix("node")
+            let script = folder.appending(path: isNode ? "serve.js" : "serve.pl")
+            let code = isNode
+                ? "process.title = '\(title)'; console.log('ready'); process.stdin.resume(); process.stdin.on('end', () => process.exit(0));\n"
+                : "$| = 1; $0 = '\(title)'; print \"ready\\n\"; <STDIN>;\n"
+            try Data(code.utf8).write(to: script)
+            let process = Process(), input = Pipe(), output = Pipe()
+            process.executableURL = URL(fileURLWithPath: interpreter)
+            process.arguments = [script.path]
+            process.environment = ["AAA_TOKEN": "/srv/planted.from-the-environment"]
+            process.standardInput = input
+            process.standardOutput = output
+            try process.run()
+            defer {
+                input.fileHandleForWriting.closeFile()
+                waitForExit(process, within: 10)
+            }
+            XCTAssertEqual(String(decoding: output.fileHandleForReading.availableData, as: UTF8.self), "ready\n", interpreter)
+            let pid = process.processIdentifier
+
+            // Its line alone, as Network reads it.
+            let lines = try XCTUnwrap(ProcessTable.records()).lines([pid])
+            let listed = try XCTUnwrap(lines.entries[pid], interpreter)
+            XCTAssertTrue(listed.arguments?.contains { $0.contains("planted") } == true, "\(interpreter): the kernel gave no variable among the arguments, so this proves nothing")
+            let owner = ConnectionOwner.resolve(pid: pid, in: lines.entries, runningApp: { _ in nil }, responsible: { _ in nil }, signature: { _ in nil })
+            // And as Processes names it, by its executable's signature.
+            let named = listed.named(signature: nil)
+            let read = [owner.processName, owner.program, owner.explainKey, owner.identity?.text, listed.name, listed.script, listed.program,
+                        named.name, named.script, named.program].compactMap { $0 }
+            XCTAssertFalse(read.contains { $0.contains("planted") || $0.contains("AAA_TOKEN") }, "\(interpreter): \(read.map { String($0.prefix(80)) })")
+            XCTAssertTrue(owner.processName.hasPrefix("upload-server-"), "\(interpreter): the row reads by the title, \(owner.processName.prefix(80))")
+            XCTAssertEqual(owner.interpreter, URL(fileURLWithPath: listed.path ?? interpreter).lastPathComponent, interpreter)
+            XCTAssertEqual(owner.signature?.signer, .unnamed, interpreter)
+        }
+    }
+
     func testALineReadsAsTheListHasIt() throws {
         let records = try XCTUnwrap(ProcessTable.records())
         let lines = records.lines([getpid(), 0])
