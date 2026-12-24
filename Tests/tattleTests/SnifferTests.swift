@@ -619,6 +619,37 @@ final class SnifferTests: XCTestCase {
         XCTAssertTrue(eventually { events.withLock { $0 }.contains(Self.opened(50001)) }, "the address read when the capture opened is still this Mac's")
     }
 
+    /// Over a minute after the interface lost its address, with only one it gave itself in
+    /// its place, the address is no longer this Mac's: a host that has it by then and
+    /// connects to this Mac is a peer that connected in.
+    /// Opt-in, since it waits that minute out: set TATTLE_SNIFFER_MINUTE.
+    func testAnAddressTheInterfaceLostOverAMinuteAgoStopsBeingThisMacs() throws {
+        guard ProcessInfo.processInfo.environment["TATTLE_SNIFFER_MINUTE"] != nil else {
+            throw XCTSkip("set TATTLE_SNIFFER_MINUTE to wait out a minute of capture")
+        }
+        let selfAssigned = IPAddress(bytes: [169, 254, 20, 7])
+        let own = OSAllocatedUnfairLock<Set<IPAddress>>(initialState: [Self.me])
+        let capture = Fed(linkType: PacketCapture.linkEthernet)
+        let events = OSAllocatedUnfairLock<[FlowEvent]>(initialState: [])
+        let sniffer = Sniffer(open: { _ in capture },
+                              host: Sniffer.Host(primaryInterface: { "en0" }, hardwareAddress: { _ in Self.first }, gatewayHardwareAddresses: { _ in [] },
+                                                 addresses: { _ in own.withLock { $0 } }, resolvers: { [] }, interfaceCheckEvery: 3600, addressCheckEvery: 0.25),
+                              onEvents: { new in events.withLock { $0 += new.undated } }, onStatus: { _ in })
+        defer { sniffer.stop() }
+        sniffer.start()
+        capture.feed([Self.syn(from: Self.first, port: 50000)])
+        XCTAssertTrue(eventually { events.withLock { $0 } == [Self.opened(50000)] }, "the capture is reading, with the interface's address")
+
+        own.withLock { $0 = [selfAssigned] }
+        sleep(62)
+        // This Mac's SYN-ACK to the host that has the address now, at a port it listens on.
+        let synAck: [UInt8] = Self.other + Self.first + [0x08, 0x00, 0x45, 0, 0, 40, 0, 0, 0, 0, 64, 6, 0, 0] + selfAssigned.bytes + Self.me.bytes
+            + [0xc3, 0x51, 0xc7, 0x38, 0, 0, 0, 1, 0, 0, 0, 2, 0x50, 0x12, 0xff, 0xff, 0, 0, 0, 0]
+        capture.feed([synAck])
+        let accepted = FlowEvent(key: FlowKey(proto: .tcp, localPort: 50001, remote: Self.me, remotePort: 51000), kind: .accepted, start: 0)
+        XCTAssertTrue(eventually { events.withLock { $0 }.contains(accepted) }, "the host at the address this Mac lost connected in")
+    }
+
     /// On another network the interface has another address, and the one it had can be
     /// another host's there: the resolver's, as when both networks number their router the
     /// same and this Mac held that address on a third. Once two checks in a row have found

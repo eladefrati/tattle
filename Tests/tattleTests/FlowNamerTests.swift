@@ -960,18 +960,65 @@ final class FlowNamerTests: XCTestCase {
         let moved = IPAddress(bytes: [10, 0, 0, 9])
         func isOurs(_ address: IPAddress, to n: FlowNamer) -> Bool { !n.endpointsUnknown(tcp(from: address, flags: 0x02, seq: 1)) }
         var n = namer()
-        n.followLocalAddresses([moved])
+        n.followLocalAddresses([moved], at: 1)
         XCTAssertTrue(isOurs(me, to: n), "one check without it is not enough")
         XCTAssertTrue(isOurs(moved, to: n), "the address gained is ours at once")
-        n.followLocalAddresses([me, moved])
-        n.followLocalAddresses([moved])
+        n.followLocalAddresses([me, moved], at: 2)
+        n.followLocalAddresses([moved], at: 3)
         XCTAssertTrue(isOurs(me, to: n), "nor are two with a check between them that had it")
-        n.followLocalAddresses([])
-        n.followLocalAddresses([moved])
+        n.followLocalAddresses([], at: 4)
+        n.followLocalAddresses([moved], at: 5)
         XCTAssertTrue(isOurs(me, to: n), "or with one between them that showed nothing in its place")
-        n.followLocalAddresses([moved])
+        n.followLocalAddresses([moved], at: 6)
         XCTAssertFalse(isOurs(me, to: n), "two in a row are")
         XCTAssertTrue(isOurs(moved, to: n))
+    }
+
+    /// An address the interface has lost with no routable one in its place, as when a lease
+    /// runs out and it gives itself a link-local one, is dropped once no check has found it
+    /// for a minute: the network can give it to another host, whose connection to this Mac
+    /// then came in. A check that finds it again starts the minute over, and one that finds
+    /// the interface with no address at all drops nothing.
+    func testAnAddressNoCheckHasFoundForAMinuteIsDropped() {
+        let selfAssigned = IPAddress(bytes: [169, 254, 20, 7])
+        let global = IPAddress(bytes: [0x20, 0x01, 0x0d, 0xb8, 0, 1] + [UInt8](repeating: 0, count: 9) + [0x10])
+        let linkLocal = IPAddress(bytes: [0xfe, 0x80] + [UInt8](repeating: 0, count: 13) + [1])
+        let accepted = FlowEvent(key: FlowKey(proto: .tcp, localPort: 50000, remote: me, remotePort: 51000), kind: .accepted, start: t0)
+        let lost: Set<IPAddress> = [selfAssigned, linkLocal]
+
+        var n = FlowNamer(localAddresses: [me, global, linkLocal], resolvers: [resolver])
+        n.followLocalAddresses([me, global, linkLocal], at: 100)
+        for second in stride(from: 101.0, through: 159, by: 1) { n.followLocalAddresses(lost, at: second) }
+        XCTAssertEqual(n.localAddresses, [me, global, linkLocal, selfAssigned], "kept while the checks have lacked them for under a minute")
+        XCTAssertEqual(n.observe(tcp(from: selfAssigned, to: me, port: 51000, flags: 0x12, seq: 1), at: t0), [], "a packet to an address still held is to this Mac")
+        n.followLocalAddresses(lost, at: 160)
+        XCTAssertEqual(n.localAddresses, lost, "dropped once no check has found them for a minute, in both families")
+        XCTAssertEqual(n.observe(tcp(from: selfAssigned, to: me, port: 51000, flags: 0x12, seq: 1), at: t0), [accepted], "the host that has the address now connected in")
+        n.followLocalAddresses([me, selfAssigned, linkLocal], at: 161)
+        XCTAssertTrue(n.localAddresses.contains(me), "an address the interface has again is this Mac's again")
+
+        var back = namer()
+        back.followLocalAddresses([me], at: 100)
+        for second in stride(from: 101.0, through: 130, by: 1) { back.followLocalAddresses([selfAssigned], at: second) }
+        back.followLocalAddresses([me, selfAssigned], at: 131)
+        for second in stride(from: 132.0, through: 190, by: 1) { back.followLocalAddresses([selfAssigned], at: second) }
+        XCTAssertTrue(back.localAddresses.contains(me), "a check that found it started the minute over")
+        back.followLocalAddresses([selfAssigned], at: 191)
+        XCTAssertFalse(back.localAddresses.contains(me))
+
+        var bare = namer()
+        bare.followLocalAddresses([me], at: 100)
+        for second in stride(from: 101.0, through: 400, by: 1) { bare.followLocalAddresses([], at: second) }
+        XCTAssertEqual(bare.localAddresses, [me], "an interface with no address keeps the ones it had")
+        bare.followLocalAddresses([selfAssigned], at: 401)
+        XCTAssertEqual(bare.localAddresses, [selfAssigned], "until a check finds it with one")
+
+        var read = namer()
+        read.followLocalAddresses([me], at: 100)
+        for second in stride(from: 101.0, through: 150, by: 1) { read.followLocalAddresses([selfAssigned], at: second) }
+        read.updateLocalAddresses([me, selfAssigned])
+        for second in stride(from: 151.0, through: 170, by: 1) { read.followLocalAddresses([selfAssigned], at: second) }
+        XCTAssertTrue(read.localAddresses.contains(me), "a reading prompted by a packet that found it started the minute over too")
     }
 
     func testFlowKeyTextMatchesConnectionShape() {

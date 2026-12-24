@@ -185,6 +185,14 @@ struct FlowNamer: Sendable {
     /// The addresses the last check of the interface found replaced: missing, with another
     /// of their family in their place.
     private var replacedAtLastCheck: Set<IPAddress> = []
+    /// The addresses held as this Mac's that the checks of the interface no longer find,
+    /// each with the time of the last check before the ones that lacked it.
+    private var unfoundSince: [IPAddress: Double] = [:]
+    /// The time of the last check of the interface.
+    private var lastCheck: Double?
+    /// How long the checks of the interface lack an address that has nothing in its place
+    /// before it is dropped.
+    static let addressLostAfter: Double = 60
     private var resolvers: Set<IPAddress>
     /// The capture interface's hardware address, on a link whose frames carry one.
     private var hardwareAddress: [UInt8]?
@@ -215,23 +223,35 @@ struct FlowNamer: Sendable {
 
     /// Addresses change with DHCP leases and network switches.
     mutating func updateLocalAddresses(_ addresses: Set<IPAddress>) {
-        if !addresses.isEmpty { local = addresses }
+        guard !addresses.isEmpty else { return }
+        local = addresses
+        unfoundSince = [:]
     }
 
-    /// Takes a reading of the interface made at one of its checks. An address the reading
-    /// has is this Mac's from here on. One it lacks is not dropped for that, unlike in
-    /// `updateLocalAddresses`: a reading taken every second will now and then find the
-    /// interface with only part of its addresses, as while a lease is renewed, with none, or
-    /// with only its link-local one. It is dropped when two checks in a row lack it and show
-    /// another address of its family that is not link-local: the interface is then on
-    /// another network, where the address it had can be another host's.
-    mutating func followLocalAddresses(_ reading: Set<IPAddress>) {
+    /// Takes a reading of the interface made at one of its checks, at `now` on a clock that
+    /// only runs forward. An address the reading has is this Mac's from here on. One it lacks
+    /// is not dropped for that, unlike in `updateLocalAddresses`: a reading taken every second
+    /// will now and then find the interface with only part of its addresses, as while a lease
+    /// is renewed, with none, or with only its link-local one. It is dropped when two checks
+    /// in a row lack it and show another address of its family that is not link-local: the
+    /// interface is then on another network, where the address it had can be another host's.
+    /// With nothing in its place it is dropped once no check has found it for
+    /// `addressLostAfter`, at a check that finds the interface with an address: the interface
+    /// has lost it, as when its lease ran out, and the network can give it to another host.
+    mutating func followLocalAddresses(_ reading: Set<IPAddress>, at now: Double) {
         local.formUnion(reading)
         let replaced = local.filter { address in
             !reading.contains(address) && reading.contains { $0.isV4 == address.isV4 && !$0.isLinkLocal }
         }
         local.subtract(replaced.intersection(replacedAtLastCheck))
         replacedAtLastCheck = replaced.intersection(local)
+
+        let lastFound = lastCheck ?? now
+        lastCheck = now
+        unfoundSince = Dictionary(uniqueKeysWithValues: local.subtracting(reading).map { ($0, unfoundSince[$0] ?? lastFound) })
+        if !reading.isEmpty {
+            local.subtract(unfoundSince.filter { now - $0.value >= Self.addressLostAfter }.keys)
+        }
     }
 
     /// The resolvers change with the network, as the addresses do; an empty reading keeps

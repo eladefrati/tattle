@@ -358,8 +358,10 @@ final class Sniffer: @unchecked Sendable {
                 lastAddressCheck = now
                 // An address the interface has gained is this Mac's from here on; a packet
                 // sent from it tells sooner, a reply sent to it does not. The address it had
-                // on the network before goes after two checks without it.
-                namer.followLocalAddresses(host.addresses(interface))
+                // on the network before goes after two checks without it, and one with
+                // nothing in its place after a minute of them. That minute is counted on the
+                // clock that stops while the Mac sleeps: time asleep is not time checked.
+                namer.followLocalAddresses(host.addresses(interface), at: ProcessInfo.processInfo.systemUptime)
                 follow(capture, interface: interface, direction: &direction, kernel: &kernel, namer: &namer, readingGateway: interfaceCheckDue)
                 // A new address comes with a network whose resolvers the system names a
                 // moment later, and once the address is known no packet prompts a reading,
