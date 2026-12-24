@@ -372,3 +372,32 @@ Preconditions:
     chosen in a launch, two presses failed with `nothing pressable labelled "Refresh"`; the
     button was there about 3 s after the tab was chosen, and the press then went through
     (`refresh-watch-first-open.txt`).
+- The fixes of the second round proven 2026-12-24 on the development Mac with Full Disk Access,
+  dev copy at the commit titled `fix(identify): read a node, perl, python, ruby or php process started with no arguments as reading its standard input, under a title too`, run `2026-12-24T124625`, on an empty data folder, with
+  plists in `~/Library/LaunchAgents` that were deleted after; none was loaded but the one
+  for `Load`. macOS's record named each row for its program.
+  - `RootDirectory` `<dir>` with a Developer ID app's binary (Ghostty's): the row read
+    `Ghostty, every 2 h · not loaded`, with no developer's name, and the detail had no
+    `Signed by`, `Team` or `Developer`, with `Login Items Settings` there, so macOS held
+    a record of it (`r2-startup-rootdir-elsewhere`). The run of 2026-12-23 above showed the
+    developer's name in the row and `Developer` on the page. With `RootDirectory` `/..`,
+    and with a link to `/`: `· Mitchell Hashimoto` in the row, `Signed by Mitchell
+    Hashimoto · Team 24VZTF6M5V` and `Developer` (`r2-startup-rootdir-dotdot`,
+    `r2-startup-rootdir-link`).
+  - `/usr/bin/sudo -R <dir> <that binary>`, `sudo -l /bin/ls` and `sudo -v /bin/ls`: no
+    signer in the row, and no `Signed by`, `Developer`, `Team` or `Runs Apple's` on the
+    page (`r2-startup-sudo-r`, `-l`, `-v`); `sudo -u root /bin/ls` beside them read
+    `launch item, not signed`. Whether macOS's record of a sudo line names a developer was
+    not read, so only the signer's absence is shown.
+  - `/usr/bin/caffeinate -x /bin/ls`, an option caffeinate does not have: no signer and no
+    `Runs Apple's`; `caffeinate -i /bin/ls`: `launch item, not signed`, `Runs Apple's ls`.
+  - node before a script with `--max-old-space-size=64`, and with
+    `--max_old_space_size=64`: `script, not signed`; with `--not-a-node-option`:
+    `unnamed code`.
+  - An agent its app registered, loaded and idle: `Updater, at login, by its app · not
+    running · Raycast Technologies Inc`, `State not running`, where `launchctl print` read
+    its job `state = not running` (`r2-startup-registered-idle`).
+  - `Load`, `Unload` and `Refresh`: an agent of the run's running `/usr/bin/perl
+    <dir>/loadme.pl` with `RunAtLoad`. `Load` on its page gave `State running, pid N` and
+    `Unload`, with launchd's job from that plist; `Unload` gave `not loaded` and `Load`,
+    with no such service left; `Refresh` was pressed after (`r2-load-*`).

@@ -506,3 +506,24 @@ Preconditions:
     naming the folder the command ran in (in the app, the `tattle-explain-<id>` folder), the
     platform, the shell, the OS version, the model and the date, and before the prompt a
     reminder holding the account's email address (`l298-system-prompt.txt`).
+- The fixes of the second round proven 2026-12-24 on the development Mac, dev copy at
+  the commit titled `fix(identify): read a node, perl, python, ruby or php process started with no arguments as reading its standard input, under a title too`, run `2026-12-24T124625`, with the fake provider and an empty data folder; five prompts
+  were sent and answered, and a sixth was sent as the run was stopped.
+  - A connection with no name: on a `connect garbage` connection the page read `No name
+    the connection did not start with a TLS or HTTP handshake`, and the recorded prompt's
+    `facts` held `Reach` alone (`r2-unnamed-explained`, `r2-prompt-unnamed.txt`).
+  - A perl script under a title it set: the prompt's key was the title, its facts and the
+    page held nothing of the agent's environment, and the answer showed with `Ask again`
+    alone and was not stored (`r2-titled-perl-explained`, `r2-prompt-titled-perl.txt`).
+  - A path that leaves an account by `..`: plists, not loaded, running
+    `/Applications/../Users/someone/../../opt/tool run` and `/tmp/<home>/../../Users/someone/Client
+    Acme/tool run`, the second through a folder whose own name is the home's placeholder.
+    The panel showed each whole; `Runs` in the prompts read `/opt/tool (1 argument, not
+    sent)` and `/Users/<other-user>/<folders>/tool (1 argument, not sent)`
+    (`r2-prompt-dotdot.txt`, `r2-prompt-home-dotdot.txt`).
+  - 16,000 watched paths under the home: the page opened 1.2 s after the row was pressed and
+    the answer showed 0.5 s after `Explain`; the prompt's `When` was the first paths, cut,
+    and ` <cut>`, 3,350 bytes in all (`r2-prompt-watch16k.txt`). `Confirm` kept it.
+  - Not run: `Quit` during `Explain`, an `Explain` answered while the panel is closed,
+    the `v3-codex-preset-flags` migration on a saved command, the presets as Settings shows
+    them, and a request to a real provider.

@@ -168,3 +168,38 @@ Preconditions:
   throughout, counted 2.9 and 3.0 a second over the same two windows, so the traffic of the
   two windows (319 and 179 packets a second on the capture interface) does not account for
   the difference.
+- `PanelState` seen in the app 2026-12-24 on the development Mac, dev copy at
+  the commit titled `fix(identify): read a node, perl, python, ruby or php process started with no arguments as reading its standard input, under a title too`, run `2026-12-24T124625`.
+  - `pv-reopen`: a `connect named` opened with the panel closed was in its app's page on
+    reopening, and over three more closes of 5 s the rows and the summary were in the
+    accessibility tree at the first read, 0.15 s after opening. `nc -l 127.0.0.1 49917`
+    started with the panel closed on Ports was listed on reopening (`r2-reopen-network`,
+    `r2-reopen-ports`).
+  - `pv-detail`: closed on the macOS row's page in Processes for 6 s, the panel reopened on
+    it (`r2-reopen-detail`).
+  - `pv-baseline`: closed for 10 s on Processes sorted by CPU, three times, the tree read
+    in a loop (`r2-baseline-timeline-*.txt`): `–` in all 22 rows on
+    screen from the first read to 0.4 s after opening, in the third until 1.3 s, with
+    figures again at 1.5 s.
+  - `pv-stop`, read with `/usr/bin/sample <pid> 20` in place of a Time Profiler trace:
+    closed on Ports, on Processes and on Network, each at the tab's list, the sample held
+    none of `PortsObserver.sweep`, `ProcessesObserver.refresh`, `ProcessUsageFallback`,
+    `PanelView.body` and `ResourcesLine.body`, and no view's `body` at all; open on Ports
+    it held `PortsObserver.sweep`, `PanelView.body` and `ResourcesLine.body`
+    (`r2-sample-*.txt`). Not sampled closed on a detail.
+  - `Quit` from a process's page and from a port's, `Load`, `Unload` and `Refresh`: each
+    page followed the change within a second (processes.md, ports.md, startup.md).
+  - Not run: the menu bar figures moving with the panel closed, an `Explain` answered
+    while closed, packet access `Install` and `Remove` with the panel closed during the
+    dialog and a failed `Remove`'s error, which need the password, and the provider set or
+    cleared before reopening on a detail.
+- While a person uses the Mac a click anywhere else closes the panel, at any moment of a
+  journey (seen 2026-12-24: open for 1.3 to 4.7 s in three of four tries). Check `ax
+  status` and reopen before each read and press; the panel comes back on the page it was
+  on. A window capture made within about 0.2 s of opening showed the headings with no rows,
+  twice, while the accessibility tree already had them: wait a second before `save`.
+- In three starts on an empty data folder, where `Show network in and out next to the
+  icon` is on, the panel opened in the first seconds closed within about 5 s, and
+  `launch` stopped at `the Network tab did not load`; in one start with the setting off
+  it stayed open. Clicks elsewhere were closing the panel during that run, so the cause is
+  not established. The app was running each time: write `run.txt` and go on.

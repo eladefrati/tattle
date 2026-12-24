@@ -631,3 +631,28 @@ Preconditions:
   counted from the SYN has nothing to count from. Not established: whether a packet was sent
   at all. The Mac had no IPv6 default route, and its route to 1.1.1.1 was the capture
   interface's.
+- The fixes of the second round proven 2026-12-24 on the development Mac with the broker,
+  dev copy at the commit titled `fix(identify): read a node, perl, python, ruby or php process started with no arguments as reading its standard input, under a title too`, run `2026-12-24T124625`, on an empty data folder, so every address was a
+  first contact.
+  - A name after a minute of capture: `connect named` 54 s and 70 s after the `capturing
+    on` line; both rows `example.com | http`, `outbound`. The log had no `kernel filter
+    rejected`.
+  - A `First contact` row named from DNS: after a lookup of github.com sent to the router
+    over UDP, a launch agent of the run's running a perl script under a 46-character name
+    opened a connection that sends nothing to that address's port 22. Its row read `<script>
+    to github.com, from DNS`, with the grey tag after the name, and its page `from DNS`
+    under the title, `First contact yes, never seen this address before` and `Name from a
+    DNS reply for the address`; history `github.com | dns`. On screen the script's name was
+    cut in the middle (`a-queue-worker-…e.pl to github.com`) and the name and the tag were
+    whole (`r2-first-contact-dns.png`). A long name from DNS was not seen: `connect`
+    reaches only its two hosts.
+  - Scripts that set a title, each with a marker in its agent's environment: a node script
+    that set it between two connections kept `titled.js | script, not signed` in both rows;
+    a node script that set it before its first connection read `early-title-server |
+    unnamed code`, and a perl script that set a title shorter than its line `ptitle |
+    unnamed code`, each row `<title>, 1 to the internet · unnamed code` with `Signed by
+    unnamed code`. The marker was in no row, page or prompt.
+  - Not run: a network switch, an address lost from the interface, and the ten-minute
+    wakeup count with no network, which need the Mac's network changed; a program that
+    renames a file over its own path, connects and exits, which needs a program of the
+    run's own.

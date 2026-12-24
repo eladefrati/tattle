@@ -49,7 +49,8 @@ to get to it (user POV)`, `Driving it with tattle-verify` (starting with
   2026-11-10; an Apple-signed file outside macOS 2026-11-15; a name as the program's word
   and a DNS reply matched to its query 2026-11-19; the second migration, a request split in
   its Host line, a process that keeps its executable and scripts that set their title
-  2026-12-23.
+  2026-12-23; a First contact row named from DNS and a title set before the first
+  connection 2026-12-24.
 - [Packet access](./packet-access.md): installing and removing the broker that gives the
   sniffer packets; the password step is the user's. Remove and Install proven 2026-10-25 on
   both copies, Remove from Startup and the refused callers on the release build; a
@@ -66,7 +67,9 @@ to get to it (user POV)`, `Driving it with tattle-verify` (starting with
   label with a space and an agent's PATH 2026-11-15; two agents sharing a label, its job
   given only to the plist it was loaded from, and Unload's check of that plist 2026-11-16;
   sudo and a changed root, a login-window agent, a label held from outside the folders, a
-  deleted plist, a login item its app has not turned on and `Refresh` 2026-12-23.
+  deleted plist, a login item its app has not turned on and `Refresh` 2026-12-23; a changed root that
+  leads back to the root folder, sudo and caffeinate options that run nothing the line names,
+  a registered agent loaded and idle, and `Load` and `Unload` 2026-12-24.
 - [Processes](./processes.md): running apps and programs with their helpers, memory and
   CPU, and Quit. Proven 2026-10-25; the macOS row, a script started by launchd, standard
   input under launchd, Python (with the Command Line Tools, with Xcode, and a Tk window),
@@ -76,10 +79,11 @@ to get to it (user POV)`, `Driving it with tattle-verify` (starting with
   an app with a helper and another account's process 2026-11-08; an Apple binary moved over a
   running program, Safari from its cryptex, a file put in a copy of one of Apple's apps and
   an app's files changed while it runs 2026-11-15; Force Quit, a long title, an ad hoc file
-  moved over a running program and a universal file whose slices differ 2026-12-23.
+  moved over a running program and a universal file whose slices differ 2026-12-23; jsc,
+  vim, an option of node and titled scripts 2026-12-24.
 - [Ports](./ports.md): what is listening, read by the code it runs. A script listening, its
   answer kept, and another account's listener proven 2026-11-08; a script deno runs and
-  Quit on a listener 2026-12-23.
+  Quit on a listener 2026-12-23; Quit on a perl listener 2026-12-24.
 - [Explain](./explain.md): the explanation at the end of every detail, the Apple gate on
   shipped rules, and what the prompt sends, through a local fake provider. Proven
   2026-10-27; an answer going with its code and one version of it, the shipped `claude` rule
@@ -87,12 +91,14 @@ to get to it (user POV)`, `Driving it with tattle-verify` (starting with
   2026-11-08; rows another process wrote into the rule table, for processes and ports, and a
   command that leaves its process group, 2026-11-15; Explain left and reopened, Confirm
   during Ask again, Quit during Explain, the provider picker, Settings' last prompt, an
-  unkept answer's provenance on two lines and the Claude Code preset's request 2026-12-23.
+  unkept answer's provenance on two lines and the Claude Code preset's request 2026-12-23;
+  a nameless connection's prompt, a path that leaves an account by ".." and 16,000 watched
+  paths 2026-12-24.
 - [Panel open and closed](./panel.md): closing the panel keeps its views and stops their
   work, and what reopening shows. Proven 2026-11-09 and 2026-12-23; the panel on the system's
   glass seen 2026-11-16 and 2026-11-22; the look since `v2026.12.1` over a white window, its
   tooltips, a row under the pointer, a disabled button and each page in light, and the
-  wakeups with the panel closed, 2026-12-23.
+  wakeups with the panel closed, 2026-12-23; the one object the views read, 2026-12-24.
 - [App icon and menu bar glyph](./icon.md): the bundle's icon and the menu bar eye, running
   and after a failed start. Proven 2026-11-12 on the test Mac.
 - [Version in Settings](./version.md): `<version> (<commit>)`, the committed version and the

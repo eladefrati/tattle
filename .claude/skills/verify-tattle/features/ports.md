@@ -64,3 +64,9 @@ Preconditions:
 - A process running as another account than its socket's creator rests on the unit test
   (`testAListenerRunsAsItsProcessNotItsSocket`): a socket-activated agent's listener on the test Mac
   (run `2026-11-08T221748`) stayed owned by launchd, and making one any other way needs root.
+- `Quit` on a listener proven again 2026-12-24 on the development Mac, dev copy at
+  the commit titled `fix(identify): read a node, perl, python, ruby or php process started with no arguments as reading its standard input, under a title too`, run `2026-12-24T124625`: a launch agent of the run's running `/usr/bin/perl
+  <dir>/server.pl`, which binds `127.0.0.1:18180`. The row read `18180, server.pl, TCP ·
+  localhost only · script, not signed`; `Quit server.pl` on its page ended the process and
+  the page read `No longer listening` 0.8 s after the press (`r2-port-before-quit`,
+  `r2-port-after-quit`).

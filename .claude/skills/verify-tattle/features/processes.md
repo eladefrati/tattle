@@ -294,3 +294,22 @@ Preconditions:
     read the same.
   - A node script that had set its title read `<title>, 1 process · node, unnamed code` here,
     while its Network row kept the script's name (network-names.md).
+- The fixes of the second round proven 2026-12-24 on the development Mac, dev copy at
+  the commit titled `fix(identify): read a node, perl, python, ruby or php process started with no arguments as reading its standard input, under a title too`, run `2026-12-24T124625`. Each program was a system tool or an installed interpreter
+  started by a launch agent of the run's, loaded from a plist outside the folders and booted
+  out after (`r2-processes-rows.txt` holds every row of the list).
+  - jsc: `jsc <dir>/loop.js` read `loop.js, 1 process · jsc script`, its detail `Signed by
+    script, not signed`, `Runs with jsc (<path>)`, `Interpreter signed by Apple`.
+  - vim: `vim -u NONE -es -S <dir>/loop.vim` read `loop.vim, 1 process · vim script`;
+    `vim -u NONE -es -c "<commands>"` read `vim, 1 process · vim, unnamed code`, `Signed
+    by unnamed code`.
+  - node with `--max_old_space_size=64` before its script: `listed.js, 1 process · node
+    script`.
+  - Titles, each agent with a marker in its environment: a node script that set its title read
+    `<title>, 1 process · node, unnamed code`, whether it set it before or after its first
+    connection, and a perl script that set a title shorter than its line `ptitle, 1 process ·
+    perl, unnamed code`. The marker was nowhere in the list.
+  - `Quit` from the page of `/usr/bin/perl <dir>/marker.pl`, five times, pressed at
+    different points of the three-second cycle: the process was gone 0.13 s after the first
+    press and the page read `No longer running` 0.6 to 0.9 s after each; after `Back` the
+    first time, the row was not in the list. None of the five is known to have fallen within a reading.
