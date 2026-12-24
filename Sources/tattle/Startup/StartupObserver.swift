@@ -5,7 +5,12 @@ import Observation
 @MainActor @Observable
 final class StartupObserver {
     private(set) var snapshot: StartupSnapshot?
+    /// True while a reading runs or another is to follow it.
     private(set) var isLoading = false
+    /// The last reading that began, running or done.
+    private var reading: Task<Void, Never>?
+    /// The reading that begins when that one is done, and answers every refresh asked for until then.
+    private var following: Task<Void, Never>?
     private let signatures = SignatureCache()
     private let read: @Sendable (SignatureCache) -> StartupSnapshot
 
@@ -14,10 +19,23 @@ final class StartupObserver {
         self.read = read
     }
 
+    /// Readings never overlap, so an older one cannot land after a newer one. A refresh asked
+    /// for during a reading gets another after it: what it was asked for, a job that was loaded
+    /// or unloaded, may have changed since that reading read it.
     func refresh() async {
-        guard !isLoading else { return }
         isLoading = true
-        defer { isLoading = false }
+        let next = following ?? Task { [reading] in
+            await reading?.value
+            self.reading = following
+            following = nil
+            await makeReading()
+            isLoading = following != nil
+        }
+        following = next
+        await next.value
+    }
+
+    private func makeReading() async {
         let (signatures, read) = (signatures, read)
         snapshot = await Task.detached(priority: .userInitiated) { read(signatures) }.value
     }

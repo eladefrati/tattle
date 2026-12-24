@@ -59,6 +59,9 @@ it. A detail adds facts, an explanation, and controls.
   deleted plists' records the one launchd names, or else the first (unit-tested only,
   `testTheRecordOfADeletedPlistReadsAsItsRunningJob`,
   `testOneRowAtMostShowsTheJobOfALabelDeletedPlistsHad`).
+- `st-refresh`: a refresh asked for while a reading runs, as `Load`, `Unload` and `Remove` do
+  when they end, gets one more reading after it (unit-tested only,
+  `testARefreshAskedForDuringAReadingReadsAgainAfterIt`).
 
 ## How to get to it (user POV)
 
@@ -210,7 +213,7 @@ Preconditions:
   wherever the list is scrolled, once the list is in: while the tab's first reading of a
   launch runs there is no list and no button, and the press fails with `nothing pressable
   labelled "Refresh"`. `$V ax wait "system jobs" 30` first. The button is disabled while a
-  reading runs.
+  reading runs or another is to follow it.
 - The dev copy has its own Full Disk Access grant, separate from the release app's;
   granted on the development Mac 2026-10-25 (run `2026-10-25T223546` listed the login items). On
   any other Mac (the test Mac) it has none until granted there. On 2026-12-23 it was found
