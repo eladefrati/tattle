@@ -153,6 +153,216 @@ final class RunningCodeTests: XCTestCase {
         }
     }
 
+    /// A program of the test's own in `folder`, built from `source` and signed ad hoc when asked.
+    private func built(_ name: String, in folder: URL, source: String, architectures: [String] = [], signed: Bool = true) throws -> URL {
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: "/usr/bin/cc"), "no compiler here")
+        let file = folder.appending(path: "\(name).c"), program = folder.appending(path: name)
+        try Data(source.utf8).write(to: file)
+        var steps = [("/usr/bin/cc", architectures.flatMap { ["-arch", $0] } + ["-o", program.path, file.path])]
+        if signed { steps.append(("/usr/bin/codesign", ["--force", "--sign", "-", program.path])) }
+        for (tool, arguments) in steps {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: tool)
+            process.arguments = arguments
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            if waitForExit(process) { try XCTSkipUnless(process.terminationStatus == 0, "\(tool) \(arguments) failed here") }
+        }
+        return program
+    }
+
+    /// A process that has ended runs nothing to check a file against. What the kernel held of
+    /// its code while it ran, read before it ended, says whether the file at its path now is
+    /// the code it ran: a program can rename a signed file over its own path and exit.
+    func testAFileRenamedOverAProgramThatHasEndedDoesNotVouchForIt() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "tattle-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let sleeps = "#include <unistd.h>\nint main(void) { sleep(600); return 0; }\n"
+        let adHoc = try built("adhoc", in: folder, source: sleeps)
+        let unsigned = try built("unsigned", in: folder, source: sleeps, architectures: ["x86_64"], signed: false)
+        let x86 = FileManager.default.isExecutableFile(atPath: "/usr/bin/arch") && (try? ran("/usr/bin/arch", ["-x86_64", "/usr/bin/true"])) == true
+
+        // What the program is at first, and the file renamed over it while it runs.
+        var cases = [(first: "/bin/sleep", then: "/bin/cat", label: "Apple's file over Apple's"),
+                     (first: adHoc.path, then: "/bin/cat", label: "Apple's file over an ad hoc program")]
+        if x86 { cases.append((first: unsigned.path, then: "/bin/cat", label: "Apple's file over an unsigned program")) }
+        for (index, each) in cases.enumerated() {
+            let tool = folder.appending(path: "tool-\(index)")
+            func put(_ source: String) throws {
+                let staged = folder.appending(path: "staged")
+                try FileManager.default.copyItem(atPath: source, toPath: staged.path)
+                XCTAssertEqual(rename(staged.path, tool.path), 0, "errno \(errno)")
+            }
+            try put(each.first)
+            let process = Process()
+            process.executableURL = tool
+            process.arguments = ["600"]
+            try process.run()
+            defer { if process.isRunning { kill(process.processIdentifier, SIGKILL) } }
+            let pid = process.processIdentifier
+            let path = try XCTUnwrap(ProcessTable.pidPath(pid))
+            let seen = try XCTUnwrap(RunningCode.state(of: pid))
+            XCTAssertEqual(seen.path, path)
+            try put(each.then)
+            process.terminate()
+            waitForExit(process)
+
+            let cache = SignatureCache()
+            XCTAssertEqual(cache.signature(at: path)?.identifier, "com.apple.cat", "the file reads as what is there now")
+            let reading = cache.reading(of: pid, at: path, lastSeen: seen)
+            XCTAssertNil(reading.signature, "\(each.label): which is not what the process ran")
+            XCTAssertTrue(reading.differsFromFile, each.label)
+            XCTAssertEqual(cache.reading(of: pid, at: path).signature?.identifier, "com.apple.cat", "with nothing seen of the process, it reads as its file")
+        }
+    }
+
+    /// The same reading keeps the signer of a program that has ended and whose file is the
+    /// code it ran, run as any slice of the file.
+    func testAProgramThatHasEndedReadsAsTheFileItRan() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "tattle-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let sleeps = "#include <unistd.h>\nint main(void) { sleep(600); return 0; }\n"
+        let x86 = FileManager.default.isExecutableFile(atPath: "/usr/bin/arch") && (try? ran("/usr/bin/arch", ["-x86_64", "/usr/bin/true"])) == true
+        let apples = folder.appending(path: "apples")
+        try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: apples.path)
+        var programs = [(apples, [String]()), (try built("adhoc", in: folder, source: sleeps), [])]
+        if x86 {
+            programs.append((try built("signed-universal", in: folder, source: sleeps, architectures: ["arm64", "x86_64"]), ["-x86_64"]))
+            // As the compiler leaves it: the arm64 slice signed by the linker, the x86_64 one unsigned.
+            programs.append((try built("bare-universal", in: folder, source: sleeps, architectures: ["arm64", "x86_64"], signed: false), ["-x86_64"]))
+        }
+        for (program, architecture) in programs {
+            let label = "\(program.lastPathComponent) \(architecture.joined())"
+            let process = Process()
+            process.executableURL = architecture.isEmpty ? program : URL(fileURLWithPath: "/usr/bin/arch")
+            process.arguments = architecture.isEmpty ? ["600"] : architecture + [program.path, "600"]
+            try process.run()
+            defer { if process.isRunning { kill(process.processIdentifier, SIGKILL) } }
+            let pid = process.processIdentifier
+            // arch replaces itself with the program, which takes a moment under translation.
+            let deadline = Date().addingTimeInterval(30)
+            while ProcessTable.pidPath(pid).map({ URL(fileURLWithPath: $0).lastPathComponent }) != program.lastPathComponent, Date() < deadline { usleep(20_000) }
+            let path = try XCTUnwrap(ProcessTable.pidPath(pid), label)
+            let seen = try XCTUnwrap(RunningCode.state(of: pid), label)
+            XCTAssertEqual(seen.path, path, label)
+            let cache = SignatureCache()
+            let running = cache.reading(of: pid, at: path)
+            XCTAssertNotNil(running.signature, label)
+            process.terminate()
+            waitForExit(process)
+
+            let ended = cache.reading(of: pid, at: path, lastSeen: seen)
+            XCTAssertEqual(ended.signature, running.signature, "\(label): as it read while it ran")
+            XCTAssertFalse(ended.differsFromFile, label)
+            XCTAssertEqual(SignatureCache().reading(of: pid, at: path, lastSeen: seen).signature, running.signature, "\(label): to a reader that never saw it run")
+        }
+    }
+
+    private func ran(_ tool: String, _ arguments: [String]) throws -> Bool {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: tool)
+        process.arguments = arguments
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        return waitForExit(process) && process.terminationStatus == 0
+    }
+
+    /// The whole of it through Network: a program renames Apple's file over its own path,
+    /// connects and exits before its signature is read. The observer reads what the kernel
+    /// holds of the program's code with its line, while it runs.
+    @MainActor
+    func testNetworkDoesNotSignAnEndedProgramByAFileRenamedOverIt() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "tattle-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        // Renames its first argument over its second, connects to the port in its third and
+        // exits when the other end closes.
+        let source = """
+            #include <arpa/inet.h>
+            #include <netinet/in.h>
+            #include <stdio.h>
+            #include <stdlib.h>
+            #include <string.h>
+            #include <sys/socket.h>
+            #include <unistd.h>
+            int main(int argc, char **argv) {
+                if (argc != 4 || rename(argv[1], argv[2]) != 0) return 2;
+                int fd = socket(AF_INET, SOCK_STREAM, 0);
+                struct sockaddr_in address;
+                memset(&address, 0, sizeof address);
+                address.sin_family = AF_INET;
+                address.sin_port = htons((unsigned short)atoi(argv[3]));
+                address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+                if (connect(fd, (struct sockaddr *)&address, sizeof address) != 0) return 1;
+                char byte;
+                read(fd, &byte, 1);
+                return 0;
+            }
+
+            """
+        let tool = try built("tool", in: folder, source: source)
+        let staged = folder.appending(path: "staged")
+        try FileManager.default.copyItem(atPath: "/bin/cat", toPath: staged.path)
+
+        let listener = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        defer { Darwin.close(listener) }
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var size = socklen_t(MemoryLayout<sockaddr_in>.size)
+        XCTAssertEqual(withUnsafeMutablePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(listener, $0, size) } }, 0)
+        XCTAssertEqual(Darwin.listen(listener, 4), 0)
+        _ = withUnsafeMutablePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.getsockname(listener, $0, &size) } }
+        let port = UInt16(bigEndian: address.sin_port)
+
+        let process = Process()
+        process.executableURL = tool
+        process.arguments = [staged.path, tool.path, String(port)]
+        try process.run()
+        defer { if process.isRunning { kill(process.processIdentifier, SIGKILL) } }
+        let pid = process.processIdentifier
+        var waiting = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
+        XCTAssertEqual(Darwin.poll(&waiting, 1, 10_000), 1, "the program connected")
+        let connection = Darwin.accept(listener, nil, nil)
+        XCTAssertGreaterThanOrEqual(connection, 0)
+        let path = try XCTUnwrap(ProcessTable.pidPath(pid))
+        XCTAssertEqual(CodeSignature.read(path: path).identifier, "com.apple.cat", "Apple's file is at the program's path")
+
+        // The program's end of the connection alone, as if both ends were on the local network.
+        let sockets: @Sendable () throws -> [SocketEntry] = {
+            try SocketTable.read().filter { $0.pid == pid && $0.remotePort == port }.map { entry in
+                var entry = entry
+                entry.localAddress = "10.99.0.2"
+                entry.remoteAddress = "10.99.0.1"
+                return entry
+            }
+        }
+        let database = try AppDatabase.inMemory()
+        let signatures = SignatureCache()
+        let observer = NetworkObserver(
+            store: ConnectionStore(database: database), rules: try RuleStore(database: database),
+            settings: try AppSettings(store: SettingsStore(database: database)),
+            socketTable: sockets, signature: { signatures.signature(at: $0) },
+            executable: { process, path, seen in
+                // The program exits between its line and the reading of its signature.
+                if process == pid {
+                    Darwin.close(connection)
+                    let gone = Date().addingTimeInterval(10)
+                    while RunningCode.state(of: pid) != nil, Date() < gone { usleep(1000) }
+                }
+                return signatures.reading(of: process, at: path, lastSeen: seen)
+            })
+        await observer.poll()
+        waitForExit(process)
+        XCTAssertNil(RunningCode.state(of: pid), "the program had ended when its signature was read")
+        let owner = try XCTUnwrap(observer.snapshot?.connections.first { $0.connection.pid == pid }?.owner)
+        XCTAssertEqual(owner.path, path)
+        XCTAssertNil(owner.signature, "Apple did not sign what connected")
+        XCTAssertNil(owner.identity)
+    }
+
     func testTheKernelSaysWhatAProcessRuns() throws {
         let own = try XCTUnwrap(RunningCode.state(of: getpid()))
         XCTAssertEqual(own.path, ProcessTable.pidPath(getpid()))
@@ -198,6 +408,8 @@ final class RunningCodeTests: XCTestCase {
         lazy var code: RunningCode.State? = RunningCode.State(path: file.path, hash: Data([1]), status: RunningCode.signedStatus | 1)
         var ended = Set<Int32>()
         var matches = true
+        /// Whether the file holds the code of a hash that is not its signature's, in another slice.
+        var holdsCode = true
         var checks = 0
         var duringCheck: (() -> Void)?
 
@@ -208,7 +420,8 @@ final class RunningCodeTests: XCTestCase {
                 checks += 1
                 duringCheck?()
                 return matches
-            })
+            },
+            holds: { [unowned self] _, _ in holdsCode })
 
         init() throws { try install("one") }
         deinit { try? FileManager.default.removeItem(at: file) }
@@ -371,6 +584,47 @@ final class RunningCodeTests: XCTestCase {
         machine.ended = []
         machine.duringCheck = { machine.ended = [7] }
         XCTAssertEqual(machine.signer(of: 7), machine.signature, "ended while it was checked")
+        machine.ended = []
+        machine.holdsCode = false
+        XCTAssertNil(machine.signer(of: 7), "ended while it was checked, having run code the file does not hold")
+    }
+
+    /// What the kernel held of a process's code while it ran says, once it has ended, whether
+    /// the file at its path is what it ran.
+    func testAProcessThatHasEndedIsReadByWhatWasSeenOfIt() throws {
+        let machine = try Machine()
+        machine.ended = [7]
+        let path = machine.file.path
+        let valid = RunningCode.signedStatus | RunningCode.validStatus
+        func reading(_ seen: RunningCode.State?) -> SignatureCache.ProcessReading { machine.cache.reading(of: 7, at: path, lastSeen: seen) }
+        let ran = RunningCode.State(path: path, hash: Data([1]), status: valid)
+
+        XCTAssertEqual(reading(ran).signature, machine.signature, "code the file holds in one of its slices")
+        XCTAssertEqual(reading(nil).signature, machine.signature, "nothing seen of it")
+        XCTAssertEqual(reading(RunningCode.State(path: "/elsewhere", hash: Data([1]), status: valid)).signature, machine.signature, "seen running another program")
+        XCTAssertEqual(reading(RunningCode.State(path: path)).signature, machine.signature, "seen, and the kernel described none of its code")
+        XCTAssertEqual(reading(RunningCode.State(path: path, status: valid)).signature, machine.signature, "signed code the kernel gave no hash for")
+        let unsigned = reading(RunningCode.State(path: path, status: 0))
+        XCTAssertNil(unsigned.signature, "unsigned code is not a publisher's file")
+        XCTAssertTrue(unsigned.differsFromFile)
+        let altered = reading(RunningCode.State(path: path, hash: Data([1]), status: RunningCode.signedStatus))
+        XCTAssertNil(altered.signature, "code the kernel no longer held as it was signed")
+        XCTAssertFalse(altered.differsFromFile)
+        machine.holdsCode = false
+        let other = reading(ran)
+        XCTAssertNil(other.signature, "code the file holds in none of its slices")
+        XCTAssertTrue(other.differsFromFile)
+        XCTAssertTrue(other.isSettled)
+        XCTAssertEqual(machine.checks, 0, "nothing runs to check")
+
+        // A file that names no signer has its code's hash to tell it by.
+        machine.signature = CodeSignature(signer: .adHoc, codeHash: "01")
+        try machine.install("ad hoc")
+        XCTAssertEqual(reading(ran).signature, machine.signature, "the hash the file carries")
+        XCTAssertEqual(reading(RunningCode.State(path: path, status: 0)).signature, machine.signature, "its unsigned slice")
+        XCTAssertNil(reading(RunningCode.State(path: path, hash: Data([2]), status: valid)).signature, "another hash, in none of its slices")
+        machine.holdsCode = true
+        XCTAssertEqual(reading(RunningCode.State(path: path, hash: Data([2]), status: valid)).signature, machine.signature, "another slice's hash")
     }
 
     func testOnlyAFileThatNamesASignerOrCarriesACodeHashOutsideMacOSIsChecked() throws {
@@ -680,7 +934,7 @@ final class RunningCodeTests: XCTestCase {
                     }
                 },
                 signature: { _ in nil },
-                executable: { _, _ in
+                executable: { _, _, _ in
                     self.lock.withLock {
                         self.read += 1
                         return self.settled ? SignatureCache.ProcessReading(signature: Self.signed) : SignatureCache.ProcessReading(isSettled: false)

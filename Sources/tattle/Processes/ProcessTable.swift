@@ -224,10 +224,12 @@ struct RunningProcesses: Sendable {
     /// The hash of the code the kernel holds for the process (`RunningCode.State.hash`). Nil
     /// for unsigned code, and for a process the kernel will not describe.
     var codeHash: @Sendable (Int32) -> Data?
+    /// What the kernel holds of the code the pid's process runs. Nil when it has exited.
+    var code: @Sendable (Int32) -> RunningCode.State? = { _ in nil }
 
     static let kernel = RunningProcesses(
         executable: { ProcessTable.pidPath($0) }, commandName: { ProcessTable.commandName($0) }, started: { ProcessTable.started($0) },
-        programVersion: { ProcessTable.programVersion($0) }, codeHash: { RunningCode.state(of: $0)?.hash })
+        programVersion: { ProcessTable.programVersion($0) }, codeHash: { RunningCode.state(of: $0)?.hash }, code: { RunningCode.state(of: $0) })
 }
 
 /// Reads every process without privileges. The list, parent, user and start time come

@@ -54,6 +54,29 @@ enum RunningCode {
         return SecCodeCheckValidity(code, [], nil) == errSecSuccess
     }
 
+    /// Whether the file at `path` holds code of the hash `hash` in one of its slices: the hash
+    /// the kernel held for a process that ran from the file, which `arch` or Rosetta may have
+    /// run as a slice that is not this Mac's. A signature read from the file is of this Mac's
+    /// slice, so the others are asked for one by one.
+    static func isCode(_ hash: Data, ofFileAt path: String) -> Bool {
+        let url = URL(fileURLWithPath: path) as CFURL
+        return slices.contains { type, subtype in
+            var attributes: [CFString: Any] = [kSecCodeAttributeArchitecture: Int(type)]
+            if let subtype { attributes[kSecCodeAttributeSubarchitecture] = Int(subtype) }
+            var code: SecStaticCode?
+            var info: CFDictionary?
+            guard SecStaticCodeCreateWithPathAndAttributes(url, [], attributes as CFDictionary, &code) == errSecSuccess, let code,
+                  SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess else { return false }
+            return (info as? [CFString: Any])?[kSecCodeInfoUnique] as? Data == hash
+        }
+    }
+
+    /// The architectures a file can hold a program for that a Mac runs: x86_64, and arm64 with
+    /// and without pointer authentication (arm64e).
+    private static let slices: [(type: cpu_type_t, subtype: cpu_subtype_t?)] = [
+        (CPU_TYPE_X86_64, nil), (CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL), (CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64E),
+    ]
+
     /// `csops`, the system call the kernel answers about a process's code signature with. It
     /// is in libSystem and in no SDK header, so it is resolved at run time: where it is
     /// missing no hash is read, and a check is made at every reading instead of being kept.

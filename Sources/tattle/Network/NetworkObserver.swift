@@ -28,7 +28,7 @@ final class NetworkObserver {
     private let settings: AppSettings
     private let socketTable: @Sendable () throws -> [SocketEntry]
     private let signature: @Sendable (String) -> CodeSignature?
-    private let executable: @Sendable (Int32, String) -> SignatureCache.ProcessReading
+    private let executable: @Sendable (Int32, String, RunningCode.State?) -> SignatureCache.ProcessReading
     private var tracker = ConnectionTracker()
     private var owners: [Int32: ConnectionOwner] = [:]
     /// The owners that rest on a reading that was not settled, each with how many more times
@@ -80,14 +80,15 @@ final class NetworkObserver {
     /// keeps changing never settles, and each reading of it reads the file's signature.
     static let ownerReadings = 3
 
-    /// `signature` reads a file's signature and `executable` a process's, for its pid and its
-    /// executable's path. `running` says what a pid runs now.
+    /// `signature` reads a file's signature and `executable` a process's, for its pid, its
+    /// executable's path and what the kernel held of its code before its line was read.
+    /// `running` says what a pid runs now.
     init(store: ConnectionStore, rules: RuleStore, settings: AppSettings,
          socketTable: @escaping @Sendable () throws -> [SocketEntry] = { try SocketTable.read() },
          processRecords: @escaping @Sendable () -> ProcessRecords? = { ProcessTable.records() },
          running: RunningProcesses = .kernel,
          signature: (@Sendable (String) -> CodeSignature?)? = nil,
-         executable: (@Sendable (Int32, String) -> SignatureCache.ProcessReading)? = nil,
+         executable: (@Sendable (Int32, String, RunningCode.State?) -> SignatureCache.ProcessReading)? = nil,
          sniffer: @escaping SnifferFactory = { Sniffer(onEvents: $0, onStatus: $1) }) {
         makeSniffer = sniffer
         self.store = store
@@ -98,7 +99,7 @@ final class NetworkObserver {
         self.running = running
         let signatures = SignatureCache()
         self.signature = signature ?? { signatures.signature(at: $0) }
-        self.executable = executable ?? { signatures.reading(of: $0, at: $1) }
+        self.executable = executable ?? { signatures.reading(of: $0, at: $1, lastSeen: $2) }
     }
 
     /// Returns at once: history is read off the main actor, since a long one takes long
@@ -379,12 +380,14 @@ final class NetworkObserver {
                 let unresolved = ConnectionOwner.unresolved(opened: opened, known: owners, running: running)
                 var programVersions: [Int32: Int32] = [:]
                 var codeHashes: [Int32: Data] = [:]
+                var codes: [Int32: RunningCode.State] = [:]
                 for pid in unresolved {
                     programVersions[pid] = running.programVersion(pid)
                     codeHashes[pid] = running.codeHash(pid)
+                    codes[pid] = running.code(pid)
                 }
                 let lines = records?.lines(unresolved)
-                let resolved = Self.resolve(unresolved, lines: lines, programVersions: programVersions, codeHashes: codeHashes,
+                let resolved = Self.resolve(unresolved, lines: lines, programVersions: programVersions, codeHashes: codeHashes, codes: codes,
                                             readAgain: readAgain, readings: readings, signature: signature, executable: executable)
                 return (entries, resolved.owners, resolved.readAgain)
             }.value
@@ -403,8 +406,8 @@ final class NetworkObserver {
     /// most. One the process table could not be read for is among `unresolved` until it is read.
     private nonisolated static func resolve(
         _ unresolved: Set<Int32>, lines: ProcessLines?, programVersions: [Int32: Int32], codeHashes: [Int32: Data],
-        readAgain: [Int32: Int], readings: Int,
-        signature: (String) -> CodeSignature?, executable: (Int32, String) -> SignatureCache.ProcessReading
+        codes: [Int32: RunningCode.State], readAgain: [Int32: Int], readings: Int,
+        signature: (String) -> CodeSignature?, executable: (Int32, String, RunningCode.State?) -> SignatureCache.ProcessReading
     ) -> (owners: [Int32: ConnectionOwner], readAgain: [Int32: Int]) {
         var result: [Int32: ConnectionOwner] = [:]
         var readAgain = readAgain
@@ -425,7 +428,7 @@ final class NetworkObserver {
                 runningApp: { NSRunningApplication(processIdentifier: $0)?.bundleURL?.path },
                 responsible: { lines.responsible[$0] }, programVersion: programVersions[pid], codeHash: codeHashes[pid],
                 executable: { process, path in
-                    let reading = executable(process, path)
+                    let reading = executable(process, path, codes[process])
                     if !reading.isSettled { isSettled = false }
                     return reading.signature
                 }, signature: signature)

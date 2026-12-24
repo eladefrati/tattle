@@ -69,6 +69,6 @@ extension NetworkObserver {
         sniffer: @escaping SnifferFactory = { Sniffer(onEvents: $0, onStatus: $1) }
     ) {
         self.init(store: store, rules: rules, settings: settings, socketTable: socketTable, processRecords: processRecords,
-                  running: running, signature: signature, executable: { SignatureCache.ProcessReading(signature: signature($1)) }, sniffer: sniffer)
+                  running: running, signature: signature, executable: { _, path, _ in SignatureCache.ProcessReading(signature: signature(path)) }, sniffer: sniffer)
     }
 }

@@ -88,6 +88,15 @@ resolved at run time. Without it every reading makes the check, and a process on
 out, which nothing then tells from one whose file is gone, shows no signer where it would
 read as its file (`Identify/RunningCode.swift`).
 
+A process that has ended runs nothing to check. Network reads what the kernel holds of an
+owner's code with its line, while it runs, and a short-lived owner that has ended by the time
+its signature is read is judged by that: unsigned code is not a file that names a signer, and
+code whose hash the file holds in none of its slices is another file's, so a program that
+renames a signed file over its own path, connects and exits has no signer. A process that
+ends while it is checked is judged the same way, by what was read of it before the check.
+With nothing seen of it, as in Processes and Ports for a process that ends between the table
+and its signature, it reads as its file.
+
 Helpers are attributed to their app by
 walking the parent chain and by path containment (`Slack Helper (GPU)` lives inside
 `Slack.app`). A service launchd started for an app has neither, so it is filed under the

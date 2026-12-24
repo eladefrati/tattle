@@ -205,6 +205,19 @@ Preconditions:
   `65af67a`): after Apple's binary was renamed over a running ad hoc signed program, a
   connection it opened from a pid with none open before showed no signer, and a pid that had
   a connection open before the swap kept `ad hoc signed`.
+- A program that renames a signed file over its own path, connects and exits before its
+  signature is read is read by what the kernel held of its code while it ran, taken with its
+  line (`SignatureCache.reading(of:at:lastSeen:)`). Measured with `EndedProcessSimulationTests`
+  on Apple silicon, macOS 26.7.2, load 33 to 66, not in the app:
+  - A program that renamed a copy of Apple's `cat` over itself, connected and exited 0 to
+    50 ms later, 40 runs a lifetime (`TATTLE_SIM_ATTACK_RUNS=40`): a reader not told what
+    the kernel held signed it as Apple's file in 57 of 280 runs (26 of 40 at 5 ms, 31 of 40
+    at 10 ms), the reader that is told in none of 280.
+  - 179 command-line programs started with `--version` and read once they had exited
+    (`TATTLE_SIM_PROGRAMS`, with `TATTLE_SIM_X86=1` each also as x86_64): of 272 runs that
+    reached the check (115 of Apple's Command Line Tools as started and 115 as x86_64, 41 ad
+    hoc signed, one publisher's), none lost its signer; 35 runs were killed at 3 s. Under
+    Rosetta the kernel gives the hash of the x86_64 slice.
 - Xcode Service holds no connection, so its row in this tab rests on the unit test
   (`testAnAppAmongApplesDeveloperToolsReadsAsUnnamedCode` in `NetworkSnapshotTests`).
 - A foreign executable inside a copy of a publisher's bundle rests on the unit tests

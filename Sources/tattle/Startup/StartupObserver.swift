@@ -66,17 +66,21 @@ final class SignatureCache: @unchecked Sendable {
     private let read: @Sendable (String) -> CodeSignature.Reading
     private let running: @Sendable (Int32) -> RunningCode.State?
     private let matchesFile: @Sendable (Int32) -> Bool
+    private let holds: @Sendable (String, Data) -> Bool
 
+    /// `holds` says whether the file at a path holds code of a hash in any of its slices.
     init(
         files: @escaping @Sendable (String) -> [String] = { CodeSignature.files(readAt: $0) },
         read: @escaping @Sendable (String) -> CodeSignature.Reading = { CodeSignature.reading(path: $0) },
         running: @escaping @Sendable (Int32) -> RunningCode.State? = { RunningCode.state(of: $0) },
-        matchesFile: @escaping @Sendable (Int32) -> Bool = { RunningCode.matchesFile($0) }
+        matchesFile: @escaping @Sendable (Int32) -> Bool = { RunningCode.matchesFile($0) },
+        holds: @escaping @Sendable (String, Data) -> Bool = { RunningCode.isCode($1, ofFileAt: $0) }
     ) {
         self.files = files
         self.read = read
         self.running = running
         self.matchesFile = matchesFile
+        self.holds = holds
     }
 
     func signature(at path: String) -> CodeSignature? { reading(at: path).entry.signature }
@@ -105,13 +109,19 @@ final class SignatureCache: @unchecked Sendable {
     /// nothing to tell them apart by, nor has unsigned code from a file that names no signer.
     func signature(of pid: Int32, at path: String) -> CodeSignature? { reading(of: pid, at: path).signature }
 
-    func reading(of pid: Int32, at path: String) -> ProcessReading {
+    func reading(of pid: Int32, at path: String) -> ProcessReading { reading(of: pid, at: path, lastSeen: nil) }
+
+    /// `lastSeen` is what the kernel held of the process's code when the caller last saw it
+    /// running, for a process that has ended by now: a short-lived one is often gone before
+    /// its signature is read, and a file renamed over its path would speak for it. With
+    /// nothing seen of it, a process that has ended reads as its file.
+    func reading(of pid: Int32, at path: String, lastSeen: RunningCode.State?) -> ProcessReading {
         let (entry, isSettled) = reading(at: path)
         guard entry.signature.namesSigner || entry.signature.codeHash != nil, !ApplesProgram.isInstalled(at: path) else {
             return ProcessReading(signature: entry.signature, isSettled: isSettled)
         }
-        guard let runs = runs(pid, entry, isSettled: isSettled, at: path) else { return ProcessReading(isSettled: false) }
-        // A process that has ended reads as its file whether or not the file's reading settled.
+        guard let runs = runs(pid, entry, isSettled: isSettled, at: path, lastSeen: lastSeen) else { return ProcessReading(isSettled: false) }
+        // A process that has ended is read whether or not the file's reading settled.
         return ProcessReading(signature: runs == .itsFile ? entry.signature : nil, isSettled: isSettled, differsFromFile: runs == .anotherFile)
     }
 
@@ -157,9 +167,9 @@ final class SignatureCache: @unchecked Sendable {
     /// program keeps its pid. So it is kept for the code the kernel says the process runs
     /// together with the versions of the files, and counts only when neither changed while the
     /// check was made: what changed meanwhile may not be what was checked. A process that has
-    /// ended runs nothing, and reads as its file does.
-    private func runs(_ pid: Int32, _ entry: Entry, isSettled: Bool, at path: String) -> Runs? {
-        guard let code = running(pid) else { return .itsFile }
+    /// ended runs nothing to check: it is read by what was last seen of it (`ran`).
+    private func runs(_ pid: Int32, _ entry: Entry, isSettled: Bool, at path: String, lastSeen: RunningCode.State?) -> Runs? {
+        guard let code = running(pid) else { return ran(lastSeen, entry, at: path) }
         guard isSettled, code.path == path else { return nil }
         // A file that names no signer has only its code's hash to lend: the kernel's hash for
         // the process says whether it is that code, and where it differs the check says
@@ -182,10 +192,29 @@ final class SignatureCache: @unchecked Sendable {
         // is not the file that was read, whatever the check would say of it.
         guard Self.versions(of: path, entry.files) == entry.versions else { return nil }
         let matches = matchesFile(pid)
-        guard let after = running(pid) else { return .itsFile }
+        guard let after = running(pid) else { return ran(code, entry, at: path) }
         guard after == code, Self.versions(of: path, entry.files) == entry.versions else { return nil }
         if code.hash != nil { keep(Verdict(code: code, versions: entry.versions, matches: matches), for: pid) }
         return Runs(matches: matches, code)
+    }
+
+    /// What a process that has ended ran, against the file at its path, given what the kernel
+    /// held of its code when it was last seen running. Its file, unless that says otherwise:
+    /// unsigned code is not a file that names a signer, and code of a hash the file holds in
+    /// none of its slices is another file's. Code the kernel no longer held as it was signed
+    /// reads as it would have while the process ran. Where nothing was seen of the process, or
+    /// it then ran from another path, or the kernel gave no hash for its code, nothing says the
+    /// file is not what it ran.
+    private func ran(_ seen: RunningCode.State?, _ entry: Entry, at path: String) -> Runs {
+        guard let seen, seen.path == path else { return .itsFile }
+        if seen.isUnsigned { return entry.signature.namesSigner ? .anotherFile : .itsFile }
+        guard let hash = seen.hash else { return .itsFile }
+        if hash.map({ String(format: "%02x", $0) }).joined() == entry.signature.codeHash { return seen.isInvalid && entry.signature.namesSigner ? .changedInMemory : .itsFile }
+        // The other slices are read from the file as it is now: one that changed since its
+        // signature was read is not the file the signature is of.
+        guard Self.versions(of: path, entry.files) == entry.versions, holds(path, hash),
+              Self.versions(of: path, entry.files) == entry.versions else { return .anotherFile }
+        return seen.isInvalid ? .changedInMemory : .itsFile
     }
 
     private func keep(_ verdict: Verdict, for pid: Int32) {
