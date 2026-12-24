@@ -189,7 +189,8 @@ final class EndedProcessSimulationTests: XCTestCase {
                     try FileManager.default.copyItem(at: built, to: tool)
                     try FileManager.default.copyItem(atPath: "/bin/cat", toPath: staged.path)
                     var pid: pid_t = 0
-                    let argv = [tool.path, staged.path, tool.path, String(port), String(lifetime)].map { strdup($0) } + [nil]
+                    let command = [tool.path, staged.path, tool.path, String(port), String(lifetime)]
+                    let argv = command.map { strdup($0) } + [nil]
                     defer { argv.forEach { free($0) } }
                     guard posix_spawn(&pid, tool.path, nil, nil, argv, environ) == 0 else {
                         failed += 1
