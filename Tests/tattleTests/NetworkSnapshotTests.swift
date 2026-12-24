@@ -307,14 +307,14 @@ final class NetworkSnapshotTests: XCTestCase {
         XCTAssertTrue(told.contains("Reach"), "\(told)")
     }
 
-    /// Nor is it told what is true of this connection alone: its protocol and state, and when
-    /// it opened.
+    /// Nor is it told what is true of this connection alone: its protocol and state, when it
+    /// opened, and why the sniffer found no name for it.
     func testAHostIsExplainedWithoutTheConnectionsOwnFacts() {
         for preExisting in [false, true] {
             var opened = connection(1, "1.1.1.1")
             opened.preExisting = preExisting
-            let facts = LiveConnection(connection: opened, owner: ConnectionOwner(processName: "tool"), isNew: false).facts(now: t0)
-            for name in ["Protocol", "Since"] {
+            let facts = LiveConnection(connection: opened, owner: ConnectionOwner(processName: "tool"), isNew: false, outcome: .unnamed(.timeout)).facts(now: t0)
+            for name in ["Protocol", "Since", "No name"] {
                 XCTAssertEqual(facts.filter { $0.name == name }.map(\.inPrompt), [false], "the panel shows \(name), and the model is not told")
             }
         }

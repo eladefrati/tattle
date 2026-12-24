@@ -289,7 +289,7 @@ struct LiveConnection: Equatable, Sendable, Identifiable {
         if let name {
             facts.append(Fact(name: "Name from", value: name.source.text))
         } else if let unnamedReason {
-            facts.append(Fact(name: "No name", value: unnamedReason.text))
+            facts.append(Fact(name: "No name", value: unnamedReason.text, inPrompt: false))
         }
         return facts
     }
