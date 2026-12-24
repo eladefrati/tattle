@@ -1433,6 +1433,26 @@ final class LaunchedCodeTests: XCTestCase {
         XCTAssertEqual(less.script, "/usr/bin/zless")
     }
 
+    /// Node takes the path of `--config-file` only after "=". Some releases take that of
+    /// `--experimental-config-file`, and the value of `--experimental-specifier-resolution`, from
+    /// the next word as well, and others do not: a script's name there is the script.
+    func testNodesScriptIsNotTheValueOfAnOptionThatTakesNoneInTheNextWord() {
+        let node = "/opt/homebrew/bin/node"
+        let commands: [([String], String)] = [
+            (["--config-file", "/x/app.js", "/bin/ls"], "/x/app.js"), (["--config-file", "app"], "app"), (["--config_file", "/x/app.js"], "/x/app.js"),
+            (["--experimental-default-config-file", "/x/app.js"], "/x/app.js"),
+            (["--experimental-config-file", "/x/app.js"], "/x/app.js"), (["--experimental-config-file", "app.mts", "/x/b.js"], "app.mts"),
+            (["--experimental-specifier-resolution", "/x/app.mjs"], "/x/app.mjs"), (["--es-module-specifier-resolution", "/x/app.cjs"], "/x/app.cjs"),
+            (["--experimental-config-file", "--no-warnings", "/x/app.js"], "/x/app.js"),
+            // The value, in the releases that take it there.
+            (["--experimental-config-file", "/x/node.json", "/x/app.js"], "/x/app.js"), (["--es-module-specifier-resolution", "node", "/x/app.js"], "/x/app.js"),
+        ]
+        for (arguments, path) in commands {
+            XCTAssertEqual(code(node, arguments), script(path, run: node), "\(arguments)")
+        }
+        XCTAssertEqual(code(node, ["--config-file"]), .standardInput(interpreter: "node"))
+    }
+
     /// Answers are kept under the identity a launch item's line gives: a line here that
     /// starts to give another loses them.
     func testAnOrdinaryLaunchItemKeepsTheIdentityItsAnswersAreUnder() throws {

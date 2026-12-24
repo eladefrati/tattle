@@ -814,6 +814,10 @@ enum LaunchedCode: Equatable, Sendable {
             case attached
             /// As `attached`, else the next word when that is not an option (`deno --lock`).
             case nextUnlessAnOption
+            /// As `nextUnlessAnOption`, but for a word with a JavaScript or TypeScript file's
+            /// extension: some releases of the program take no value in the next word, and there
+            /// it is the script.
+            case nextUnlessAScript
             /// Octal digits in the same word ("-l012"), and the letters after them are options
             /// again ("-lne").
             case octal
@@ -944,7 +948,9 @@ enum LaunchedCode: Equatable, Sendable {
             if let attached { return takes == .none ? nil : String(attached) }
             switch takes {
             case .required: break
-            case .nextUnlessAnOption: if index < arguments.count, arguments[index].hasPrefix("-") { return nil }
+            case .nextUnlessAnOption, .nextUnlessAScript:
+                guard index < arguments.count, !arguments[index].hasPrefix("-") else { return nil }
+                if takes == .nextUnlessAScript, isJavaScriptFile(arguments[index]) { return nil }
             case .none, .attached, .octal, .octalOrHex: return nil
             }
             guard index < arguments.count else { return nil }
@@ -984,7 +990,7 @@ enum LaunchedCode: Equatable, Sendable {
                     letters = letters.first == "x" ? letters.dropFirst().drop(while: \.isHexDigit) : letters.drop { ("0"..."7").contains($0) }
                 case .none:
                     if each("-\(letter)", nil, index) { return .stopped }
-                case .required, .attached, .nextUnlessAnOption:
+                case .required, .attached, .nextUnlessAnOption, .nextUnlessAScript:
                     let taken = value(takes, attached: letters.isEmpty ? nil : letters)
                     if each("-\(letter)", taken, index) { return .stopped }
                     letters.removeAll()
@@ -992,6 +998,11 @@ enum LaunchedCode: Equatable, Sendable {
             }
         }
         return .nothing
+    }
+
+    /// Whether a word is the name of a JavaScript or TypeScript file, by its extension.
+    private static func isJavaScriptFile(_ word: String) -> Bool {
+        ["js", "jsx", "ts", "tsx", "mjs", "cjs", "mts", "cts"].contains((word as NSString).pathExtension)
     }
 
     // MARK: - Tables
@@ -1055,7 +1066,10 @@ enum LaunchedCode: Equatable, Sendable {
             decides: ["-r": .code, "-R": .code, "-B": .code, "-E": .code, "-S": .named, "-f": .file, "-F": .file], writesItsTitle: true)),
         // Options from `node --help` (26), where a boolean has a `--no-` form too, with the
         // options of V8 (`V8Options`), and the ones with a value that earlier releases had.
-        // Node reads an underscore in any option's name as a dash.
+        // Node reads an underscore in any option's name as a dash. Its manual page has the path
+        // of `--config-file` only after "=". Under its older name, `--experimental-config-file`,
+        // some releases take it in the next word too (24.11, 26.0) and later ones do not, and
+        // from 19 on `--experimental-specifier-resolution` takes no next word either.
         "node": .interpreter(Interpreter(
             options: Options(
                 words: """
@@ -1063,13 +1077,13 @@ enum LaunchedCode: Equatable, Sendable {
                 --allow-fs-vfs --allow-fs-write: --allow-inspector --allow-net --allow-openssl-store --allow-wasi
                 --allow-worker --async-context-frame --bench --bench-isolation: --bench-name-pattern: --bench-reporter:
                 --bench-reporter-destination: --bench-samples: --bench-warmup: --build-sea: --build-snapshot
-                --build-snapshot-config: --check --completion-bash --conditions: --config-file: --cpu-prof
+                --build-snapshot-config: --check --completion-bash --conditions: --config-file:: --cpu-prof
                 --cpu-prof-dir: --cpu-prof-interval: --cpu-prof-name: --debug-port: --deprecation --diagnostic-dir:
                 --disable-proto: --disable-sigusr1 --disable-warning: --disable-wasm-trap-handler
                 --disallow-code-generation-from-strings --dns-result-order: --enable-etw-stack-walking --enable-fips
                 --enable-fips-indicator-events --enable-network-family-autoselection --enable-source-maps --entry-url
                 --env-file: --env-file-if-exists: --eval: --experimental-addon-modules --experimental-bench
-                --experimental-config-file: --experimental-default-config-file: --experimental-detect-module
+                --experimental-default-config-file --experimental-detect-module
                 --experimental-eventsource --experimental-ffi --experimental-global-navigator
                 --experimental-import-meta-resolve --experimental-import-text --experimental-inspector-network-resource
                 --experimental-loader: --experimental-network-inspection --experimental-package-map:
@@ -1108,13 +1122,17 @@ enum LaunchedCode: Equatable, Sendable {
                 --worker-snapshot --zero-fill-buffers -C: -c -e: -h -i -p: -pe: -r: -v --no-*
                 --max-old-space-size:: --max-semi-space-size:: --stack-size:: --stack-trace-limit:: --perf-basic-prof
                 --perf-basic-prof-only-functions --perf-prof --perf-prof-unwinding-info --harmony*
-                --experimental-default-type: --experimental-specifier-resolution: --es-module-specifier-resolution:
+                --experimental-default-type:
                 --experimental-policy: --policy-integrity: --experimental-permission --experimental-modules
                 --experimental-json-modules --experimental-wasm-modules --experimental-fetch --experimental-global-webcrypto
                 --experimental-global-customevent --experimental-network-imports --experimental-top-level-await
                 --experimental-shadow-realm --experimental-transform-types --experimental-test-snapshots
                 --experimental-wasi-unstable-preview1 --experimental-worker --experimental-report --experimental-watch
                 """,
+                special: [
+                    "--experimental-config-file": .nextUnlessAScript, "--experimental-specifier-resolution": .nextUnlessAScript,
+                    "--es-module-specifier-resolution": .nextUnlessAScript,
+                ],
                 engine: V8Options.takesValue, underscoresAreDashes: true, isGrouped: false),
             decides: ["-e": .code, "--eval": .code, "-p": .code, "--print": .code, "-pe": .code, "--run": .named], writesItsTitle: true)),
         // `-i` has it ask for its script a line at a time. `-P` is in no manual page: it
@@ -1207,8 +1225,7 @@ enum LaunchedCode: Equatable, Sendable {
             decides: ["-e": .code, "--eval": .code, "-p": .code, "--print": .code, "--aot-program-file": .file],
             subcommands: ["run": .runs],
             isScriptFile: { word in
-                word.hasPrefix("/") || word.hasPrefix("./")
-                    || ["js", "jsx", "ts", "tsx", "mjs", "cjs", "mts", "cts"].contains((word as NSString).pathExtension)
+                word.hasPrefix("/") || word.hasPrefix("./") || isJavaScriptFile(word)
             })),
         // Options from `deno run --help`, `deno serve --help` and `deno eval --help` (2.9); one
         // shown as `[=VALUE]` takes its value only in the same word. `--import` is `--preload`
