@@ -81,7 +81,8 @@ an explanation, and controls.
   Settings allows, only when no other row shows that job: a listed plist of the label comes
   first, then an item an app registered under it, and of two deleted plists' records the one
   launchd names, or else the first. A job from a plist that has no row, as when the deleted
-  plist was a link, shows in the record's (unit-tested only,
+  plist was a link, shows in the record's. It runs
+  `at login` (a daemon `at boot`), with no `by its app` (unit-tested only,
   `testTheRecordOfADeletedPlistReadsAsItsRunningJob`,
   `testTheRecordOfADeletedPlistReadsAsItsIdleJob`,
   `testOneRowAtMostShowsTheJobOfALabelDeletedPlistsHad`,

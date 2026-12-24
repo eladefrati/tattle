@@ -1268,6 +1268,18 @@ final class StartupSnapshotTests: XCTestCase {
                        "its own record shows it, not the first")
     }
 
+    /// Only an item its app registered runs by its app: a record of a plist says no such thing.
+    func testARecordOfAPlistDoesNotRunByItsApp() throws {
+        for (kind, plain) in [(LoginItem.Kind.agent, "at login"), (.daemon, "at boot")] {
+            func row(legacy: Bool) throws -> StartupItem {
+                try self.row([login("8.com.acme.job", name: "Acme", kind: kind, url: legacy ? "file:///bin/ls" : nil, legacy: legacy)])
+            }
+            XCTAssertEqual(try row(legacy: true).trigger, plain)
+            XCTAssertEqual(try row(legacy: true).whyHere(gone: false), "It runs \(plain).")
+            XCTAssertEqual(try row(legacy: false).trigger, plain + ", by its app")
+        }
+    }
+
     /// A legacy record of a kind Tattle does not list gives no row of its own.
     func testARecordOfAnUnknownKindDoesNotHideAnUnreadablePlist() {
         let url = URL(fileURLWithPath: "/Library/LaunchAgents/com.acme.agent.plist")

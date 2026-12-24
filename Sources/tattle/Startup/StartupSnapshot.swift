@@ -566,8 +566,9 @@ struct StartupSnapshot: Equatable, Sendable {
     private static func trigger(for item: LoginItem, place: String?) -> String? {
         switch item.kind {
         case .app, .loginItemHelper: "at login"
-        case .agent: (place ?? "at login") + ", by its app"
-        case .daemon: "at boot, by its app"
+        // No app registered a plist macOS only has a record of.
+        case .agent: item.legacy ? "at login" : (place ?? "at login") + ", by its app"
+        case .daemon: item.legacy ? "at boot" : "at boot, by its app"
         case .backgroundRefresh: "in the background"
         case .spotlightImporter: "when Spotlight indexes its files"
         case .dockTilePlugin: "while its app is in the Dock"
