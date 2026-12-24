@@ -504,16 +504,16 @@ Preconditions:
     flows a second handled. Before, 3,000 and 12,000 a second dropped none there. The
     simulation's socket table was empty, so no outcome had a row to change. That one
     transaction is what a batch makes rests on `testABatchOfOutcomesIsOneWriteToHistory`.
-  - With each flow's socket in the table for a second, 2026-12-23 on the development Mac
-    (debug build, 8 s, other builds running beside it, so the figures say more of the load
-    than of the build), three rounds a side, against the commit before readings were held for
-    their turn: at 200 flows a second about 200 rows listed, no event dropped and `lag` under
-    20 ms; at 1,000 a second about 10,000 of the 16,000 events dropped on both sides, `timer`
-    up to 1.3 s before and 1.8 s after, the main thread caught up 1 to 4 s after the last flow
-    before and 2 to 4 s after; at 3,000 a second 37,000 to 43,500 of the 48,000 dropped on
-    both, caught up after 3 to 10 s before and 5 s after. With the table empty, 3,000 a second
-    made about 300 readings and dropped no event on either side in the rounds the Mac was not
-    saturated in.
+  - With each flow's socket in the table for a second, 2026-12-24 on the development Mac
+    (debug build, 8 s, three rounds, other work holding every core beside it, so the figures
+    say more of the load than of the build): at 200 flows a second about 200 rows listed, no
+    event dropped and `lag` under 20 ms; at 1,000 a second about 1,000 rows listed, 7,800 to
+    9,500 of the 16,000 events dropped, `timer` up to 0.3 s in two rounds and 1.7 s in the
+    third, the main thread caught up 1 to 3 s after the last flow; at 3,000 a second 33,500
+    to 43,200 of the 48,000 dropped, caught up after 4, 14 and 22 s. With the table empty,
+    3,000 a second made 100 to 170 readings and dropped 11,600 to 28,600 of the 48,000 events
+    with `lag` under 25 ms: the simulation's own deliveries stalled for seconds and came in
+    bursts of thousands, so the Mac was saturated in all three rounds.
 - A process's own name for itself proven 2026-11-09 at `d92575d`, run `2026-11-09T192510`:
   `exec -a` with `.`, `..` and `~` read as that text in the row and in `processName`, with no
   dependence on the app's working directory or home. A home folder (`~`, `~user`) or a relative
