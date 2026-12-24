@@ -42,7 +42,8 @@ known`) and who signed it. A detail adds facts, an explanation, and controls.
   `Background` and not `Aqua`; with both, or neither, both are read. An agent whose plist
   limits it to `LoginWindow` alone, neither loaded nor disabled, reads `login window only`,
   with the `Reason` `It loads only at the login window, where Tattle cannot see whether it is
-  running`; one limited to other sessions Tattle does not read (`StandardIO`) reads `not
+  running`, and says where it loads in place of `at login`, in the row, `When` and `Why it is probably
+  here`: `at the login window, kept running`, `It runs at the login window, kept running.`; one limited to other sessions Tattle does not read (`StandardIO`) reads `not
   loaded`. Unit-tested only (`testAnAgentLimitedToTheLoginWindowSaysSo`).
 - `st-shared`: a row is identified by its plist's path, also when only macOS's record names the
   plist, or, for any other login item, by the identifier of macOS's record, so two plists

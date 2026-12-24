@@ -289,11 +289,19 @@ enum Trigger: Equatable, Sendable {
             .compactMap { $0 }.joined(separator: ", ")
     }
 
-    /// `triggers` apart, for a sentence: what they say of when the job runs, nil when they say
-    /// nothing, and the entries that are only listed, nil when there are none.
-    static func sentenceParts(_ triggers: [Trigger], scope: LaunchdItem.Scope) -> (runs: String?, set: String?) {
-        var runs: [String] = [], set: [String] = []
-        for trigger in triggers {
+    /// The words of `triggers`, in parts. `place` is where a job loads that is limited to
+    /// sessions other than the user's own: it comes first, and stands for "at login".
+    static func parts(_ triggers: [Trigger], scope: LaunchdItem.Scope, place: String?) -> [Fact.Part] {
+        let said = triggers.filter { place == nil || $0 != .atLoad }.map { $0.parts(scope: scope) }
+        return Array(((place.map { [[.text($0)]] } ?? []) + said).joined(separator: [.text(", ")]))
+    }
+
+    /// `triggers` apart, for a sentence: what they say of when the job runs, `place` as in
+    /// `parts`, nil when they say nothing, and the entries that are only listed, nil when there
+    /// are none.
+    static func sentenceParts(_ triggers: [Trigger], scope: LaunchdItem.Scope, place: String?) -> (runs: String?, set: String?) {
+        var runs = place.map { [$0] } ?? [], set: [String] = []
+        for trigger in triggers where place == nil || trigger != .atLoad {
             guard case .calendar(let entries) = trigger else {
                 runs.append(trigger.description(scope: scope))
                 continue

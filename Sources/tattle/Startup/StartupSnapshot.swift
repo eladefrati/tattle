@@ -67,6 +67,14 @@ struct StartupItem: Equatable, Sendable, Identifiable {
             }
         }
 
+        /// Whether launchd has the job loaded.
+        var isLoaded: Bool {
+            switch self {
+            case .running, .idle: true
+            default: false
+            }
+        }
+
         var isActive: Bool {
             switch self {
             case .running, .enabled: true
@@ -273,7 +281,9 @@ struct StartupSnapshot: Equatable, Sendable {
                                       reading: signature)
             }
             let runsNamedFile = started?.runsNamedFile ?? (job.root != .another)
-            let schedule = Trigger.sentenceParts(job.triggers, scope: job.scope)
+            let place = place(of: job, in: jobState)
+            let triggerParts = Trigger.parts(job.triggers, scope: job.scope, place: place)
+            let schedule = Trigger.sentenceParts(job.triggers, scope: job.scope, place: place)
             items.append(StartupItem(
                 id: job.plistURL.path,
                 label: job.label,
@@ -281,8 +291,8 @@ struct StartupSnapshot: Equatable, Sendable {
                 name: registered?.name ?? job.label,
                 program: job.program,
                 arguments: job.arguments,
-                trigger: job.isPlaceholder ? "never" : job.triggers.map { $0.description(scope: job.scope) }.joined(separator: ", "),
-                triggerParts: job.isPlaceholder ? [] : Array(job.triggers.map { $0.parts(scope: job.scope) }.joined(separator: [.text(", ")])),
+                trigger: job.isPlaceholder ? "never" : triggerParts.map(\.text).joined(),
+                triggerParts: job.isPlaceholder ? [] : triggerParts,
                 listedSchedule: schedule.set.map { StartupItem.ListedSchedule(set: $0, runs: schedule.runs) },
                 state: jobState,
                 signature: started?.signature,
@@ -410,6 +420,12 @@ struct StartupSnapshot: Equatable, Sendable {
         if let reason = domains.lazy.compactMap(\.unread).first { return (.unknown(reason: reason), heldBy) }
         if domains.lazy.compactMap({ $0.overrides[job.label] }).first ?? job.disabled { return (.disabled, heldBy) }
         return (job.sessionLimit.map { .limited(to: $0) } ?? .notLoaded, heldBy)
+    }
+
+    /// Where a job limited to sessions Tattle cannot read loads, nil for any other. One launchd
+    /// has loaded in the user's own session runs there, whatever its plist says.
+    private static func place(of job: LaunchdItem, in state: StartupItem.State) -> String? {
+        state.isLoaded ? nil : job.sessionLimit?.place
     }
 
     /// Whether nothing is at the plist's path. One Tattle is refused may be there.

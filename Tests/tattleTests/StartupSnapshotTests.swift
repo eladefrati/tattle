@@ -709,6 +709,55 @@ final class StartupSnapshotTests: XCTestCase {
         }
     }
 
+    /// An agent limited to the login window runs there, not at the user's login: its row, `When`
+    /// and "Why it is probably here" say so, beside its other triggers. One disabled says that
+    /// it is, and one launchd shows loaded in the user's session what its plist says.
+    func testAnAgentLimitedToOtherSessionsSaysWhereItRuns() throws {
+        func row(_ sessions: [String], triggers: [Trigger] = [.atLoad], disabled: Bool = false,
+                 state: LaunchctlState = LaunchctlState()) throws -> StartupItem {
+            var item = job("com.acme.agent", scope: .globalAgent, triggers: triggers, disabled: disabled)
+            item.sessionTypes = sessions
+            return try XCTUnwrap(StartupSnapshot.build(launchd: .init(items: [item], appleCount: 0, unreadable: []), loginItems: [], state: state,
+                                                       signature: { _ in nil }).items.first)
+        }
+        let limits = [(["LoginWindow"], "at the login window")]
+        let january = Calendar.current.monthSymbols[0]
+        let listed = Trigger.CalendarEntry(minute: 0, hour: 3, month: 1), daily = Trigger.CalendarEntry(minute: 30, hour: 10)
+        // What follows the place in the row, and in the sentence.
+        let cases: [(triggers: [Trigger], when: String, sentence: String)] = [
+            ([.atLoad], "", ""),
+            ([.atLoad, .keepAlive], ", kept running", ", kept running"),
+            ([.interval(seconds: 3600)], ", every hour", ", every hour"),
+            ([.keepAlive, .watchPaths(["/a"])], ", kept running, when /a changes", ", kept running, when /a changes"),
+            ([.calendar([listed])], ", set for \(january), 03:00", ", and is set for \(january), 03:00"),
+            ([.atLoad, .calendar([daily, listed]), .onDemand], ", daily at 10:30; set for \(january), 03:00, on demand",
+             ", daily at 10:30, on demand, and is set for \(january), 03:00"),
+        ]
+        for (sessions, place) in limits {
+            for (triggers, when, sentence) in cases {
+                let limited = try row(sessions, triggers: triggers)
+                XCTAssertEqual(limited.trigger, place + when)
+                let fact = try XCTUnwrap(limited.facts.first { $0.name == "When" })
+                XCTAssertEqual(fact.value, place + when)
+                XCTAssertEqual(limited.triggerParts.map(\.text).joined(), place + when)
+                XCTAssertEqual(limited.whyHere(gone: false), "It runs \(place)\(sentence).")
+            }
+            XCTAssertEqual(try row(sessions, disabled: true).trigger, place)
+            XCTAssertEqual(try row(sessions).whyHere(gone: true), "It ran \(place).")
+            XCTAssertEqual(try row(sessions, state: .init(gui: .init(unread: "x"))).whyHere(gone: false), "It runs \(place).")
+            XCTAssertEqual(try row(sessions, disabled: true).whyHere(gone: false), "It is disabled, so macOS does not start it.")
+            for pid in [5, nil] as [Int32?] {
+                let loaded = LaunchctlState(gui: .init(services: ["com.acme.agent": .init(pid: pid, lastExitStatus: nil)]))
+                XCTAssertEqual(try row(sessions, state: loaded).whyHere(gone: false), "It runs at login.")
+                XCTAssertEqual(try row(sessions, triggers: [.atLoad, .keepAlive], state: loaded).trigger, "at login, kept running")
+            }
+        }
+        for sessions in [[], ["Aqua"], ["Background"], ["LoginWindow", "Aqua"]] {
+            XCTAssertEqual(try row(sessions).whyHere(gone: false), "It runs at login.", "\(sessions)")
+            XCTAssertEqual(try row(sessions).trigger, "at login", "\(sessions)")
+        }
+    }
+
     func testAnOverrideIsReadFromTheJobsOwnDomain() {
         var item = job("background")
         item.sessionTypes = ["Background"]
