@@ -44,8 +44,9 @@ struct ShellProvider: ExplainProvider {
                // explain call; measured, that is a fifteenth of the cost and a third of
                // the time. A call leaves no transcript and starts none of the account's
                // connectors. The empty system prompt replaces Claude Code's own, which
-               // carries the home path. The CLI still adds the account's email address to
-               // the request, and no flag removes it.
+               // carries the home path. The CLI still adds the account's email address and
+               // a description of the system to the request. On a subscription no flag
+               // removes them; --bare does, with an API key.
                command: "claude -p --setting-sources project,local --no-session-persistence --strict-mcp-config --system-prompt \"\" --tools \"\" --permission-prompts none --output-format json --json-schema {schema}"),
         Preset(id: "codex", name: "Codex",
                // Every tool off, as --tools "" does for Claude: the shell and view_image read

@@ -237,7 +237,8 @@ instructions lose the home path in any case, the username, the Mac's names with 
 apostrophe, and private or local addresses unless spelled with hyphens; a dotted name such
 as `com.username.helper`, other accounts' folders, disk names, Tailscale names and email
 addresses stay in them.
-The item being explained is the only payload.
+The prompt holds the instructions, the item with its facts and the output contract, and
+nothing else. The command can add to the request; the README's Privacy section lists what.
 
 Settings shows:
 
@@ -256,8 +257,8 @@ Nothing is sent until the user has chosen a provider and clicked explain on an i
   default, then pruned. The database is excluded from Spotlight. The user decides whether
   Time Machine backs it up; the default leaves it included.
 - Nothing leaves the machine except an explicit LLM request, redacted by Tattle. The command
-  can add to it what Tattle cannot remove: Claude Code adds the email address it is signed
-  in with.
+  can add to it what Tattle cannot remove: on a Claude subscription, Claude Code adds the
+  account's email address and IDs, and details of the system it runs on.
 - The app has no account, no identifier, no crash reporter.
 
 ### Distribution

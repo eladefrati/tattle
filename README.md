@@ -219,8 +219,9 @@ what is left in its process group; a process that left the group keeps running.
 ## Privacy
 
 Tattle makes no network call of its own and has no account, identifier or crash reporter.
-The one thing that leaves your Mac is the item you click **Explain** on, sent through the
-command you configured.
+Nothing is sent until you click **Explain** on an item. Then Tattle hands the command you
+configured its prompt: the instructions, the item with its facts, and the schema of the
+answer. The command sends that on, and can add details of its own.
 
 Before sending, Tattle replaces these in the item and its facts with placeholders: your
 home path, your username, private and local IP addresses, the Mac's names, Tailscale device
@@ -297,9 +298,15 @@ A name is replaced only where Tattle can tell it from an ordinary word, so some 
 
 </details>
 
-The command can add what Tattle cannot remove. The Claude Code preset keeps no transcript
-of the call and starts none of your account's connectors, but Claude Code adds the email
-address it is signed in with to the request.
+What the command adds, Tattle cannot remove, and **Last prompt sent** does not show it.
+
+The Claude Code preset keeps no transcript of the call and starts none of your account's
+connectors. Signed in with a Claude subscription, Claude Code (2.1.357) adds to each request:
+
+- your account's email address and its ID;
+- an ID for your device and one for the session;
+- the temporary folder the command runs in, your shell, the system's version and the date;
+- its own version and the model's name.
 
 ### Connection history
 
