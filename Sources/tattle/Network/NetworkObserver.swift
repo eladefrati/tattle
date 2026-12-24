@@ -497,9 +497,12 @@ final class NetworkObserver {
     }
 
     /// Folds the readings held, oldest first, until none is held, being taken or asked for.
+    /// Each is folded in a turn of the main actor of its own, so that whatever else waits for
+    /// it, the panel included, waits for no more than one fold.
     private func foldHeld() async {
         while true {
             if !heldReadings.isEmpty {
+                await Task.yield()
                 await fold(heldReadings.removeFirst())
             } else if let taking {
                 await taking.value

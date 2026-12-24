@@ -1163,6 +1163,44 @@ final class NetworkSnapshotTests: XCTestCase {
         XCTAssertEqual(observer.snapshot?.connections.map(\.connection.pid), [9_000_152])
     }
 
+    /// The readings held while the first resolves its owners are folded one to a turn of the
+    /// main actor: a task that waits for it sees the list after each, not only after the last.
+    @MainActor
+    func testEachHeldReadingIsFoldedInATurnOfItsOwn() async throws {
+        let world = World([entry(9_000_171, 1, "/x/first")])
+        let gate = Gate()
+        defer { gate.open() }
+        let observer = try observer(in: world, executable: { _, _, _ in
+            gate.hold()
+            return SignatureCache.ProcessReading(signature: nil)
+        })
+        world.table = [socket(9_000_171, localPort: 40000)]
+        let first = Task { await observer.poll() }
+        try await gate.waitUntilReached()
+        let held = 16
+        let deadline = Date().addingTimeInterval(20)
+        for taken in 1...held {
+            await observer.poll()
+            while world.tableReadings.count < taken + 1, Date() < deadline { try await Task.sleep(for: .milliseconds(1)) }
+        }
+        XCTAssertEqual(world.tableReadings.count, held + 1)
+
+        let watching = Task { @MainActor () -> Set<Date> in
+            var seen: Set<Date> = []
+            while !Task.isCancelled {
+                if let at = observer.snapshot?.takenAt { seen.insert(at) }
+                await Task.yield()
+            }
+            return seen
+        }
+        await Task.yield()
+        gate.open()
+        await first.value
+        watching.cancel()
+        let seen = await watching.value
+        XCTAssertGreaterThan(seen.count, held / 2, "the main actor was given up between the folds")
+    }
+
     /// A reading waits off the main actor for a new pid's owner, and the SYN's event can land
     /// in that gap, before the row and its history exist.
     @MainActor
