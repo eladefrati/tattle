@@ -112,7 +112,11 @@ enum LaunchedCode: Equatable, Sendable {
         case .interpreter(let interpreter):
             if isTitle(startedAs, of: executable) {
                 if interpreter.isProgramUnderATitle { return .program(executable) }
-                if interpreter.writesItsTitle, !isName(startedAs, ofFile: startedFrom) { return .unnamed(interpreter: name) }
+                // A line of one word is read as it stands: the process was started with no
+                // arguments, by the kernel's count, and no word follows the title to be read.
+                if interpreter.writesItsTitle, arguments?.isEmpty != true, !isName(startedAs, ofFile: startedFrom) {
+                    return .unnamed(interpreter: name)
+                }
             }
             return interpreted(by: name, arguments: arguments, interpreter)
         case .runtime(let runtime):
@@ -728,7 +732,8 @@ enum LaunchedCode: Equatable, Sendable {
         /// A script of this interpreter can write a title over its process's line (node's
         /// `process.title`, perl's and ruby's `$0`, php's `cli_set_process_title`, Python's
         /// setproctitle), and the interpreter runs no code of its own. A running process of it
-        /// whose line starts with a title (`isTitle`) runs code the line no longer names.
+        /// whose line starts with a title (`isTitle`) and has a word after it runs code the
+        /// line no longer names.
         var writesItsTitle = false
 
         enum Operand { case script, code, name }

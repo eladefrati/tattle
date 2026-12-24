@@ -466,6 +466,39 @@ final class LaunchedCodeTests: XCTestCase {
         }
     }
 
+    /// A line of one word has nothing after the word that could be an argument or stand in
+    /// for one: the kernel keeps the count of the arguments a process was started with, and
+    /// this one had none. Such an interpreter reads its code from its standard input, under a
+    /// title as under its own name, and reads the same in both.
+    func testAnInterpreterStartedWithNoArgumentsReadsTheSameUnderATitle() {
+        let interpreters = ["/opt/homebrew/bin/node", "/usr/bin/perl5.34", "/opt/homebrew/bin/python3.14", "/usr/bin/ruby", "/opt/homebrew/bin/php"]
+        for path in interpreters {
+            let file = URL(fileURLWithPath: path).lastPathComponent
+            for startedByLaunchd in [false, true] {
+                let titled = ProcessEntry.name(path: path, arguments: ["w"], command: file, startedByLaunchd: startedByLaunchd)
+                let plain = ProcessEntry.name(path: path, arguments: [file], command: file, startedByLaunchd: startedByLaunchd)
+                XCTAssertEqual(titled.name, "w", file)
+                XCTAssertEqual(titled.runs, plain.runs, file)
+                XCTAssertEqual(titled.runs, startedByLaunchd ? .script(interpreter: file) : .itsOwnCode, file)
+                XCTAssertNil(titled.script, file)
+            }
+            // Network: the interpreter's own signature and identity, as under its own name.
+            let signature = CodeSignature(signer: .developerID(name: "EXAMPLE DEVELOPER"), identifier: file, teamIdentifier: "EXAMPLE123")
+            func owner(_ line: [String]) -> ConnectionOwner {
+                let listed = ProcessEntry(pid: 7, parentPid: 2, uid: 501, name: file, path: path, arguments: line, workingDirectory: "/srv",
+                                          started: Date(timeIntervalSince1970: 1_700_000_000))
+                return ConnectionOwner.resolve(pid: 7, in: [7: listed], runningApp: { _ in nil }, responsible: { _ in nil },
+                                               executable: { _, _ in signature }, signature: { _ in nil })
+            }
+            XCTAssertEqual(owner(["w"]).signature?.signer, signature.signer, file)
+            XCTAssertNotNil(owner(["w"]).identity, file)
+            XCTAssertEqual(owner(["w"]).identity, owner([file]).identity, file)
+            // A word after the title, empty or not, is still not known to be an argument.
+            XCTAssertEqual(ProcessEntry.name(path: path, arguments: ["w", ""], command: file).runs, .unnamedCode(interpreter: file), file)
+            XCTAssertEqual(ProcessEntry.name(path: path, arguments: ["w", "/x/a"], command: file).runs, .unnamedCode(interpreter: file), file)
+        }
+    }
+
     /// A link to an interpreter under another name is no title: the first word of the line is
     /// then the path the process was started from or that path's last part, as a shell gives
     /// a command it found. Any other first word is a title still, one that only ends in the
