@@ -48,8 +48,9 @@ static const int idle_seconds = 60;
 static const int close_seconds = 5;
 
 // How long checking one caller's code may take before it is interrupted (sender_is_allowed):
-// far longer than a check needs, and short enough that a caller waiting behind one interrupted
-// check is still answered inside its own deadline.
+// far longer than a check needs. A caller waits this long behind each interrupted check ahead
+// of it: behind one or two it is still answered inside its own deadline, and behind three it
+// is not.
 static const int check_seconds = 2;
 
 // At most this many answered connections stay open waiting for their callers to close them, in
