@@ -508,6 +508,35 @@ final class SnifferTests: XCTestCase {
         XCTAssertTrue(named(), "the new resolver's reply to the address gained was read")
     }
 
+    /// However long a capture has been open, a reading that finds the interface with only
+    /// its link-local address costs this Mac's address nothing: once a minute one reading
+    /// replaced the whole set, and what this Mac then sent from the address opened no flow.
+    /// Opt-in, since it waits that minute out: set TATTLE_SNIFFER_MINUTE.
+    func testAMinuteIntoACaptureAReadingThatLacksAnAddressKeepsIt() throws {
+        guard ProcessInfo.processInfo.environment["TATTLE_SNIFFER_MINUTE"] != nil else {
+            throw XCTSkip("set TATTLE_SNIFFER_MINUTE to wait out a minute of capture")
+        }
+        let linkLocal = IPAddress(bytes: [0xfe, 0x80] + [UInt8](repeating: 0, count: 12) + [0xab, 0xcd])
+        let own = OSAllocatedUnfairLock<Set<IPAddress>>(initialState: [Self.me])
+        let capture = Fed(linkType: PacketCapture.linkEthernet)
+        let events = OSAllocatedUnfairLock<[FlowEvent]>(initialState: [])
+        // Neither the interface nor its addresses are checked while the test runs.
+        let sniffer = Sniffer(open: { _ in capture },
+                              host: Sniffer.Host(primaryInterface: { "en0" }, hardwareAddress: { _ in Self.first }, gatewayHardwareAddresses: { _ in [] },
+                                                 addresses: { _ in own.withLock { $0 } }, resolvers: { [] },
+                                                 interfaceCheckEvery: 3600, addressCheckEvery: 3600),
+                              onEvents: { new in events.withLock { $0 += new.undated } }, onStatus: { _ in })
+        defer { sniffer.stop() }
+        sniffer.start()
+        capture.feed([Self.syn(from: Self.first, port: 50000)])
+        XCTAssertTrue(eventually { events.withLock { $0 } == [Self.opened(50000)] }, "the capture is reading, with the interface's address")
+
+        own.withLock { $0 = [linkLocal] }
+        sleep(62)
+        capture.feed([Self.syn(from: Self.first, port: 50001)])
+        XCTAssertTrue(eventually { events.withLock { $0 }.contains(Self.opened(50001)) }, "the address read when the capture opened is still this Mac's")
+    }
+
     /// On another network the interface has another address, and the one it had can be
     /// another host's there: the resolver's, as when both networks number their router the
     /// same and this Mac held that address on a third. Once two checks in a row have found

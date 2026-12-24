@@ -52,7 +52,6 @@ final class Sniffer: @unchecked Sendable {
     private var predecessor: DispatchSemaphore?
 
     private static let retryAfter: TimeInterval = 30
-    private static let addressRefreshEvery: TimeInterval = 60
     /// How often a packet from an unknown address, IP or hardware, may trigger a refresh.
     private static let staleRefreshEvery: TimeInterval = 1
     private static let readTimeout: Duration = .milliseconds(500)
@@ -285,7 +284,7 @@ final class Sniffer: @unchecked Sendable {
                 try capture.readPackets { timestamp, bytes in
                     guard let packet = Packet.parse(bytes, dlt: capture.dataLinkType) else { return }
                     // A packet between two addresses that are not ours means ours changed:
-                    // refresh now rather than at the next timer, or every flow until then
+                    // refresh now rather than at the next check, or every flow until then
                     // goes unnamed.
                     if namer.endpointsUnknown(packet), Date().timeIntervalSince(lastAddressRefresh) >= Self.staleRefreshEvery {
                         namer.updateLocalAddresses(host.addresses(interface))
@@ -315,12 +314,6 @@ final class Sniffer: @unchecked Sendable {
                 lastExpire = now
             }
             if !events.isEmpty { onEvents(events) }
-            if now.timeIntervalSince(lastAddressRefresh) >= Self.addressRefreshEvery {
-                namer.updateLocalAddresses(host.addresses(interface))
-                namer.updateResolvers(host.resolvers())
-                lastAddressRefresh = now
-                follow(capture, interface: interface, direction: &direction, kernel: &kernel, namer: &namer, readingGateway: false)
-            }
             let interfaceCheckDue = now.timeIntervalSince(lastInterfaceCheck) >= host.interfaceCheckEvery
             if interfaceCheckDue {
                 lastInterfaceCheck = now
