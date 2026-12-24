@@ -627,6 +627,7 @@ final class LaunchedCodeTests: XCTestCase {
             ("/usr/bin/sudo", ["--user", "root", "/x/agent"], "/x/agent"),
             ("/usr/bin/sudo", ["--prompt", "/bin/ls", "/x/agent"], "/x/agent"),
             ("/usr/bin/sudo", ["--chdir=/bin", "/x/agent"], "/x/agent"),
+            ("/usr/bin/sudo", ["A=1", "-u", "root", "B=2", "/x/agent"], "/x/agent"),
             ("/usr/bin/screen", ["-dmS", "name", "/x/agent"], "/x/agent"),
         ]
         for (program, arguments, code) in commands {

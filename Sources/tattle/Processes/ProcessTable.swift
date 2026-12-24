@@ -90,7 +90,7 @@ struct ProcessEntry: Equatable, Sendable, Identifiable {
             case .standardInput(let name) where startedByLaunchd: runs = .script(interpreter: name)
             case .standardInput(let name) where identity.isDeveloperTool: runs = .unnamedCode(interpreter: name)
             case .standardInput(let name) where standardInputIsTerminal == false: runs = .script(interpreter: name)
-            case .program, .standardInput, .undetermined: break
+            case .program, .standardInput, .undetermined, .noNamedFile: break
             }
         }
         if let first = arguments?.first {

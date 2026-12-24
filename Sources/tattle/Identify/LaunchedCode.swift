@@ -29,6 +29,9 @@ enum LaunchedCode: Equatable, Sendable {
     /// and whatever app opens it, a command inside an option's value, or one that xargs
     /// completes from its standard input.
     case undetermined
+    /// No file the command line names runs: a wrapper's option has it run no command, or
+    /// the file at the command's path under another root folder (`Wrapper.Stop`).
+    case noNamedFile
 
     /// Who a program is, for reading its command line. Apple's programs are known by their
     /// signing identifier, which a symlink, another name or another case leaves as it is, and
@@ -272,7 +275,7 @@ enum LaunchedCode: Equatable, Sendable {
         let code = followed(program, arguments, identity, identify, search: search, depth: depth)
         switch code {
         case .script, .inline, .unnamed, .standardInput: return code
-        case .program, .undetermined:
+        case .program, .undetermined, .noNamedFile:
             // A table can follow a developer tool only to a script: xcrun looks for what it
             // names in a developer folder before the PATH.
             if identity.isDeveloperTool { return .unnamed(interpreter: URL(fileURLWithPath: program).lastPathComponent) }
@@ -305,10 +308,28 @@ enum LaunchedCode: Equatable, Sendable {
         if wrapper.choosesAnArchitecture, file != "arch" { return .undetermined }
         // Given no command, some wrappers run only their own code.
         let alone = wrapper.runsItselfWithoutCommand ? LaunchedCode.program(program) : .undetermined
-        switch scan(arguments, wrapper.options, each: { option, _, _ in wrapper.stops.contains(option) }) {
+        var search = search
+        var (isFollowed, runsNoNamedFile) = (true, false)
+        var (end, start) = (End.nothing, 0)
+        while true {
+            end = scan(arguments, wrapper.options, from: start) { option, value, _ in
+                switch wrapper.stops[option] {
+                case .runsNoNamedFile: runsNoNamedFile = true
+                case .changesRoot: (isFollowed, runsNoNamedFile) = (false, LaunchdItem.Root(at: value) == .another)
+                case .notFollowed: isFollowed = false
+                case nil: break
+                }
+                return runsNoNamedFile
+            }
+            guard wrapper.before == .assignmentsAmongOptions, case .operand(let word) = end, arguments[word].contains("=") else { break }
+            if arguments[word].hasPrefix("PATH=") { search.path = String(arguments[word].dropFirst(5)) }
+            start = word + 1
+        }
+        if runsNoNamedFile { return .noNamedFile }
+        guard isFollowed else { return .undetermined }
+        switch end {
         case .operand(var index):
             if wrapper.choosesAnArchitecture, !archRunsItsOperand(arguments, wrapper.options) { return .undetermined }
-            var search = search
             if wrapper.before == .oneOperand { index += 1 }
             if wrapper.before == .assignments {
                 while index < arguments.count, arguments[index].contains("=") {
@@ -709,12 +730,10 @@ enum LaunchedCode: Equatable, Sendable {
     private struct Wrapper {
         var options: Options
         /// The options with which the command is not followed: what runs is not the operand
-        /// as given. A command in the option's value, the operands run by a shell or a session
-        /// (`sudo -s`, `screen -X`), a program found where the option says (`env -P`,
-        /// `sudo -R`), or nothing, where the option only asks about the command (`sudo -l`).
-        var stops: Set<String> = []
+        /// as given.
+        var stops: [String: Stop] = [:]
         /// What comes before the command: `script`'s transcript file, `login`'s user, `env`'s
-        /// assignments.
+        /// assignments, or sudo's, which it takes among its options.
         var before = Before.nothing
         /// Given no command, the wrapper runs only its own code: it holds an assertion, prints
         /// the environment or the architecture, or its usage. The others start a shell the
@@ -724,7 +743,21 @@ enum LaunchedCode: Equatable, Sendable {
         /// names an architecture (`archRunsItsOperand`).
         var choosesAnArchitecture = false
 
-        enum Before { case nothing, oneOperand, assignments }
+        enum Before { case nothing, oneOperand, assignments, assignmentsAmongOptions }
+
+        enum Stop {
+            /// What runs is not known: a command in the option's value, the operands run by a
+            /// shell or a session (`sudo -s`, `screen -X`), or a program found where the option
+            /// says (`env -P`).
+            case notFollowed
+            /// No command runs: the option only asks about the command, or does something
+            /// else (`sudo -l`, `-v`, `-e`).
+            case runsNoNamedFile
+            /// The option's value is the root folder the command runs under (`sudo -R`):
+            /// another one has another file at the command's path, and in this Mac's the
+            /// command is still not followed.
+            case changesRoot
+        }
     }
 
     // MARK: - Options
@@ -822,11 +855,13 @@ enum LaunchedCode: Equatable, Sendable {
         case stopped
     }
 
-    /// Reads the options before the first operand. `each` is given every option by its name
-    /// ("-c", "--eval"), the value it takes if the line has it, and the index of the word
-    /// after the two; it returns true to stop there.
-    private static func scan(_ arguments: [String], _ options: Options, each: (_ option: String, _ value: String?, _ next: Int) -> Bool) -> End {
-        var index = 0
+    /// Reads the options before the first operand, from the word at `start`. `each` is given
+    /// every option by its name ("-c", "--eval"), the value it takes if the line has it, and
+    /// the index of the word after the two; it returns true to stop there.
+    private static func scan(
+        _ arguments: [String], _ options: Options, from start: Int = 0, each: (_ option: String, _ value: String?, _ next: Int) -> Bool
+    ) -> End {
+        var index = start
         func value(_ takes: Options.Value, attached: Substring?) -> String? {
             if let attached { return takes == .none ? nil : String(attached) }
             switch takes {
@@ -1122,7 +1157,9 @@ enum LaunchedCode: Equatable, Sendable {
             runsItselfWithoutCommand: true, choosesAnArchitecture: true)),
         // env's -P names where to look for the program, a search that is not followed, and
         // -S holds the command in its value.
-        "env": .wrapper(Wrapper(options: Options("+0C:iP:S:u:v"), stops: ["-P", "-S"], before: .assignments, runsItselfWithoutCommand: true)),
+        "env": .wrapper(Wrapper(
+            options: Options("+0C:iP:S:u:v"), stops: ["-P": .notFollowed, "-S": .notFollowed], before: .assignments,
+            runsItselfWithoutCommand: true)),
         "script": .wrapper(Wrapper(options: Options("adeFkpqrt:T:"), before: .oneOperand)),
         "login": .wrapper(Wrapper(options: Options("fh:lpq"), before: .oneOperand)),
         "xcrun": .wrapper(Wrapper(options: Options(
@@ -1148,13 +1185,16 @@ enum LaunchedCode: Equatable, Sendable {
                 """,
                 special: ["-h": .nextUnlessAnOption]),
             stops: [
-                "-R", "-e", "-i", "-l", "-s", "-v", "-K", "-V",
-                "--chroot", "--edit", "--login", "--list", "--shell", "--validate", "--remove-timestamp", "--version", "--help",
+                "-R": .changesRoot, "--chroot": .changesRoot,
+                "-i": .notFollowed, "-s": .notFollowed, "--login": .notFollowed, "--shell": .notFollowed,
+                "-e": .runsNoNamedFile, "-l": .runsNoNamedFile, "-v": .runsNoNamedFile, "-K": .runsNoNamedFile, "-V": .runsNoNamedFile,
+                "--edit": .runsNoNamedFile, "--list": .runsNoNamedFile, "--validate": .runsNoNamedFile,
+                "--remove-timestamp": .runsNoNamedFile, "--version": .runsNoNamedFile, "--help": .runsNoNamedFile,
             ],
-            before: .assignments)),
+            before: .assignmentsAmongOptions)),
         // -X sends a command to a session that is running.
         "screen": .wrapper(Wrapper(
-            options: Options("aAc:dDe:fh:ilLmOp:qrRs:S:t:T:UvxX", words: "-ls -list -wipe -ln -fn -fa"), stops: ["-X"])),
+            options: Options("aAc:dDe:fh:ilLmOp:qrRs:S:t:T:UvxX", words: "-ls -list -wipe -ln -fn -fa"), stops: ["-X": .notFollowed])),
     ]
 
     private static let tcsh = Interpreter(
