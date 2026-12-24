@@ -207,6 +207,13 @@ final class RedactorTests: XCTestCase {
         XCTAssertEqual(cut("/Applications/../Users/other/../.."), "/")
         XCTAssertEqual(cut("/Applications/../Users/other/../../opt/mnt//Volumes/ClientNAS/tool"), "/opt/mnt/Volumes/<volume>/tool", "a name the passes over text read is still replaced")
         XCTAssertEqual(cut("/Applications/../Users/../opt/tool"), "/Applications/../Users/../opt/tool", "through no account")
+        // On a disk mounted in a folder, where the disk's own folder is read as one: not where
+        // a pass has already taken it as a name.
+        XCTAssertEqual(cut("/Users/username/Volumes/Spare Disk/Volumes/ClientNAS"), "<home>/<folders>/Volumes/<volume>")
+        XCTAssertEqual(cut("/Users/username/mnt/Volumes/Spare Disk/Users/someone"), "<home>/<folders>/Users/<other-user>")
+        XCTAssertEqual(cut("/Users/username/mnt/Volumes/Spare Disk/Users/Shared"), "<home>/<folders>/Shared", "no account")
+        XCTAssertEqual(cut("/Users/username/mnt/Volumes/Spare\nDisk/Volumes/ClientNAS"), "<home>/<folders>/ClientNAS", "a disk's name in text holds no line break")
+        XCTAssertEqual(cut("/Users/username/Volumes/Volumes/server/Users/someone"), "<home>/<folders>/someone", "the disk is called Volumes, and server is a folder on it")
         // The home further in, on a disk mounted in a folder.
         XCTAssertEqual(cut("/Users/username/mnt/Volumes/Spare/Users/username/Volumes/ClientNAS"), "<home>/<folders>/Volumes/<volume>")
 
@@ -274,10 +281,12 @@ final class RedactorTests: XCTestCase {
             ("after a mark", { "/Users/username/Clients/Acme (\($0))/Volumes/item \($0)" }),
             ("after a repeated slash", { "/Users/username/Clients/Acme \($0)//Volumes/item \($0)" }),
             ("on a disk", { "/Volumes/Acme \($0)/Volumes/item \($0)" }),
+            ("an item on a disk in the home", { "/Users/username/Volumes/Acme \($0)/Volumes/item \($0)" }),
+            ("an account on a disk in the home", { "/Users/username/Volumes/Acme \($0)/Users/item \($0)" }),
         ]
         for (place, path) in inVolumes {
             let time = seconds(path)
-            XCTAssertLessThan(time, ordinary * 3.5, "\(place): \(time / ordinary) times the \(ordinary) s of ordinary folders")
+            XCTAssertLessThan(time, ordinary * (place.hasSuffix("on a disk in the home") ? 2.5 : 3.5), "\(place): \(time / ordinary) times the \(ordinary) s of ordinary folders")
         }
     }
 

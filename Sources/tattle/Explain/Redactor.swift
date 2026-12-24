@@ -329,11 +329,14 @@ struct Redactor: Sendable {
     /// What the passes do with a name straight after `lead`, told from the lead's last folders.
     /// They replace one only inside a Volumes or a Users folder that starts a path. After a
     /// mark that folder does, whatever they replace before it: a placeholder ends in a mark
-    /// too. After any other character it does in two cases, which are left to the passes: the
-    /// home ends there, or the folder it stands in is a disk's own.
+    /// too. After any other character it does in two cases. Where the home ends there, it is
+    /// left to the passes. Where the folder it stands in is a disk's own, it is told here if
+    /// the disk's name is short enough to stay within what the passes look back over with a
+    /// placeholder in it, and no pass before could have replaced the Volumes folder the disk is
+    /// in.
     private func endRead(of lead: String, homeFolder: String?) -> EndRead {
         // By scalars, as the passes read: a slash and an accent after it are one Character.
-        let folders = lead.unicodeScalars.split(separator: "/", omittingEmptySubsequences: false).suffix(4).map { String($0) }
+        let folders = lead.unicodeScalars.split(separator: "/", omittingEmptySubsequences: false).suffix(5).map { String($0) }
         guard folders.count >= 3, folders[folders.count - 1].isEmpty else { return .unclear }
         let name = Self.anyCase(folders[folders.count - 2])
         guard name == "VOLUMES" || name == "USERS" else { return .noName }
@@ -343,7 +346,12 @@ struct Redactor: Sendable {
         if Self.mark.firstMatch(in: before, options: [.anchored, .withTransparentBounds], range: end) != nil {
             return .name(name == "VOLUMES" ? "<volume>" : "<other-user>")
         }
-        return folders.count == 4 && Self.anyCase(folders[0]) == "VOLUMES" ? .unclear : .noName
+        guard folders.count >= 4, Self.anyCase(folders[folders.count - 4]) == "VOLUMES" else { return .noName }
+        let disk = Self.anyCase(before)
+        if !home.isEmpty, let homeFolder, homeFolder == "VOLUMES" || disk.unicodeScalars.starts(with: homeFolder.unicodeScalars) { return .unclear }
+        guard folders.count == 5, Self.anyCase(folders[0]) != "VOLUMES", disk != "VOLUMES",
+              (1...200).contains(before.unicodeScalars.count), !before.unicodeScalars.contains("\n") else { return .unclear }
+        return .name(name == "VOLUMES" ? "<volume>" : "<other-user>")
     }
 
     func redact(_ text: String, as context: Context) -> String {
