@@ -121,7 +121,8 @@ struct CodeSignature: Equatable, Sendable {
                 root: root, reading: reading).signature
     }
 
-    /// How the launch item reads (`read`), and what says which version of its code this is.
+    /// How the launch item reads (`read`), and what says which version of its code this is:
+    /// under another root folder nothing does, unless the line holds the code.
     ///
     /// Under this Mac's root folder by another path, the file read is the one that runs. Its
     /// version is still said as it was when any such path counted as another root folder,
@@ -137,12 +138,10 @@ struct CodeSignature: Equatable, Sendable {
             program: program, arguments: arguments, environmentPath: environmentPath, asRoot: asRoot, account: account, identify: identify)
         switch code {
         case .program(let path):
-            let read = reading(path)
-            let signature = launchItem(running: path, signature: read, changesRoot: root == .another)
-            // Under another root folder only Apple's program keeps a version: the hash that was read.
-            if root == .another, read?.signer != .apple { return (signature, .unknown) }
+            let signature = launchItem(running: path, signature: reading(path), changesRoot: root == .another)
+            if root == .another { return (signature, .unknown) }
             return (signature, root == .own ? .of(program: path, signature: signature) : .file(path))
-        case .script(let path, _): return (CodeSignature(signer: .script), .file(path))
+        case .script(let path, _): return (CodeSignature(signer: .script), root == .another ? .unknown : .file(path))
         case .inline(_, let calls):
             // The file the code starts by running says its version as a program's does. Under
             // another root folder its path names another file.
@@ -158,11 +157,11 @@ struct CodeSignature: Equatable, Sendable {
     /// A copy of one of Apple's programs outside the folders macOS installs into reads as
     /// Processes reads it, as Apple's outside macOS: signed, by Apple, and not part of macOS.
     /// Under another root folder the path names another file, whose signature was not read:
-    /// Apple's program reads as a launch item that names none, and anyone else's as no
-    /// signer's, since the one read did not sign the file that runs.
+    /// Apple's program reads as a launch item that names none and has no hash, and anyone
+    /// else's as no signer's, since the one read did not sign the file that runs.
     static func launchItem(running program: String, signature: CodeSignature?, changesRoot: Bool = false) -> CodeSignature? {
         guard let signature, signature.signer == .apple else { return changesRoot ? nil : signature }
-        if changesRoot { return CodeSignature(signer: .launchItem(applesProgram: nil), codeHash: signature.codeHash) }
+        if changesRoot { return CodeSignature(signer: .launchItem(applesProgram: nil)) }
         // A plist's path is as written: a link, or ".." out of a system folder. A copy of
         // Apple's binary keeps Apple's signature under any name.
         let path = URL(fileURLWithPath: program).resolvingSymlinksInPath().path

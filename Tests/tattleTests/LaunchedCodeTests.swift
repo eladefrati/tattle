@@ -436,6 +436,31 @@ final class LaunchedCodeTests: XCTestCase {
         }
     }
 
+    /// Under another root folder the program or script at the plist's path is not the one that
+    /// runs, so nothing read there says which version the item's code is: an answer would be
+    /// kept for a file that does not run.
+    func testALaunchItemThatChangesItsRootIsNotPinnedToTheFileOutsideIt() throws {
+        func item(_ line: [String], root: String?) throws -> StartupItem {
+            var job = LaunchdItem(label: "local.rooted", scope: .daemon, plistURL: URL(fileURLWithPath: "/Library/LaunchDaemons/local.rooted.plist"),
+                                  program: line[0], arguments: Array(line.dropFirst()), triggers: [.atLoad], disabled: false, associatedBundleIdentifiers: [])
+            job.rootDirectory = root
+            let snapshot = StartupSnapshot.build(
+                launchd: LaunchdReader.Result(items: [job], appleCount: 0, unreadable: []), loginItems: [], state: LaunchctlState(),
+                signature: { CodeSignature(signer: .apple, identifier: "com.apple." + URL(fileURLWithPath: $0).lastPathComponent, codeHash: "abc") })
+            return try XCTUnwrap(snapshot.items.first)
+        }
+        let program = try item(["/bin/sleep", "100"], root: "/x")
+        XCTAssertEqual(program.signature, CodeSignature(signer: .launchItem(applesProgram: nil)), "no hash of the file outside")
+        XCTAssertNil(program.identity)
+        for line in [["/bin/sh", "/x/job.sh"], ["/usr/bin/nohup", "/bin/sh", "/x/job.sh"]] {
+            let script = try item(line, root: "/x")
+            XCTAssertEqual(script.signature?.signer, .script)
+            XCTAssertNil(script.identity, "\(line)")
+            XCTAssertEqual(try item(line, root: nil).identity?.contentFile, "/x/job.sh")
+        }
+        XCTAssertEqual(try item(["/bin/sh", "-c", "echo"], root: "/x").identity, CodeIdentity.command("/bin/sh -c echo"), "the line holds the code")
+    }
+
     /// macOS's record of the plist names the team of the file at the plist's path, the same
     /// file that was read: under another root folder it is not the one that runs either.
     func testALaunchItemThatChangesItsRootShowsNoTeamFromMacOSsRecord() throws {
