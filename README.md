@@ -308,20 +308,15 @@ connectors. Signed in with a Claude subscription, Claude Code (2.1.357) adds to 
 - the temporary folder the command runs in, your shell, the system's version and the date;
 - its own version and the model's name.
 
-The Codex preset keeps a transcript of each call, prompt and answer, in `~/.codex/sessions`.
-Signed in with ChatGPT, Codex (0.172.0) adds to each request:
+The Codex preset keeps no transcript of the call either. Signed in with ChatGPT, Codex
+(0.172.0) adds to each request:
 
-- your home path, which holds your username, in a list of the skills installed for Codex;
-- your own `~/.codex/AGENTS.md`, if you have one;
+- your own `~/.codex/AGENTS.md`, if you have one, as you wrote it;
 - your account's ID, an ID for this installation of Codex and one for the session;
-- the temporary folder the command runs in, your shell, the system's version, the date and
-  your time zone;
-- its own instructions, about 26,000 characters, its version and the model's name;
-- a list of tools the model can call. It can run short scripts and start further Codex
-  agents; the shell, web search, apps and plugins are off, and Codex's sandbox blocks writing
-  files.
-
-Codex also reports each call to OpenAI as usage data: IDs, versions, timings and token counts.
+- the system's version, its own version and the model's name;
+- its own instructions, about 26,000 characters;
+- a list of tools the model can call. None of them can read your files, run anything or
+  reach the network: Codex lists `exec`, which runs scripts, and refuses every call to it.
 
 ### Connection history
 
