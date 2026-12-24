@@ -151,6 +151,95 @@ final class LaunchedCodeTests: XCTestCase {
         }
     }
 
+    /// Options a program takes that its synopsis does not give: node reads an underscore in a
+    /// name as a dash and takes V8's options, ksh a long name for each of its options, bash
+    /// and osascript a letter no page lists, java the old names its launcher turns into
+    /// today's, nice an increment with its sign as its first word, and env "-" for `-i`. A
+    /// line with one is read past it. Each was checked against the program on macOS 26, but
+    /// for java's, which no Java was there to run: they are read from its launcher's source,
+    /// Java 8's and today's.
+    func testAnOptionAProgramTakesOutsideItsSynopsisIsReadPast() {
+        let node = "/opt/homebrew/bin/node"
+        let scripts: [(String, [String])] = [
+            (node, ["--max_old_space_size=4096", "/x/app.js"]), (node, ["--expose_gc", "/x/app.js"]), (node, ["--no_warnings", "/x/app.js"]),
+            (node, ["--enable_source_maps", "/x/app.js"]), (node, ["--unhandled_rejections=strict", "/x/app.js"]),
+            (node, ["--max_http_header_size", "16384", "/x/app.js"]), (node, ["--experimental_loader", "/x/loader.mjs", "/x/app.js"]),
+            (node, ["--stack_size=2000", "/x/app.js"]), (node, ["--trace-gc", "/x/app.js"]), (node, ["--use-strict", "/x/app.js"]),
+            (node, ["--single-threaded", "/x/app.js"]), (node, ["--initial-heap-size=64", "/x/app.js"]), (node, ["--max-heap-size=4096", "/x/app.js"]),
+            (node, ["--optimize-for-size", "--allow-natives-syntax", "/x/app.js"]), (node, ["--random_seed=5", "/x/app.js"]),
+            (node, ["--noexpose-gc", "/x/app.js"]), (node, ["--no_expose_gc", "/x/app.js"]), (node, ["--noexpose_gc", "/x/app.js"]),
+            (node, ["-expose-gc", "/x/app.js"]), (node, ["--trace-gc", "--", "/x/app.js"]),
+            ("/bin/ksh", ["-l", "/x/run.sh"]), ("/bin/ksh", ["-E", "/x/run.sh"]), ("/bin/ksh", ["-lEGH", "/x/run.sh"]),
+            ("/bin/ksh", ["--globstar", "--noglob", "--login", "/x/run.sh"]), ("/bin/ksh", ["-T", "1", "/x/run.sh"]),
+            ("/bin/bash", ["-I", "/x/run.sh"]), ("/bin/sh", ["-eI", "/x/run.sh"]), ("/bin/bash", ["--debug", "--protected", "/x/run.sh"]),
+            ("/usr/bin/osascript", ["-P", "/x/a.scpt"]),
+            ("/usr/bin/make", ["-N", "option", "-f", "/x/Makefile"]), ("/usr/bin/make", ["--NeXT-option=option", "-f", "/x/Makefile"]),
+            ("/usr/bin/java", ["-mx512m", "-jar", "/x/a.jar"]), ("/usr/bin/java", ["-noverify", "-ss1m", "-jar", "/x/a.jar"]),
+            ("/usr/bin/java", ["--illegal-access=permit", "-verbosegc", "-jar", "/x/a.jar"]),
+        ]
+        for (program, arguments) in scripts {
+            XCTAssertEqual(code(program, arguments), script(arguments.last ?? "", run: program), "\(program) \(arguments)")
+        }
+        let followed: [(String, [String])] = [
+            ("/usr/bin/nice", ["--5", "/x/agent"]), ("/usr/bin/nice", ["-5", "/x/agent"]), ("/usr/bin/nice", ["--5", "-n", "3", "/x/agent"]),
+            ("/usr/bin/nice", ["-5", "--", "/x/agent"]),
+            ("/usr/bin/env", ["-", "/x/agent"]), ("/usr/bin/env", ["-", "A=1", "/x/agent"]), ("/usr/bin/env", ["-i", "-", "-v", "/x/agent"]),
+        ]
+        for (program, arguments) in followed {
+            XCTAssertEqual(signer(program, arguments), .developerID(name: "/x/agent"), "\(program) \(arguments)")
+        }
+        // What each still refuses is still not read past, and what decides still decides.
+        let unnamed: [(String, [String])] = [
+            (node, ["--unlisted_option", "/x/app.js"]), (node, ["--nowarnings", "/x/app.js"]), (node, ["--noexpose", "/x/app.js"]),
+            (node, ["--nostack-size", "/x/app.js"]), (node, ["-unlisted", "/x/app.js"]),
+            (node, ["--expose_gc", "--eval", "1"]), (node, ["--expose_gc", "--run", "start"]),
+            ("/bin/ksh", ["-P", "/x/run.sh"]), ("/bin/bash", ["--wordexp", "/x/run.sh"]), ("/usr/bin/osascript", ["-E", "/x/a.scpt"]),
+            ("/usr/bin/make", ["-N", "-f", "/x/Makefile"]), ("/usr/bin/java", ["-mystery", "-jar", "/x/a.jar"]),
+        ]
+        for (program, arguments) in unnamed {
+            XCTAssertEqual(signer(program, arguments), .unnamed, "\(program) \(arguments)")
+        }
+        let notFollowed: [(String, [String])] = [
+            ("/usr/bin/nice", ["-n", "3", "--5", "/x/agent"]), ("/usr/bin/nice", ["-5", "-5", "/x/agent"]), ("/usr/bin/nice", ["-+5", "/x/agent"]),
+            ("/usr/bin/nice", ["--x", "/x/agent"]), ("/usr/bin/nohup", ["-", "/x/agent"]),
+        ]
+        for (program, arguments) in notFollowed {
+            XCTAssertNil(signer(program, arguments), "\(program) \(arguments)")
+        }
+        XCTAssertEqual(code("/usr/bin/osascript", ["-i", "/x/a.scpt"]), .standardInput(interpreter: "osascript"), "it asks for its script")
+    }
+
+    /// On this machine: every option the node here lists for V8 is one the table has, when
+    /// its V8 is the one the table is from.
+    func testEveryOptionNodeListsForV8IsReadPast() throws {
+        guard let node = ["/opt/homebrew/bin/node", "/usr/local/bin/node"].first(where: FileManager.default.isExecutableFile(atPath:)) else {
+            throw XCTSkip("no node here")
+        }
+        func output(_ arguments: [String]) throws -> String {
+            let process = Process(), output = Pipe()
+            process.executableURL = URL(fileURLWithPath: node)
+            process.arguments = arguments
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            process.waitUntilExit()
+            return text
+        }
+        let version = try output(["-p", "process.versions.v8"])
+        try XCTSkipUnless(version.hasPrefix(V8Options.version), "the node here has V8 \(version.prefix(20)), the table \(V8Options.version)")
+        let listed = try output(["--v8-options"]).split(separator: "\n").drop { $0 != "Options:" }.dropFirst()
+            .filter { $0.hasPrefix("  --") }.map { String($0.dropFirst(2).prefix { $0 != " " }) }
+        XCTAssertGreaterThan(listed.count, 500)
+        let missing = listed.filter { option in
+            let takesValue = V8Options.takesValue[String(option.dropFirst(2)).replacingOccurrences(of: "_", with: "-")]
+            let word = takesValue == true ? option + "=1" : option
+            return takesValue == nil || code(node, [word, "/x/app.js"]) != script("/x/app.js", run: node)
+        }
+        XCTAssertEqual(missing, [])
+    }
+
     func testEachInterpreterReadsItsOptionsByItsOwnManualPage() {
         let scripts: [(String, [String], String)] = [
             ("/bin/zsh", ["-O", "/x/run.sh", "/bin/ls"], "/x/run.sh"),

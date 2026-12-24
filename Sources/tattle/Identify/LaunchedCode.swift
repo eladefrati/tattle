@@ -326,6 +326,10 @@ enum LaunchedCode: Equatable, Sendable {
         var search = search
         var (isFollowed, runsNoNamedFile) = (true, false)
         var (end, start) = (End.nothing, 0)
+        if wrapper.firstWordCanBeAnIncrement, let first = arguments.first, first.hasPrefix("-"), !first.hasPrefix("-+"),
+           Int(first.dropFirst()) != nil {
+            start = 1
+        }
         while true {
             end = scan(arguments, wrapper.options, from: start) { option, value, _ in
                 switch wrapper.stops[option] {
@@ -762,6 +766,9 @@ enum LaunchedCode: Equatable, Sendable {
         /// arch: it runs its operand only under its own file name, and when the command line
         /// names an architecture (`archRunsItsOperand`).
         var choosesAnArchitecture = false
+        /// nice: its first word can be the increment itself, a number after a dash with its
+        /// own sign ("-10", "--10"). Anywhere else it is an option nice does not have.
+        var firstWordCanBeAnIncrement = false
 
         enum Before { case nothing, oneOperand, assignments, assignmentsAmongOptions }
 
@@ -817,11 +824,20 @@ enum LaunchedCode: Equatable, Sendable {
         var plusOptions = false
         /// Any long option that holds its value ("--useJIT=false") is one, listed or not.
         var anyWithValue = false
+        /// The options of an engine the program hands on to it (node's V8), by name without
+        /// the dashes, each with whether it takes a value: read as the engine reads them
+        /// (`V8Options`).
+        var engine: [String: Bool] = [:]
+        /// An underscore in an option's name reads as a dash ("--max_old_space_size").
+        var underscoresAreDashes = false
+        /// "-" alone is an option (env's, for `-i`), not the standard input.
+        var dashIsAnOption = false
 
         /// `special` gives the options whose value no mark says, by name ("-l", "--lock").
         /// A program whose letters do not group (`isGrouped` false) has them in `words`.
         init(_ letters: String = "", words: String = "", special: [String: Value] = [:], plusOptions: Bool = false,
-             anyWithValue: Bool = false, isGrouped: Bool = true) {
+             anyWithValue: Bool = false, engine: [String: Bool] = [:], underscoresAreDashes: Bool = false,
+             dashIsAnOption: Bool = false, isGrouped: Bool = true) {
             precondition(isGrouped || letters.isEmpty)
             var rest = Substring(letters)
             // A leading "+" has getopt stop at the first operand, as every reading here does.
@@ -845,10 +861,18 @@ enum LaunchedCode: Equatable, Sendable {
             }
             self.plusOptions = plusOptions
             self.anyWithValue = anyWithValue
+            self.engine = engine
+            self.underscoresAreDashes = underscoresAreDashes
+            self.dashIsAnOption = dashIsAnOption
         }
 
         /// The whole-word option `argument` is, with the value it holds after "=".
         func word(_ argument: String) -> (name: String, takes: Value, attached: Substring?)? {
+            var argument = argument
+            if underscoresAreDashes {
+                let name = argument.prefix { $0 != "=" }
+                argument = name.replacingOccurrences(of: "_", with: "-") + argument.dropFirst(name.count)
+            }
             if let takes = words[argument] { return (argument, takes, nil) }
             if let equals = argument.firstIndex(of: "=") {
                 let name = String(argument[..<equals])
@@ -857,7 +881,19 @@ enum LaunchedCode: Equatable, Sendable {
                 if anyWithValue, name.hasPrefix("--") { return (name, .attached, value) }
             }
             if let prefix = prefixes.first(where: { argument.hasPrefix($0) }) { return (prefix, .none, nil) }
-            return nil
+            return engineOption(argument)
+        }
+
+        /// The option of the engine `argument` is, after one dash or two, with the value it
+        /// holds after "="; a switch can have "no-" or "no" before its name.
+        private func engineOption(_ argument: String) -> (name: String, takes: Value, attached: Substring?)? {
+            guard !engine.isEmpty else { return nil }
+            let word = argument.dropFirst(argument.hasPrefix("--") ? 2 : 1)
+            let name = String(word.prefix { $0 != "=" })
+            let value = name.count < word.count ? word.dropFirst(name.count + 1) : nil
+            if let takesValue = engine[name] { return ("--" + name, takesValue ? .attached : .none, value) }
+            let isOff = ["no-", "no"].contains { name.hasPrefix($0) && engine[String(name.dropFirst($0.count))] == false }
+            return isOff ? ("--" + name, .none, nil) : nil
         }
     }
 
@@ -897,7 +933,10 @@ enum LaunchedCode: Equatable, Sendable {
             let argument = arguments[index]
             index += 1
             if argument == "--" { return index < arguments.count ? .operand(index) : .nothing }
-            if argument == "-" { return .standardInput }
+            if argument == "-" {
+                if options.dashIsAnOption { continue }
+                return .standardInput
+            }
             let isPlus = options.plusOptions && argument.hasPrefix("+")
             guard argument.count > 1, argument.hasPrefix("-") || isPlus else { return .operand(index - 1) }
             if !isPlus, let word = options.word(argument) {
@@ -928,13 +967,15 @@ enum LaunchedCode: Equatable, Sendable {
 
     private static let shellDecides: [String: Decides] = ["-c": .code, "-s": .standardInput]
 
-    /// bash's letters are those of its `set`, and its own; `-O` takes a shell option.
+    /// bash's letters are those of its `set`, and its own; `-O` takes a shell option. `-I`,
+    /// `--debug` and `--protected` are in no manual page: macOS's bash (3.2) takes them, and
+    /// runs its script.
     private static let bash = Interpreter(
         options: Options(
-            "abefhkmnptuvxBCEHPTcilrsDo:O:",
+            "abefhkmnptuvxBCEHIPTcilrsDo:O:",
             words: """
-                --debugger --dump-po-strings --dump-strings --help --init-file: --rcfile: --login --noediting --noprofile
-                --norc --posix --restricted --verbose --version
+                --debug --debugger --dump-po-strings --dump-strings --help --init-file: --rcfile: --login --noediting
+                --noprofile --norc --posix --protected --restricted --verbose --version
                 """,
             plusOptions: true),
         decides: shellDecides, codeIsCommands: true)
@@ -951,8 +992,11 @@ enum LaunchedCode: Equatable, Sendable {
     /// options are from its manual page, unless its entry says where else.
     private static let programs: [String: Kind] = [
         "sh": .interpreter(bash), "bash": .interpreter(bash), "zsh": .interpreter(zsh),
+        // Options from ksh's own manual (`ksh --man`), where a long option is the name of one
+        // of its options, with "no" before it to turn it off ("--globstar", "--noglob").
         "ksh": .interpreter(Interpreter(
-            options: Options("abcefhikmnprstuvxBCDPo:R:", plusOptions: true), decides: shellDecides, codeIsCommands: true)),
+            options: Options("abcefhiklmnprstuvxBCDEGHo:R:T:", words: "--*", plusOptions: true), decides: shellDecides,
+            codeIsCommands: true)),
         "csh": .interpreter(tcsh), "tcsh": .interpreter(tcsh),
         "dash": .interpreter(Interpreter(
             options: Options("aCefnuvxIimqVEbclso:", plusOptions: true), decides: shellDecides, codeIsCommands: true)),
@@ -978,8 +1022,8 @@ enum LaunchedCode: Equatable, Sendable {
             options: Options("ac:nd:ef:hilmr:B:R:F:E:HS:t:svwz:qC", words: "--ini --rf: --rc: --re: --rz: --ri: --help --version"),
             decides: ["-r": .code, "-R": .code, "-B": .code, "-E": .code, "-S": .named, "-f": .file, "-F": .file], writesItsTitle: true)),
         // Options from `node --help` (26), where a boolean has a `--no-` form too, with the
-        // options of V8 its documentation names, which hold their values, and the ones with
-        // a value that earlier releases had.
+        // options of V8 (`V8Options`), and the ones with a value that earlier releases had.
+        // Node reads an underscore in any option's name as a dash.
         "node": .interpreter(Interpreter(
             options: Options(
                 words: """
@@ -1039,9 +1083,11 @@ enum LaunchedCode: Equatable, Sendable {
                 --experimental-shadow-realm --experimental-transform-types --experimental-test-snapshots
                 --experimental-wasi-unstable-preview1 --experimental-worker --experimental-report --experimental-watch
                 """,
-                isGrouped: false),
+                engine: V8Options.takesValue, underscoresAreDashes: true, isGrouped: false),
             decides: ["-e": .code, "--eval": .code, "-p": .code, "--print": .code, "-pe": .code, "--run": .named], writesItsTitle: true)),
-        "osascript": .interpreter(Interpreter(options: Options("l:is:e:"), decides: ["-e": .code])),
+        // `-i` has it ask for its script a line at a time. `-P` is in no manual page: it
+        // takes it, and runs its script.
+        "osascript": .interpreter(Interpreter(options: Options("l:is:e:P"), decides: ["-e": .code, "-i": .standardInput])),
         // Options from `jsc --help`. Any other with a value is one of its VM's ("--useJIT=false").
         "jsc": .interpreter(Interpreter(
             options: Options(
@@ -1057,16 +1103,17 @@ enum LaunchedCode: Equatable, Sendable {
         "wish": .interpreter(Interpreter(
             options: Options(words: "-encoding: -colormap: -display: -geometry: -name: -sync -use: -visual:", isGrouped: false),
             decides: [:])),
-        // `-j` and `-l` take a number in the next word, when it is there.
+        // `-j` and `-l` take a number in the next word, when it is there. `-N` is macOS's.
         "make": .interpreter(Interpreter(
             options: Options(
-                "bBC:deEf:hiI:j::kl::LmnNo:pqrRsStvwW:",
+                "bBC:deEf:hiI:j::kl::LmnN:o:pqrRsStvwW:",
                 words: """
                 --always-make --directory: --debug:: --environment-overrides --file: --makefile: --ignore-errors
                 --include-dir: --jobs:: --keep-going --load-average:: --max-load:: --check-symlink-times --just-print
                 --dry-run --recon --old-file: --assume-old: --print-data-base --question --no-builtin-rules
                 --no-builtin-variables --silent --quiet --no-keep-going --stop --touch --version --print-directory
                 --no-print-directory --what-if: --new-file: --assume-new: --warn-undefined-variables --help
+                --NeXT-option:
                 """,
                 special: ["-j": .nextUnlessAnOption, "-l": .nextUnlessAnOption]),
             decides: ["-f": .file, "--file": .file, "--makefile": .file], operand: .name, readsStandardInput: false)),
@@ -1076,6 +1123,8 @@ enum LaunchedCode: Equatable, Sendable {
         // After `-e` code, lua also runs a script the line names: read as the code alone.
         "lua": .interpreter(Interpreter(options: Options("e:il:vEW"), decides: ["-e": .code], isProgramUnderATitle: true)),
 
+        // With the old names Java 8's launcher turns into today's ("-mx512m" for "-Xmx512m"),
+        // some of which later launchers still take.
         "java": .launcher(Interpreter(
             options: Options(
                 words: """
@@ -1087,6 +1136,8 @@ enum LaunchedCode: Equatable, Sendable {
                 --enable-preview -ea -da -esa -dsa -enableassertions -disableassertions -enablesystemassertions
                 -disablesystemassertions -verbose -server -client -D* -X* -ea:* -da:* -enableassertions:*
                 -disableassertions:* -agentlib:* -agentpath:* -javaagent:* -splash:* -verbose:*
+                --disable-@files --illegal-access:: -noverify -verify -verifyremote -verbosegc -noclassgc -t -tm
+                -debug -ss* -oss* -ms* -mx*
                 """,
                 isGrouped: false),
             decides: ["-jar": .file, "-m": .named, "--module": .named], operand: .name)),
@@ -1167,8 +1218,7 @@ enum LaunchedCode: Equatable, Sendable {
         "vim": .vim, "open": .open, "find": .find, "xargs": .xargs,
 
         "nohup": .wrapper(Wrapper(options: Options())),
-        // An increment may be the option itself ("-10").
-        "nice": .wrapper(Wrapper(options: Options("n:0123456789"), runsItselfWithoutCommand: true)),
+        "nice": .wrapper(Wrapper(options: Options("n:"), runsItselfWithoutCommand: true, firstWordCanBeAnIncrement: true)),
         "time": .wrapper(Wrapper(options: Options("ahlo:p"), runsItselfWithoutCommand: true)),
         "caffeinate": .wrapper(Wrapper(options: Options("dimsut:w:"), runsItselfWithoutCommand: true)),
         "sandbox-exec": .wrapper(Wrapper(options: Options("f:n:p:D:"))),
@@ -1178,7 +1228,8 @@ enum LaunchedCode: Equatable, Sendable {
         // env's -P names where to look for the program, a search that is not followed, and
         // -S holds the command in its value.
         "env": .wrapper(Wrapper(
-            options: Options("+0C:iP:S:u:v"), stops: ["-P": .notFollowed, "-S": .notFollowed], before: .assignments,
+            options: Options("+0C:iP:S:u:v", dashIsAnOption: true), stops: ["-P": .notFollowed, "-S": .notFollowed],
+            before: .assignments,
             runsItselfWithoutCommand: true)),
         "script": .wrapper(Wrapper(options: Options("adeFkpqrt:T:"), before: .oneOperand)),
         "login": .wrapper(Wrapper(options: Options("fh:lpq"), before: .oneOperand)),

@@ -195,6 +195,47 @@ final class ProcessTableTests: XCTestCase {
         }
     }
 
+    /// On this machine: each of these programs runs its script with an option its synopsis
+    /// does not give, and the process reads as the script.
+    func testAProgramRunningItsScriptWithAnOptionOutsideItsSynopsisReadsAsTheScript() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "tattle-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let shell = folder.appending(path: "job.sh"), server = folder.appending(path: "server.js")
+        try Data("echo ready; read line\n".utf8).write(to: shell)
+        try Data("console.log('ready'); process.stdin.resume(); process.stdin.on('end', () => process.exit(0));\n".utf8).write(to: server)
+        var lines: [(program: String, arguments: [String])] = [
+            ("/bin/bash", ["-I", shell.path]), ("/bin/bash", ["--debug", "--protected", shell.path]),
+            ("/bin/ksh", ["-lEGH", shell.path]), ("/bin/ksh", ["--globstar", "--noglob", shell.path]),
+        ]
+        if let node = ["/opt/homebrew/bin/node", "/usr/local/bin/node"].first(where: FileManager.default.isExecutableFile(atPath:)) {
+            lines += [["--max_old_space_size=256"], ["--expose_gc", "--no_warnings"], ["--noexpose_gc"], ["-expose-gc"], ["--max_http_header_size", "16384"]]
+                .map { (node, $0 + [server.path]) }
+        }
+        for (program, arguments) in lines {
+            let process = Process(), input = Pipe(), output = Pipe()
+            process.executableURL = URL(fileURLWithPath: program)
+            process.arguments = arguments
+            // No login files of the user's are read.
+            process.environment = ["HOME": folder.path, "PATH": "/usr/bin:/bin"]
+            process.standardInput = input
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            defer {
+                input.fileHandleForWriting.closeFile()
+                waitForExit(process, within: 10)
+            }
+            XCTAssertEqual(String(decoding: output.fileHandleForReading.availableData, as: UTF8.self), "ready\n", "\(program) \(arguments) runs its script")
+            let pid = process.processIdentifier
+            let listed = try XCTUnwrap(try XCTUnwrap(ProcessTable.records()).lines([pid]).entries[pid], "\(program) \(arguments)")
+            let script = (arguments.last! as NSString).lastPathComponent
+            XCTAssertEqual(listed.name, script, "\(program) \(arguments)")
+            XCTAssertEqual(listed.runs, .script(interpreter: (listed.path.map { $0 as NSString } ?? program as NSString).lastPathComponent), "\(program) \(arguments)")
+            XCTAssertNotNil(listed.identity(executable: nil), "\(program) \(arguments)")
+        }
+    }
+
     func testNaming() {
         XCTAssertEqual(ProcessEntry.name(path: "/usr/bin/python3", arguments: ["python3", "-u", "/bin/ls"], command: "python3").name, "ls")
         XCTAssertEqual(ProcessEntry.name(path: "/opt/homebrew/bin/python3.14", arguments: ["python3.14", "/bin/ls"], command: "python3.14").runs.interpreter, "python3.14")
