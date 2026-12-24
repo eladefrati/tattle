@@ -407,12 +407,16 @@ struct StartupSnapshot: Equatable, Sendable {
     /// it an agent is looked for in both.
     private static func loginItemState(_ item: LoginItem, job: LaunchdItem?, state: LaunchctlState) -> StartupItem.State {
         let pid: Int32?
+        // The job launchd has of an agent or daemon.
+        var loaded: LaunchctlState.Service?
         switch item.kind {
         case .app: pid = item.bundleIdentifier.flatMap { state.gui.appPID(bundleIdentifier: $0) }
         case .agent, .daemon:
             let domains = job?.domains ?? (item.kind == .daemon ? [.system] : [.gui, .user])
             let label = job?.label ?? item.registeredLabel ?? item.bundleIdentifier
-            pid = label.flatMap { label in domains.lazy.compactMap { state[$0].services[label]?.pid }.first }
+            let services = label.map { label in domains.compactMap { state[$0].services[label] } } ?? []
+            loaded = services.first { $0.pid != nil } ?? services.first
+            pid = loaded?.pid
         default: pid = item.bundleIdentifier.flatMap { state.gui.services[$0]?.pid }
         }
         if let pid { return .running(pid: pid) }
@@ -422,7 +426,9 @@ struct StartupSnapshot: Equatable, Sendable {
         case .loginItemHelper,
              .agent where !item.legacy:
             if !item.enabled { return .notTurnedOn }
-            return item.allowed ? .enabled : .off
+            if !item.allowed { return .off }
+            // An agent launchd has loaded and is not running reads as any such job does.
+            return loaded.map { .idle(lastExitStatus: $0.lastExitStatus) } ?? .enabled
         // No record has shown what the enabled bit does for the other kinds: they keep to the
         // allowed bit.
         default:

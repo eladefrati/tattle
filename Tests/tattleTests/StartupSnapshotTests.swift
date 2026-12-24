@@ -194,6 +194,34 @@ final class StartupSnapshotTests: XCTestCase {
         XCTAssertEqual(try row(off).state, .off)
     }
 
+    /// launchd can have a registered agent's job and not be running it: on demand, or after it
+    /// exited. It reads as any loaded job does. One launchd does not have, or that is switched
+    /// off, reads by its switches.
+    func testARegisteredAgentThatIsLoadedAndNotRunningReadsAsNotRunning() throws {
+        func state(_ status: Int32?, in domain: WritableKeyPath<LaunchctlState, LaunchctlState.Domain> = \.gui) -> LaunchctlState {
+            var state = LaunchctlState()
+            state[keyPath: domain].services = ["com.example.launcher": .init(pid: nil, lastExitStatus: status)]
+            return state
+        }
+        let agent = try registered(plist: ["Label": "com.example.launcher", "BundleProgram": "Contents/Resources/ExampleLauncher"]).records
+        XCTAssertEqual(try row(agent, state: state(nil)).state, .idle(lastExitStatus: nil))
+        XCTAssertEqual(try row(agent, state: state(1)).state, .idle(lastExitStatus: 1))
+        XCTAssertEqual(try row(agent, state: state(nil, in: \.user)).state, .enabled, "not the domain its plist names")
+        XCTAssertEqual(try row(agent).state, .enabled)
+
+        let unread = try registered(plist: nil).records
+        XCTAssertEqual(try row(unread, state: state(nil, in: \.user)).state, .idle(lastExitStatus: nil))
+        var running = state(0)
+        running.user.services = ["com.example.launcher": .init(pid: 8, lastExitStatus: nil)]
+        XCTAssertEqual(try row(unread, state: running).state, .running(pid: 8), "the domain where it runs")
+
+        for (enabled, allowed, expected) in [(true, false, StartupItem.State.off), (false, true, .notTurnedOn)] {
+            var records = agent
+            (records[1].enabled, records[1].allowed) = (enabled, allowed)
+            XCTAssertEqual(try row(records, state: state(nil)).state, expected)
+        }
+    }
+
     /// With no plist to say which, a registered agent is looked for in both of the user's
     /// domains: by its bundle identifier, else by the label in the record's identifier.
     func testARegisteredAgentWhosePlistIsNotReadIsLookedForInBothOfTheUsersDomains() throws {
