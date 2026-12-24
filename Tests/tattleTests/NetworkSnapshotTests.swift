@@ -916,6 +916,41 @@ final class NetworkSnapshotTests: XCTestCase {
 
     /// Each history write stands alone: one that fails is said, and the reading's other
     /// connections are still opened and closed in history.
+    /// An owner the process table could not be read for is read at every reading, and each
+    /// fails while the table cannot be read: the log says so when that starts, and again only
+    /// after the table has been read in between.
+    @MainActor
+    func testAProcessTableThatStaysUnreadableIsLoggedOnce() async throws {
+        let unreadable = OSAllocatedUnfairLock(initialState: true)
+        let reports = OSAllocatedUnfairLock(initialState: 0)
+        let (first, second) = (socket(9_000_091, localPort: 40000), socket(9_000_092, localPort: 40001))
+        let sockets = OSAllocatedUnfairLock(initialState: [first])
+        let database = try AppDatabase.inMemory()
+        let observer = NetworkObserver(store: ConnectionStore(database: database), rules: try RuleStore(database: database),
+                                       settings: try AppSettings(store: SettingsStore(database: database)),
+                                       socketTable: { sockets.withLock { $0 } },
+                                       processRecords: {
+                                           ProcessTable.records(read: {
+                                               if unreadable.withLock({ $0 }) { throw ProcessTable.ReadError.sysctl(errno: ENOMEM) }
+                                               return []
+                                           }, report: { _ in reports.withLock { $0 += 1 } })
+                                       })
+        for _ in 0..<3 { await observer.poll() }
+        XCTAssertEqual(observer.snapshot?.connections.map(\.owner), [.unknown])
+        XCTAssertEqual(reports.withLock { $0 }, 1, "three readings failed, in one stretch")
+
+        unreadable.withLock { $0 = false }
+        await observer.poll()
+        XCTAssertEqual(observer.snapshot?.connections.map(\.owner.processName), ["pid 9000091"], "read, and its process not there")
+        unreadable.withLock { $0 = true }
+        sockets.withLock { $0.append(second) }
+        for _ in 0..<2 { await observer.poll() }
+        XCTAssertEqual(reports.withLock { $0 }, 2, "it failed again after it was read")
+        // Left as read, for whatever reads the table next in this process.
+        unreadable.withLock { $0 = false }
+        await observer.poll()
+    }
+
     @MainActor
     func testAHistoryWriteThatFailsLeavesTheReadingsOtherWritesToBeMade() async throws {
         let database = try AppDatabase.inMemory()

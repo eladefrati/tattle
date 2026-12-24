@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 
 /// One running process as the kernel lists it, with the usage numbers the current user
 /// is allowed to read.
@@ -304,13 +305,28 @@ enum ProcessTable {
     }
 
     static func records() -> ProcessRecords? {
+        records(read: kernelRecords) { Log.app.error("the process table could not be read: \($0, privacy: .public)") }
+    }
+
+    /// Whether the last reading of the records failed.
+    private static let recordsUnread = OSAllocatedUnfairLock(initialState: false)
+
+    /// `read` gives the kernel's records and `report` takes a failure to read them: the first
+    /// of a run of failures, since a caller with nothing to go on asks again every few seconds
+    /// for as long as the table cannot be read.
+    static func records(read: () throws -> [kinfo_proc], report: (Error) -> Void) -> ProcessRecords? {
         let records: [kinfo_proc]
         do {
-            records = try kernelRecords()
+            records = try read()
         } catch {
-            Log.app.error("the process table could not be read: \(error, privacy: .public)")
+            let isFirst = recordsUnread.withLock { unread in
+                defer { unread = true }
+                return !unread
+            }
+            if isFirst { report(error) }
             return nil
         }
+        recordsUnread.withLock { $0 = false }
         var byPid: [Int32: kinfo_proc] = [:]
         for record in records where Int32(record.kp_proc.p_stat) != SZOMB { byPid[record.kp_proc.p_pid] = record }
         return ProcessRecords { pids in
