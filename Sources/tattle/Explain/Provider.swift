@@ -49,13 +49,14 @@ struct ShellProvider: ExplainProvider {
                // removes them; --bare does, with an API key.
                command: "claude -p --setting-sources project,local --no-session-persistence --strict-mcp-config --system-prompt \"\" --tools \"\" --permission-prompts none --output-format json --json-schema {schema}"),
         Preset(id: "codex", name: "Codex",
-               // Off: the shell and view_image, which read the disk, and web search and apps,
-               // which reach out. The user's config could add MCP servers. Not every tool is
-               // off: Codex's list of models gives the model exec, which runs scripts that
-               // call the tools left, and spawn_agent, whatever --disable multi_agent says. The
-               // request carries the home path, in the list of installed skills, and a
-               // transcript is kept.
-               command: "codex exec --skip-git-repo-check --ignore-user-config --disable shell_tool --disable view_image --disable multi_agent --disable apps --disable plugins --disable image_generation -c web_search=disabled --sandbox read-only -"),
+               // The shell and view_image read the disk, web search and apps reach out,
+               // spawn_agent starts agents, and the user's config could add MCP servers: all
+               // off. Codex's list of models gives the model exec whatever the flags say; with
+               // code_mode_host off, every call to it is refused. Codex would also send the home
+               // path, in the list of installed skills, and the folder, shell, date and time
+               // zone, report usage and keep a transcript. Its own instructions and the user's
+               // ~/.codex/AGENTS.md are still sent.
+               command: "codex exec --skip-git-repo-check --ephemeral --ignore-user-config --disable shell_tool --disable view_image --disable multi_agent --disable apps --disable plugins --disable image_generation --disable code_mode_host --disable goals --disable sleep_tool -c web_search=disabled -c agents.enabled=false -c skills.include_instructions=false -c include_environment_context=false -c include_permissions_instructions=false -c include_collaboration_mode_instructions=false -c analytics.enabled=false --sandbox read-only -"),
         Preset(id: "ollama", name: "Ollama",
                command: "ollama run llama3.2 --format json"),
     ]

@@ -1726,13 +1726,27 @@ final class ShellProviderTests: XCTestCase {
         XCTAssertEqual(ShellProvider.shellArguments(shell: "/bin/zsh", command: "cat"), ["-l", "-c", "cat"])
     }
 
-    /// The prompt carries captured data, which can carry instructions: the preset turns off
-    /// the tools that read the disk or reach out. Codex still offers the model others.
-    func testCodexPresetTurnsOffTheToolsThatReadTheDiskOrReachOut() throws {
+    /// The prompt carries captured data, which can carry instructions: the preset leaves the
+    /// model no tool that reads the disk, runs code, starts an agent or reaches out. Codex still
+    /// lists exec, and with its host off every call to it is refused.
+    func testCodexPresetTurnsOffTheToolsThatActOnTheMacOrReachOut() throws {
         let codex = try XCTUnwrap(ShellProvider.presets.first { $0.id == "codex" }).command
         for flag in ["--ignore-user-config", "--disable shell_tool", "--disable view_image", "--disable multi_agent",
                      "--disable apps", "--disable plugins", "--disable image_generation", "-c web_search=disabled",
+                     "--disable code_mode_host", "-c agents.enabled=false", "--disable goals", "--disable sleep_tool",
                      "--sandbox read-only"] {
+            XCTAssertTrue(codex.contains(flag), flag)
+        }
+    }
+
+    /// Codex would describe the Mac to the model: the installed skills with the home path, then
+    /// the folder, the shell, the date and the time zone. The preset sends none of it, reports
+    /// no usage and keeps no transcript.
+    func testCodexPresetKeepsNothingAndAddsNothingOfTheMac() throws {
+        let codex = try XCTUnwrap(ShellProvider.presets.first { $0.id == "codex" }).command
+        for flag in ["--ephemeral", "-c skills.include_instructions=false", "-c include_environment_context=false",
+                     "-c include_permissions_instructions=false", "-c include_collaboration_mode_instructions=false",
+                     "-c analytics.enabled=false"] {
             XCTAssertTrue(codex.contains(flag), flag)
         }
     }
