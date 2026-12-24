@@ -4,9 +4,9 @@ The Startup tab lists what starts on its own, grouped: `Open at login`, `Allowed
 background`, your agents (`~/Library/LaunchAgents`), agents for every user
 (`/Library/LaunchAgents`), daemons (`/Library/LaunchDaemons`), and `App extensions`, then
 one `Apple N system jobs` row. Each row says when it runs, its state (`running, pid N`,
-`not running`, `not running, last exit N`, `not loaded`, `disabled`, `on`, `off`, `empty file,
-nothing runs`, `could not be read`, `could not be listed`, `state not known`) and who signed
-it. A detail adds facts, an explanation, and controls.
+`not running`, `not running, last exit N`, `not loaded`, `login window only`, `disabled`, `on`,
+`off`, `empty file, nothing runs`, `could not be read`, `could not be listed`, `state not
+known`) and who signed it. A detail adds facts, an explanation, and controls.
 
 ## Sub-features
 
@@ -24,9 +24,9 @@ it. A detail adds facts, an explanation, and controls.
   `testWhyHereClaimsNoStartForAListedSchedule`).
 - `st-detail`: under the name, `Signed by <signer>`, with `· Team <id>` when the signature
   has a team; facts `Runs`, `When`, `State`, `Reason` (a plist or folder that could not be
-  read or listed, or a state not known), `Runs Apple's` when a launch item that is not
-  Apple's runs one of Apple's programs, `Team` when no signature was read but macOS's record
-  names a team, `Developer` and `Part of` from macOS's record, `Plist` with the path
+  read or listed, a state not known, or an agent limited to the login window), `Runs Apple's`
+  when a launch item that is not Apple's runs one of Apple's programs, `Team` when no
+  signature was read but macOS's record names a team, `Developer` and `Part of` from macOS's record, `Plist` with the path
   (`Folder` for a folder that could not be listed), and `Label held by` (`st-shared`);
   `Explain`, `Reveal Plist`, `Login Items Settings`.
 - `st-control`: `Load` / `Unload` for agents, in the domain the agent loads in. `Load` only
@@ -39,7 +39,11 @@ it. A detail adds facts, an explanation, and controls.
 - `st-state`: what launchd has loaded reads as running or not running, whatever the plist's
   `Disabled` or an override says. Each job reads its own domain's state: a daemon the system
   domain, an agent `gui/<uid>`, or `user/<uid>` when its plist's session types have
-  `Background` and not `Aqua`; with both, or neither, both are read.
+  `Background` and not `Aqua`; with both, or neither, both are read. An agent whose plist
+  limits it to `LoginWindow` alone, neither loaded nor disabled, reads `login window only`,
+  with the `Reason` `It loads only at the login window, where Tattle cannot see whether it is
+  running`; one limited to other sessions Tattle does not read (`StandardIO`) reads `not
+  loaded`. Unit-tested only (`testAnAgentLimitedToTheLoginWindowSaysSo`).
 - `st-shared`: a row is identified by its plist's path, also when only macOS's record names the
   plist, or, for any other login item, by the identifier of macOS's record, so two plists
   carrying one label are two rows.
@@ -47,7 +51,8 @@ it. A detail adds facts, an explanation, and controls.
   loaded from, compared as launchd reports it; that plist can be another row's or outside the
   folders. A row whose label another plist's job has is held: `not loaded` (or
   `disabled`), the fact `Label held by <path>`, the note `Another plist's job holds this label,
-  so launchd will not load this one` and no `Load`. When launchd does not say which plist,
+  so launchd will not load this one` and no `Load`. One limited to `LoginWindow` alone keeps the
+  fact, reads `login window only` and has no note. When launchd does not say which plist,
   rows that share the label (an empty plist does not count) read `state not known` with that
   Reason, and a row alone with it takes the job as its own. `Label held by` is shown on the
   page and left out of the Explain prompt.

@@ -90,6 +90,36 @@ struct LaunchdItem: Equatable, Sendable {
     /// login window's (`LoginWindow`), does not.
     var loadsForUser: Bool { scope != .daemon && !sessionDomains.isEmpty }
 
+    /// Sessions other than the user's own that an agent can be limited to: it loads in none of
+    /// the domains Tattle reads.
+    enum SessionLimit: Equatable, Sendable {
+        case loginWindow
+
+        /// What the row says in place of the job's state.
+        var text: String {
+            switch self {
+            case .loginWindow: "login window only"
+            }
+        }
+
+        /// Where the job loads.
+        var place: String {
+            switch self {
+            case .loginWindow: "at the login window"
+            }
+        }
+    }
+
+    /// What an agent is limited to, nil when it can load in one of the user's domains, or when
+    /// its session types are others.
+    var sessionLimit: SessionLimit? {
+        guard scope != .daemon else { return nil }
+        return switch Set(sessionTypes) {
+        case ["LoginWindow"]: .loginWindow
+        default: nil
+        }
+    }
+
     /// The user's domains the session types name.
     private var sessionDomains: [LaunchDomain] {
         if sessionTypes.isEmpty { return [.gui] }

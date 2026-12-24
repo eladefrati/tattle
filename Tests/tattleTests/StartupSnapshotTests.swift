@@ -660,7 +660,7 @@ final class StartupSnapshotTests: XCTestCase {
         ]
         for (sessions, load) in cases {
             let row = try row(sessions)
-            XCTAssertEqual(row.state, .notLoaded, "\(sessions)")
+            XCTAssertEqual(row.state.text, sessions == ["LoginWindow"] ? "login window only" : "not loaded", "\(sessions)")
             XCTAssertEqual(row.offersLoad, load != nil, "\(sessions)")
             if let load { XCTAssertEqual(row.launchDomain, load, "\(sessions)") }
         }
@@ -670,6 +670,43 @@ final class StartupSnapshotTests: XCTestCase {
         XCTAssertEqual(try row(["LoginWindow", "Background"], state: state).state, .notLoaded, "not its domain")
         XCTAssertEqual(try row(["LoginWindow"], state: state).state, .running(pid: 5), "what launchd has loaded is shown")
         XCTAssertFalse(try row([], state: state).offersLoad, "loaded already")
+    }
+
+    /// An agent limited to the login window alone says so and why nothing more is known, in
+    /// place of `not loaded`, which is all launchd's answer for the user's domains can say of
+    /// it. What launchd does say of it comes first: loaded, disabled, or a domain not read.
+    func testAnAgentLimitedToTheLoginWindowSaysSo() throws {
+        func row(_ sessions: [String], scope: LaunchdItem.Scope = .globalAgent, disabled: Bool = false,
+                 state: LaunchctlState = LaunchctlState()) throws -> StartupItem {
+            var item = job("com.acme.agent", scope: scope, disabled: disabled)
+            item.sessionTypes = sessions
+            return try XCTUnwrap(StartupSnapshot.build(launchd: .init(items: [item], appleCount: 0, unreadable: []), loginItems: [], state: state,
+                                                       signature: { _ in nil }).items.first)
+        }
+        func reason(_ row: StartupItem) -> String? { row.facts.first { $0.name == "Reason" }?.value }
+        for scope in [LaunchdItem.Scope.globalAgent, .userAgent] {
+            let limited = try row(["LoginWindow"], scope: scope)
+            XCTAssertEqual(limited.state.text, "login window only")
+            XCTAssertEqual(reason(limited), "It loads only at the login window, where Tattle cannot see whether it is running")
+            XCTAssertFalse(limited.state.isActive)
+            XCTAssertFalse(limited.offersLoad)
+        }
+        for sessions in [[], ["Aqua"], ["Background"], ["StandardIO"], ["LoginWindow", "Aqua"], ["LoginWindow", "StandardIO"]] {
+            let other = try row(sessions)
+            XCTAssertEqual(other.state, .notLoaded, "\(sessions)")
+            XCTAssertNil(reason(other), "\(sessions)")
+        }
+        XCTAssertEqual(try row(["LoginWindow"], scope: .daemon).state, .notLoaded, "the key is an agent's")
+
+        XCTAssertEqual(try row(["LoginWindow"], disabled: true).state, .disabled)
+        XCTAssertEqual(try row(["LoginWindow"], state: .init(gui: .init(overrides: ["com.acme.agent": true]))).state, .disabled)
+        XCTAssertEqual(try row(["LoginWindow"], state: .init(gui: .init(unread: "x"))).state, .unknown(reason: "x"))
+        for service in [LaunchctlState.Service(pid: 5, lastExitStatus: nil), .init(pid: nil, lastExitStatus: 0)] {
+            let loaded = try row(["LoginWindow"], state: .init(gui: .init(services: ["com.acme.agent": service])))
+            XCTAssertEqual(loaded.state, service.pid.map { .running(pid: $0) } ?? .idle(lastExitStatus: 0))
+            let held = try row(["LoginWindow"], state: .init(gui: .init(services: ["com.acme.agent": service], jobPaths: ["com.acme.agent": "/x/other.plist"])))
+            XCTAssertEqual(held.state.text, "login window only", "another plist's job is not this one")
+        }
     }
 
     func testAnOverrideIsReadFromTheJobsOwnDomain() {

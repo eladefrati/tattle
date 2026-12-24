@@ -32,6 +32,9 @@ struct StartupItem: Equatable, Sendable, Identifiable {
         case running(pid: Int32)
         case idle(lastExitStatus: Int32?)
         case notLoaded
+        /// An agent whose plist limits it to sessions Tattle cannot read, so whether it is
+        /// running is not known.
+        case limited(to: LaunchdItem.SessionLimit)
         case disabled
         /// An empty plist.
         case placeholder
@@ -53,6 +56,7 @@ struct StartupItem: Equatable, Sendable, Identifiable {
             case .idle(let status?) where status != 0: "not running, last exit \(status)"
             case .idle: "not running"
             case .notLoaded: "not loaded"
+            case .limited(let limit): limit.text
             case .disabled: "disabled"
             case .placeholder: "empty file, nothing runs"
             case .enabled: "on"
@@ -206,6 +210,8 @@ struct StartupItem: Equatable, Sendable, Identifiable {
         facts.append(Fact(name: "State", value: state.text))
         switch state {
         case .unreadable(let reason), .unlisted(let reason), .unknown(let reason): facts.append(Fact(name: "Reason", value: reason))
+        case .limited(let limit):
+            facts.append(Fact(name: "Reason", value: "It loads only \(limit.place), where Tattle cannot see whether it is running"))
         default: break
         }
         if let signature {
@@ -402,7 +408,8 @@ struct StartupSnapshot: Equatable, Sendable {
         }
         let domains = job.domains.map { state[$0] }
         if let reason = domains.lazy.compactMap(\.unread).first { return (.unknown(reason: reason), heldBy) }
-        return (domains.lazy.compactMap({ $0.overrides[job.label] }).first ?? job.disabled ? .disabled : .notLoaded, heldBy)
+        if domains.lazy.compactMap({ $0.overrides[job.label] }).first ?? job.disabled { return (.disabled, heldBy) }
+        return (job.sessionLimit.map { .limited(to: $0) } ?? .notLoaded, heldBy)
     }
 
     /// Whether nothing is at the plist's path. One Tattle is refused may be there.
