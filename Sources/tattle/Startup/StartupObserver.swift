@@ -7,33 +7,41 @@ final class StartupObserver {
     private(set) var snapshot: StartupSnapshot?
     private(set) var isLoading = false
     private let signatures = SignatureCache()
+    private let read: @Sendable (SignatureCache) -> StartupSnapshot
+
+    /// `read` makes one reading, reading each file's signature with what it is given.
+    init(read: @escaping @Sendable (SignatureCache) -> StartupSnapshot = { StartupObserver.readSystem(signatures: $0) }) {
+        self.read = read
+    }
 
     func refresh() async {
         guard !isLoading else { return }
         isLoading = true
         defer { isLoading = false }
-        let signatures = signatures
-        snapshot = await Task.detached(priority: .userInitiated) { () -> StartupSnapshot in
-            let launchd = LaunchdReader().read()
-            var loginItems: [LoginItem] = []
-            var loginItemsError: String?
-            var needsFullDiskAccess = false
-            do {
-                loginItems = try LoginItemsDatabase.readCurrent().items
-            } catch LoginItemsDatabase.ReadError.cannotList(let reason) {
-                loginItemsError = "Login items need Full Disk Access: \(reason)"
-                needsFullDiskAccess = true
-            } catch {
-                loginItemsError = "Login items could not be read: \(error)"
-            }
-            if let loginItemsError { Log.app.error("\(loginItemsError, privacy: .public)") }
-            let state = LaunchctlState.read(pathsOf: launchd.labels)
-            var snapshot = StartupSnapshot.build(
-                launchd: launchd, loginItems: loginItems, state: state, signature: signatures.signature(at:))
-            snapshot.loginItemsError = loginItemsError
-            snapshot.loginItemsNeedFullDiskAccess = needsFullDiskAccess
-            return snapshot
-        }.value
+        let (signatures, read) = (signatures, read)
+        snapshot = await Task.detached(priority: .userInitiated) { read(signatures) }.value
+    }
+
+    nonisolated private static func readSystem(signatures: SignatureCache) -> StartupSnapshot {
+        let launchd = LaunchdReader().read()
+        var loginItems: [LoginItem] = []
+        var loginItemsError: String?
+        var needsFullDiskAccess = false
+        do {
+            loginItems = try LoginItemsDatabase.readCurrent().items
+        } catch LoginItemsDatabase.ReadError.cannotList(let reason) {
+            loginItemsError = "Login items need Full Disk Access: \(reason)"
+            needsFullDiskAccess = true
+        } catch {
+            loginItemsError = "Login items could not be read: \(error)"
+        }
+        if let loginItemsError { Log.app.error("\(loginItemsError, privacy: .public)") }
+        let state = LaunchctlState.read(pathsOf: launchd.labels)
+        var snapshot = StartupSnapshot.build(
+            launchd: launchd, loginItems: loginItems, state: state, signature: signatures.signature(at:))
+        snapshot.loginItemsError = loginItemsError
+        snapshot.loginItemsNeedFullDiskAccess = needsFullDiskAccess
+        return snapshot
     }
 }
 
