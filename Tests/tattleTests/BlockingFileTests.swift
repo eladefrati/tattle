@@ -117,6 +117,28 @@ final class BlockingFileTests: XCTestCase {
         XCTAssertEqual(cache.signature(at: tool.path)?.identifier, "com.apple.ls")
     }
 
+    /// A socket is not opened by a path, so it holds no reading: an app that keeps one beside
+    /// its executable reads as it does without it, and one where code is read reads as macOS
+    /// reads it.
+    func testASocketHoldsNoReadingAndChangesNone() throws {
+        let app = try makeApp("Listening")
+        let before = try XCTUnwrap(SignatureCache().signature(at: app.bundle.path))
+        XCTAssertEqual(before.signer, .adHoc)
+        try makeSocket(at: app.executable.deletingLastPathComponent().appending(path: "run.sock"))
+        let cache = SignatureCache()
+        XCTAssertEqual(returned(waitingOn: []) { cache.signature(at: app.bundle.path) }, before, "the bundle")
+        XCTAssertEqual(returned(waitingOn: []) { cache.signature(at: app.executable.path) }, CodeSignature.read(path: app.executable.path), "its executable")
+        XCTAssertEqual(CodeIdentity.of(cache.signature(at: app.bundle.path), path: app.bundle.path), CodeIdentity.of(before, path: app.bundle.path))
+
+        let alone = folder.appending(path: "alone.sock")
+        try makeSocket(at: alone)
+        XCTAssertEqual(returned(waitingOn: []) { cache.signature(at: alone.path) }, CodeSignature.read(path: alone.path), "a socket at the path")
+        let other = try makeApp("Socketed")
+        try FileManager.default.removeItem(at: other.executable)
+        try makeSocket(at: other.executable)
+        XCTAssertEqual(returned(waitingOn: []) { cache.signature(at: other.bundle.path) }, CodeSignature.read(path: other.bundle.path), "a socket as the executable")
+    }
+
     // MARK: -
 
     private func read(at path: String, waitingOn fifo: String, file: StaticString = #filePath, line: UInt = #line) -> CodeSignature? {
@@ -158,6 +180,23 @@ final class BlockingFileTests: XCTestCase {
         try? FileManager.default.removeItem(at: url)
         guard mkfifo(url.path, 0o644) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         return url.path
+    }
+
+    /// A socket bound at `url`. An address holds a short path only, so it is bound in the
+    /// test's folder and moved to where it goes.
+    private func makeSocket(at url: URL) throws {
+        let short = folder.appending(path: "s").path
+        let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
+        defer { close(descriptor) }
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(short.utf8)
+        guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { throw POSIXError(.ENAMETOOLONG) }
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
+        let bound = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        guard bound == 0, rename(short, url.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     }
 
     /// An app of the test's own, signed ad hoc.

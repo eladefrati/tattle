@@ -56,12 +56,13 @@ and otherwise reads as an invalid signature. The check costs about what the read
 once per version of the file: a millisecond for most universal files, a second for an
 executable of 500 MB (macOS 26.7, Apple silicon). A program macOS closes to reading (`sudo`) has no signature Tattle can read:
 on the root volume, mounted read-only, where only macOS puts a file, it reads as Apple's.
-macOS opens what it reads with no time limit, and a FIFO opened for reading waits for a
-writer. So no signature is read where the path, anything in the folder that holds a bundle's
-executable, or a bundle's `Contents/CodeResources` is something other than a file or a
-folder, through any link: that code reads as unsigned, as code that cannot be opened does. A
-FIFO put there between that look and the reading still holds the reading
-(`SignatureCache`).
+macOS opens what it reads with no time limit: a FIFO opened for reading waits for a writer,
+and a device can hold an open or a read as long. So no signature is read where the path,
+anything in the folder that holds a bundle's executable, or a bundle's
+`Contents/CodeResources` is a FIFO or a device, through any link: that code reads as
+unsigned, as code that cannot be opened does. Anything else there is opened at once or not at
+all, a socket an app keeps beside its executable included, and changes no reading. A FIFO put
+there between that look and the reading still holds the reading (`SignatureCache`).
 
 The signature is read from the file at the process's path, so it counts for the process only
 while that file is the code it runs. For a file that names a signer, outside those folders,

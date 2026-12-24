@@ -152,7 +152,7 @@ final class SignatureCache: @unchecked Sendable {
         if let hit = lock.withLock({ cache[path] }), hit.versions == Self.versions(of: path, hit.files) { return (hit, true) }
         // Looked at again at every reading, since the folder's own dates do not say when the
         // FIFO in it has gone.
-        guard Self.opensOnlyFiles(at: path) else {
+        guard Self.opensNothingThatWaits(at: path) else {
             lock.withLock { cache[path] = nil }
             return (Entry(files: [], versions: Self.versions(of: path, []), signature: CodeSignature(signer: .unsigned)), true)
         }
@@ -234,31 +234,33 @@ final class SignatureCache: @unchecked Sendable {
         }
     }
 
-    /// Whether a reading of the code at `path` opens only files and folders. macOS opens what
-    /// it reads with no time limit, and a FIFO opened for reading waits for a writer that need
-    /// never come. It opens the path, a bundle's executable, and a bundle's
-    /// `Contents/CodeResources`, each through any link. Which file is the executable is the
-    /// bundle's to say, so nothing in the folder that holds it may be anything else. Code
-    /// with something else there cannot be opened, and reads as code that cannot be: unsigned.
-    /// A FIFO put there after this look still holds the reading.
-    private static func opensOnlyFiles(at path: String) -> Bool {
+    /// Whether a reading of the code at `path` opens nothing that can make it wait. macOS
+    /// opens what it reads with no time limit: a FIFO opened for reading waits for a writer
+    /// that need never come, and a device can hold an open or a read as long. It opens the
+    /// path, a bundle's executable, and a bundle's `Contents/CodeResources`, each through any
+    /// link. Which file is the executable is the bundle's to say, so nothing in the folder
+    /// that holds it may be a FIFO or a device. Code with one there cannot be opened, and
+    /// reads as code that cannot be: unsigned. Anything else is opened at once or not at all,
+    /// a socket an app keeps beside its executable included. A FIFO put there after this look
+    /// still holds the reading.
+    private static func opensNothingThatWaits(at path: String) -> Bool {
         func kind(_ path: String) -> mode_t? {
             var info = stat()
             return stat(path, &info) == 0 ? info.st_mode & S_IFMT : nil
         }
-        func isFileOrFolder(_ path: String) -> Bool { kind(path).map { $0 == S_IFREG || $0 == S_IFDIR } ?? true }
-        guard isFileOrFolder(path) else { return false }
+        func waits(_ path: String) -> Bool { kind(path).map { $0 == S_IFIFO || $0 == S_IFCHR || $0 == S_IFBLK } ?? false }
+        guard !waits(path) else { return false }
         var bundle = (path as NSString).deletingLastPathComponent
         if kind(path) == S_IFDIR {
             bundle = path
             // A bundle with no `Contents` has its executable at the top.
             let folder = kind("\(path)/Contents") == S_IFDIR ? "\(path)/Contents/MacOS" : path
             let held = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
-            guard held.allSatisfy({ isFileOrFolder("\(folder)/\($0)") }) else { return false }
+            guard !held.contains(where: { waits("\(folder)/\($0)") }) else { return false }
         } else if bundle.hasSuffix("/Contents/MacOS") {
             bundle = ((bundle as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent
         }
-        return isFileOrFolder("\(bundle)/Contents/CodeResources")
+        return !waits("\(bundle)/Contents/CodeResources")
     }
 
     private static func versions(of path: String, _ files: [String]) -> [FileVersion?] {
