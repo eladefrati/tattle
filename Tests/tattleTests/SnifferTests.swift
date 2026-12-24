@@ -357,6 +357,35 @@ final class SnifferTests: XCTestCase {
         XCTAssertTrue(eventually(within: 2) { statuses.withLock { $0 }.last == .capturing(interface: "en0") }, "a route that came back is opened without the rest of the wait")
     }
 
+    /// A read can fail with the default route still on its interface, and the wait before
+    /// reopening grows to half a minute. A route that moves to another interface meanwhile,
+    /// or goes, ends the wait as it ends the wait for the next open: there is then something
+    /// else to open, or no route to say.
+    func testTheWaitAfterAFailedReadEndsWhenTheRouteMoves() {
+        func statuses(routeBecomes moved: String?) -> [Sniffer.Status] {
+            let route = OSAllocatedUnfairLock<String?>(initialState: "en0")
+            let statuses = OSAllocatedUnfairLock<[Sniffer.Status]>(initialState: [])
+            let sniffer = Sniffer(open: { interface in
+                                      if interface == "en0" { return Failing() }
+                                      return FakeCapture(linkType: PacketCapture.linkRaw)
+                                  },
+                                  host: Sniffer.Host(primaryInterface: { route.withLock { $0 } }, hardwareAddress: { _ in nil },
+                                                     addresses: { _ in [Self.me] }, resolvers: { [] }, interfaceCheckEvery: 0.05, readRetryAfter: 20),
+                                  onEvents: { _ in }, onStatus: { status in statuses.withLock { $0.append(status) } })
+            defer { sniffer.stop() }
+            sniffer.start()
+            let waiting: [Sniffer.Status] = [.capturing(interface: "en0"), .unavailable(.read(errno: ENXIO))]
+            XCTAssertTrue(eventually { statuses.withLock { $0 } == waiting }, "waiting 20 s to reopen")
+            usleep(300_000)  // six checks of the route
+            XCTAssertEqual(statuses.withLock { $0 }, waiting, "and it waits while the route stays")
+            route.withLock { $0 = moved }
+            _ = eventually(within: 2) { statuses.withLock { $0 }.count >= 3 }
+            return statuses.withLock { $0 }
+        }
+        XCTAssertEqual(statuses(routeBecomes: "en1").last, .capturing(interface: "en1"), "a route that moved is opened without the rest of the wait")
+        XCTAssertEqual(statuses(routeBecomes: nil).last, .unavailable(.noInterface), "and one that went is said to be gone")
+    }
+
     /// A run that waits to open a capture, or to reopen one after a failed read, sleeps until
     /// the wait is over, until its next look at the route, or until a stop. It slept in steps
     /// of half a second to look at its stop flag: two wakeups a second for as long as capture

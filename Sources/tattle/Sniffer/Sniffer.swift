@@ -6,7 +6,7 @@ import os
 /// cannot be opened, which is the state while the broker (ADR-0003) is not installed, after
 /// a wait that ends early if the route changes; and when a read fails: at once if the route
 /// has left the interface, and otherwise after a wait that grows while reads keep failing,
-/// and that ends early if there was no route and one comes back.
+/// and that ends early if the route changes meanwhile.
 final class Sniffer: @unchecked Sendable {
     enum Status: Equatable, Sendable {
         case stopped
@@ -200,16 +200,17 @@ final class Sniffer: @unchecked Sendable {
                 let delay = min(Self.retryAfter, host.readRetryAfter * pow(2, Double(readFailures - 1)))
                 if current == nil {
                     // With no route at all there is nothing to open: that is why the read
-                    // failed and what to say, and the wait gives a route time to come back,
-                    // ending when one does.
+                    // failed and what to say, and the wait gives a route time to come back.
                     report(.unavailable(.noInterface), previous: &lastFailure)
                     Log.sniffer.notice("no default route after a failed read; looking again in \(delay, format: .fixed(precision: 1)) s")
-                    waitToOpen(after: nil, for: delay, stop: stop)
                 } else {
                     report(.unavailable(error), previous: &lastFailure)
                     Log.sniffer.notice("reopening the capture in \(delay, format: .fixed(precision: 1)) s, after \(readFailures) in a row ended in a failed read")
-                    stop.wait(until: Date().addingTimeInterval(delay))
                 }
+                // The wait ends early when the route is no longer where this failure found
+                // it: one that came back, moved or went is something else to open or to say.
+                // A route that had moved before the wait began does not end it.
+                waitToOpen(after: current, for: delay, stop: stop)
             }
         }
         onStatus(.stopped)
@@ -389,11 +390,11 @@ final class Sniffer: @unchecked Sendable {
         if kernel.direction != direction { installFilter(on: capture, direction: direction, interface: interface, kernel: &kernel) }
     }
 
-    /// The wait of `seconds` before the next try at opening a capture, after one on
-    /// `interface` failed or, with nil, after there was no default route to open one on. It
-    /// ends early when the route, read at each `interfaceCheckEvery`, is no longer that: there
-    /// is then something else to open. While the route stays, the wait runs its length, so a
-    /// device that cannot be opened is asked for no more often. A stop ends it at once.
+    /// The wait of `seconds` before the next try at opening a capture, begun with the default
+    /// route on `interface` or, with nil, with no default route to open one on. It ends early
+    /// when the route, read at each `interfaceCheckEvery`, is no longer that: there is then
+    /// something else to open. While the route stays, the wait runs its length, so a device
+    /// that cannot be opened is asked for no more often. A stop ends it at once.
     private func waitToOpen(after interface: String?, for seconds: TimeInterval = retryAfter, stop: Stop) {
         let deadline = Date().addingTimeInterval(seconds)
         var nextCheck = Date().addingTimeInterval(host.interfaceCheckEvery)
