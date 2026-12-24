@@ -76,13 +76,17 @@ an explanation, and controls.
 - `st-gone`: the list is read again each time the panel opens on it. An item that left it
   while its detail was open reads `No longer installed` there, with no controls. macOS keeps its
   record of a deleted plist for about a minute: the record is no row unless launchd still has
-  a job of its label. The row reads `running, pid N`, or `not running` when the job is idle,
-  whatever System Settings allows, only when no other row shows that job: a
-  listed plist of the label comes first, then an item an app registered under it, and of two
-  deleted plists' records the one launchd names, or else the first (unit-tested only,
+  a job of its label, and none either when the plist launchd says that job came from has a row of
+  its own. The row reads `running, pid N`, or `not running` when the job is idle, whatever System
+  Settings allows, only when no other row shows that job: a listed plist of the label comes
+  first, then an item an app registered under it, and of two deleted plists' records the one
+  launchd names, or else the first. A job from a plist that has no row, as when the deleted
+  plist was a link, shows in the record's (unit-tested only,
   `testTheRecordOfADeletedPlistReadsAsItsRunningJob`,
   `testTheRecordOfADeletedPlistReadsAsItsIdleJob`,
-  `testOneRowAtMostShowsTheJobOfALabelDeletedPlistsHad`).
+  `testOneRowAtMostShowsTheJobOfALabelDeletedPlistsHad`,
+  `testADeletedPlistsRecordGoesOnlyWhenTheJobsPlistHasARow`,
+  `testTheJobOfADeletedPlistThatWasReachedThroughALinkHasARow`).
 - `st-refresh`: a refresh asked for while a reading runs, as `Load`, `Unload` and `Remove` do
   when they end, gets one more reading after it (unit-tested only,
   `testARefreshAskedForDuringAReadingReadsAgainAfterIt`).

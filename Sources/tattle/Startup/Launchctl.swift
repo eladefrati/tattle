@@ -19,7 +19,8 @@ struct LaunchctlState: Equatable, Sendable {
         /// Why the domain could not be read, nil when it was: its jobs' state is then not known.
         var unread: String? = nil
         /// Label to the plist launchd says its loaded job came from, or what submitted a job
-        /// that has none. Read only for the labels asked for: those the listed plists carry.
+        /// that has none. Read only for the labels asked for: those of the listed plists, and
+        /// of the deleted ones macOS still has a record of.
         var jobPaths: [String: String] = [:]
 
         /// The process of an app, whose job launchd labels
@@ -184,14 +185,26 @@ enum Launchctl {
     /// loaded, with links resolved at the load (seen on macOS 26 for a link in LaunchAgents, a
     /// link elsewhere, `/tmp` and a relative path), so its path is compared as it is and never
     /// resolved: a file there could since have become a link to this plist. Only `path` is
-    /// resolved, now; a file gone is compared by its path.
+    /// resolved, now; of a file gone, what is left of its path is.
     static func isSameFile(_ reported: String, _ path: String) -> Bool {
         guard reported.hasPrefix("/") else { return false }
-        let real = realpath(path, nil).map { resolved in
-            defer { free(resolved) }
-            return String(cString: resolved)
+        return reported == realPath(path)
+    }
+
+    /// `path` with its links resolved as far as it leads to something: the rest, a deleted file
+    /// and the folders deleted with it, keeps its names.
+    private static func realPath(_ path: String) -> String {
+        var found = path, gone: [String] = []
+        while true {
+            if let resolved = realpath(found, nil) {
+                defer { free(resolved) }
+                return gone.reversed().reduce(URL(fileURLWithPath: String(cString: resolved))) { $0.appending(path: $1) }.path
+            }
+            let url = URL(fileURLWithPath: found).standardizedFileURL
+            guard url.path != "/" else { return path }
+            gone.append(url.lastPathComponent)
+            found = url.deletingLastPathComponent().path
         }
-        return reported == (real ?? URL(fileURLWithPath: path).standardizedFileURL.path)
     }
 
     static func canControl(_ scope: LaunchdItem.Scope) -> Bool {

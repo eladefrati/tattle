@@ -642,6 +642,14 @@ final class LaunchctlStateTests: XCTestCase {
         XCTAssertFalse(Launchctl.isSameFile(plist.path, plist.path), "launchd's path is never resolved")
         XCTAssertFalse(Launchctl.isSameFile(real.replacingOccurrences(of: "a.plist", with: "b.plist"), plist.path),
                        "a loaded file since swapped for a link to this plist")
+
+        // A plist since deleted, in a folder reached through a link.
+        try fileManager.removeItem(at: plist)
+        XCTAssertTrue(Launchctl.isSameFile(real, plist.path))
+        XCTAssertFalse(Launchctl.isSameFile(real, folder.appending(path: "c.plist").path))
+        // And with its folder.
+        try fileManager.removeItem(at: folder)
+        XCTAssertTrue(Launchctl.isSameFile(real, plist.path))
     }
 
     func testLoadAndUnloadInUserDomain() throws {

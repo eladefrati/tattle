@@ -54,7 +54,7 @@ final class StartupObserver {
             loginItemsError = "Login items could not be read: \(error)"
         }
         if let loginItemsError { Log.app.error("\(loginItemsError, privacy: .public)") }
-        let state = LaunchctlState.read(pathsOf: launchd.labels)
+        let state = LaunchctlState.read(pathsOf: launchd.labels(with: loginItems))
         var snapshot = StartupSnapshot.build(
             launchd: launchd, loginItems: loginItems, state: state, signature: signatures.signature(at:))
         snapshot.loginItemsError = loginItemsError

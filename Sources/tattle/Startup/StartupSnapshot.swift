@@ -342,7 +342,7 @@ struct StartupSnapshot: Equatable, Sendable {
         for (index, item) in unlisted.enumerated() {
             let plist = plist(of: item)
             let plistIsGone = item.legacy && item.isLaunchItem && (plist.map(isGone) ?? false)
-            if plistIsGone, !mayBeLoaded(item, state: state) { continue }
+            if plistIsGone, !mayBeLoaded(item, elsewhere: recordJobs[index]?.elsewhere ?? [], state: state) { continue }
             let container = item.container.flatMap { byIdentifier[$0] }
             let path = executablePath(of: item, container: container)
             // An agent or daemon its app registered runs what the plist inside the app says.
@@ -361,7 +361,7 @@ struct StartupSnapshot: Equatable, Sendable {
                 }
             }
             let runsNamedFile = started?.runsNamedFile ?? (job?.root != .another)
-            let itemState = loginItemState(item, job: job, plistIsGone: plistIsGone, recordJobs: recordJobs[index] ?? [], state: state)
+            let itemState = loginItemState(item, job: job, plistIsGone: plistIsGone, recordJobs: recordJobs[index]?.shown ?? [], state: state)
             // The id the row has once the plist is read and the record joins it. A second record
             // for the plist keeps its own.
             let plistPath = item.legacy ? plist?.path : nil
@@ -431,17 +431,27 @@ struct StartupSnapshot: Equatable, Sendable {
     }
 
     /// Whether nothing is at the plist's path. One Tattle is refused may be there.
-    private static func isGone(_ plist: URL) -> Bool {
+    fileprivate static func isGone(_ plist: URL) -> Bool {
         var info = stat()
         return stat(plist.path, &info) != 0 && errno == ENOENT
     }
 
     /// Whether launchd has the job of a record's label, or could not be asked. macOS keeps its
     /// record of a plist for a time after the plist is deleted, and with no job either nothing
-    /// is left to start.
-    private static func mayBeLoaded(_ item: LoginItem, state: LaunchctlState) -> Bool {
-        let domains = item.kind == .daemon ? [state.system] : [state.gui, state.user]
-        return domains.contains { domain in domain.unread != nil || item.jobLabel.map { domain.services[$0] != nil } ?? true }
+    /// is left to start. A job in one of the domains `elsewhere` has the row of another plist.
+    private static func mayBeLoaded(_ item: LoginItem, elsewhere: Set<LaunchDomain>, state: LaunchctlState) -> Bool {
+        let domains: [LaunchDomain] = item.kind == .daemon ? [.system] : [.gui, .user]
+        return domains.contains { domain in
+            state[domain].unread != nil || item.jobLabel.map { state[domain].services[$0] != nil && !elsewhere.contains(domain) } ?? true
+        }
+    }
+
+    /// What launchd has of a record's label.
+    private struct RecordJobs {
+        /// The jobs the record's row shows.
+        var shown: [LaunchctlState.Service] = []
+        /// The domains whose job came from another plist, by launchd's word, that has a row.
+        var elsewhere: Set<LaunchDomain> = []
     }
 
     /// The jobs launchd has that macOS's records of plists show, by the record's place in
@@ -450,8 +460,8 @@ struct StartupSnapshot: Equatable, Sendable {
     /// running, and would otherwise be in none.
     private static func recordJobs(
         of items: [LoginItem], byIdentifier: [String: LoginItem], launchd: LaunchdReader.Result, state: LaunchctlState
-    ) -> [Int: [LaunchctlState.Service]] {
-        var jobs: [Int: [LaunchctlState.Service]] = [:]
+    ) -> [Int: RecordJobs] {
+        var jobs: [Int: RecordJobs] = [:]
         let records = items.indices.filter { items[$0].legacy && items[$0].isLaunchItem && items[$0].jobLabel != nil }
         let deleted = Set(records.filter { plist(of: items[$0]).map(isGone) ?? false })
         // What the rows of the items apps registered look their jobs up by.
@@ -467,14 +477,19 @@ struct StartupSnapshot: Equatable, Sendable {
                 let source = state[domain].jobPaths[label], path = source.flatMap { $0.hasPrefix("/") ? $0 : nil }
                 let shows: Int?
                 if let path {
-                    shows = sharing.first { plist(of: items[$0]).map { Launchctl.isSameFile(path, $0.path) } ?? false }
-                        ?? (hasRow(path, among: items, launchd: launchd) ? nil : sharing.first(where: deleted.contains))
+                    let own = sharing.filter { plist(of: items[$0]).map { Launchctl.isSameFile(path, $0.path) } ?? false }
+                    if !own.isEmpty || hasRow(path, among: items, launchd: launchd) {
+                        shows = own.first
+                        for other in sharing where !own.contains(other) { jobs[other, default: RecordJobs()].elsewhere.insert(domain) }
+                    } else {
+                        shows = sharing.first(where: deleted.contains)
+                    }
                 } else if launchd.labels[domain]?.contains(label) == true {
                     shows = nil
                 } else {
                     shows = (source == nil ? sharing.first { !deleted.contains($0) } : nil) ?? sharing.first(where: deleted.contains)
                 }
-                if let shows { jobs[shows, default: []].append(service) }
+                if let shows { jobs[shows, default: RecordJobs()].shown.append(service) }
             }
         }
         return jobs
@@ -601,6 +616,18 @@ extension LaunchdReader.Result {
     /// The labels the listed plists carry, by the domains their jobs load in: launchd's job of
     /// one can come from a plist that is not listed, so where it came from must be asked.
     var labels: [LaunchDomain: Set<String>] { labelCounts.mapValues { Set($0.keys) } }
+
+    /// `labels`, with those of the deleted plists macOS still has a record of: a job of such a
+    /// label can have come from another plist since.
+    func labels(with records: [LoginItem]) -> [LaunchDomain: Set<String>] {
+        var labels = labels
+        for record in records where record.legacy && record.isLaunchItem {
+            guard let label = record.jobLabel, let plist = record.url.flatMap(URL.init(string:)), plist.isFileURL,
+                  StartupSnapshot.isGone(plist) else { continue }
+            for domain in record.kind == .daemon ? [LaunchDomain.system] : [.gui, .user] { labels[domain, default: []].insert(label) }
+        }
+        return labels
+    }
 
     /// Labels more than one plist carries within a domain. launchd holds one job per label in a
     /// domain, so whose a loaded job of such a label is depends on launchd's answer alone.
