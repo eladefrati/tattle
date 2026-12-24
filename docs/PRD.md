@@ -136,8 +136,9 @@ Launch agents and daemons, and login items. Sources: [design](design.md#startup)
 items under `/System/Library` are counted on one "Apple" line, not listed.
 
 Identify: program path and arguments, trigger (at login, on a schedule, on demand, watching
-a path), loaded or not, running or not with the last exit status when it was not zero, and
-signer.
+a path; a schedule launchd does not follow as its manual says is listed as it is set, with no
+start claimed), loaded or not, running or not with the last exit status when it was not zero,
+and signer.
 
 The login-items database needs Full Disk Access. Tattle asks for it once, from the Startup
 tab, with a button to the System Settings pane and the reason stated there; there is no

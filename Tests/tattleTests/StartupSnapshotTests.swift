@@ -34,6 +34,35 @@ final class StartupSnapshotTests: XCTestCase {
         XCTAssertEqual(item("at login", .running(pid: 1), parent: "Acme").whyHere(gone: true), "It ran at login. It belonged to Acme.")
     }
 
+    /// A schedule that is only listed is not said to be when the item runs, whatever stands
+    /// beside it.
+    func testWhyHereClaimsNoStartForAListedSchedule() throws {
+        let january = Calendar.current.monthSymbols[0], july = Calendar.current.monthSymbols[6]
+        let listed = Trigger.CalendarEntry(minute: 0, hour: 3, month: 1), other = Trigger.CalendarEntry(minute: 0, hour: 4, weekday: 1, month: 7)
+        let daily = Trigger.CalendarEntry(minute: 30, hour: 10)
+        let cases: [(triggers: [Trigger], when: String, now: String, gone: String)] = [
+            ([.calendar([listed])], "set for \(january), 03:00",
+             "It is set for \(january), 03:00.", "It was set for \(january), 03:00."),
+            ([.calendar([listed, other])], "set for \(january), 03:00; set for \(july), Mondays, 04:00",
+             "It is set for \(january), 03:00; \(july), Mondays, 04:00.", "It was set for \(january), 03:00; \(july), Mondays, 04:00."),
+            ([.atLoad, .keepAlive, .calendar([listed])], "at login, kept running, set for \(january), 03:00",
+             "It runs at login, kept running, and is set for \(january), 03:00.", "It ran at login, kept running, and was set for \(january), 03:00."),
+            ([.calendar([daily, listed]), .watchPaths(["/a"])], "daily at 10:30; set for \(january), 03:00, when /a changes",
+             "It runs daily at 10:30, when /a changes, and is set for \(january), 03:00.",
+             "It ran daily at 10:30, when /a changes, and was set for \(january), 03:00."),
+            ([.atLoad, .calendar([daily])], "at login, daily at 10:30", "It runs at login, daily at 10:30.", "It ran at login, daily at 10:30."),
+        ]
+        for (triggers, when, now, gone) in cases {
+            let row = try XCTUnwrap(StartupSnapshot.build(
+                launchd: .init(items: [job("com.acme.agent", triggers: triggers)], appleCount: 0, unreadable: []), loginItems: [],
+                state: LaunchctlState(), signature: { _ in nil }).items.first)
+            XCTAssertEqual(row.trigger, when)
+            XCTAssertEqual(row.triggerParts.map(\.text).joined(), when)
+            XCTAssertEqual(row.whyHere(gone: false), now)
+            XCTAssertEqual(row.whyHere(gone: true), gone)
+        }
+    }
+
     func testJoinsRegisteredPlistAndGroupsTheRest() {
         let launchd = LaunchdReader.Result(items: [
             job("com.acme.updater"),

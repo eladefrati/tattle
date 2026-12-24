@@ -217,7 +217,10 @@ enum Trigger: Equatable, Sendable {
 
     private static let weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
+    private static func name(ofMonth month: Int) -> String { Calendar.current.monthSymbols[max(0, min(month - 1, 11))] }
+
     static func describe(_ entry: CalendarEntry) -> String {
+        if let set = listed(entry) { return "set for " + set }
         let time: String
         if let hour = entry.hour {
             time = String(format: "at %02d:%02d", hour, entry.minute ?? 0)
@@ -227,7 +230,7 @@ enum Trigger: Equatable, Sendable {
             time = "every minute"
         }
         if let month = entry.month, let day = entry.day {
-            return "yearly on \(Calendar.current.monthSymbols[max(0, min(month - 1, 11))]) \(day) \(time)"
+            return "yearly on \(name(ofMonth: month)) \(day) \(time)"
         }
         if let day = entry.day {
             return "monthly on day \(day) \(time)"
@@ -236,5 +239,39 @@ enum Trigger: Equatable, Sendable {
             return "every \(weekdays[max(0, min(weekday, 7))]) \(time)"
         }
         return entry.hour != nil ? "daily \(time)" : time
+    }
+
+    /// The parts an entry sets, for one with a month and no day, or with a weekday beside a day
+    /// or a month; nil for any other. They are listed and no start is claimed, since launchd
+    /// (seen on macOS 26) does not do what launchd.plist(5) says of them: a weekday and a day
+    /// are to start the job on either, and it went by the weekday alone; a month is to limit
+    /// the days, and it was ignored beside a weekday and did not start the job on a day of
+    /// that month without one.
+    private static func listed(_ entry: CalendarEntry) -> String? {
+        guard entry.weekday == nil ? entry.month != nil && entry.day == nil : entry.day != nil || entry.month != nil else { return nil }
+        let time: String? = switch (entry.hour, entry.minute) {
+        case (let hour?, let minute?): String(format: "%02d:%02d", hour, minute)
+        case (let hour?, nil): "hour \(hour)"
+        case (nil, let minute?): "minute \(minute)"
+        case (nil, nil): nil
+        }
+        return [entry.month.map(name(ofMonth:)), entry.day.map { "day \($0)" }, entry.weekday.map { weekdays[max(0, min($0, 7))] + "s" }, time]
+            .compactMap { $0 }.joined(separator: ", ")
+    }
+
+    /// `triggers` apart, for a sentence: what they say of when the job runs, nil when they say
+    /// nothing, and the entries that are only listed, nil when there are none.
+    static func sentenceParts(_ triggers: [Trigger], scope: LaunchdItem.Scope) -> (runs: String?, set: String?) {
+        var runs: [String] = [], set: [String] = []
+        for trigger in triggers {
+            guard case .calendar(let entries) = trigger else {
+                runs.append(trigger.description(scope: scope))
+                continue
+            }
+            let said = entries.filter { listed($0) == nil }
+            if !said.isEmpty { runs.append(Trigger.calendar(said).description(scope: scope)) }
+            set += entries.compactMap(listed)
+        }
+        return (runs.isEmpty ? nil : runs.joined(separator: ", "), set.isEmpty ? nil : set.joined(separator: "; "))
     }
 }

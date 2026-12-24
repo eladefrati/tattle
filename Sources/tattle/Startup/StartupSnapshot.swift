@@ -87,6 +87,13 @@ struct StartupItem: Equatable, Sendable, Identifiable {
     var trigger: String?
     /// `trigger` in parts, with each file or folder launchd watches for the job held whole.
     var triggerParts: [Fact.Part] = []
+    /// `trigger` apart, when it lists a schedule without saying when that starts the job
+    /// (`Trigger.sentenceParts`): what is set, and what the rest says of when the item runs.
+    struct ListedSchedule: Equatable, Sendable {
+        var set: String
+        var runs: String?
+    }
+    var listedSchedule: ListedSchedule?
     var state: State
     var signature: CodeSignature?
     /// What says which version of the code its command line reaches this is.
@@ -176,7 +183,12 @@ struct StartupItem: Equatable, Sendable, Identifiable {
         case .notTurnedOn: "Its app \(gone ? "had" : "has") not turned it on, so it \(does) not run."
         case .placeholder: "Its file \(be) empty, so nothing \(gone ? "ran" : "runs")."
         case .unreadable, .unlisted: "Tattle could not read its file, so when it runs is not known."
-        default: trigger.map { "It \(gone ? "ran" : "runs") \($0)." } ?? "Nothing says when it runs."
+        default:
+            if let listedSchedule {
+                "It " + (listedSchedule.runs.map { "\(gone ? "ran" : "runs") \($0), and " } ?? "") + "\(be) set for \(listedSchedule.set)."
+            } else {
+                trigger.map { "It \(gone ? "ran" : "runs") \($0)." } ?? "Nothing says when it runs."
+            }
         }
         guard let parent else { return when }
         return when + " It \(gone ? "belonged" : "belongs") to \(parent)."
@@ -255,6 +267,7 @@ struct StartupSnapshot: Equatable, Sendable {
                                       reading: signature)
             }
             let runsNamedFile = started?.runsNamedFile ?? (job.root != .another)
+            let schedule = Trigger.sentenceParts(job.triggers, scope: job.scope)
             items.append(StartupItem(
                 id: job.plistURL.path,
                 label: job.label,
@@ -264,6 +277,7 @@ struct StartupSnapshot: Equatable, Sendable {
                 arguments: job.arguments,
                 trigger: job.isPlaceholder ? "never" : job.triggers.map { $0.description(scope: job.scope) }.joined(separator: ", "),
                 triggerParts: job.isPlaceholder ? [] : Array(job.triggers.map { $0.parts(scope: job.scope) }.joined(separator: [.text(", ")])),
+                listedSchedule: schedule.set.map { StartupItem.ListedSchedule(set: $0, runs: schedule.runs) },
                 state: jobState,
                 signature: started?.signature,
                 codeVersion: started?.version ?? .unknown,

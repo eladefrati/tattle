@@ -91,6 +91,36 @@ final class LaunchdTests: XCTestCase {
         XCTAssertEqual(Trigger.keepAlive.description(scope: .daemon), "kept running")
     }
 
+    /// An entry launchd does not start as its manual says, one with a month and no day or with
+    /// a weekday beside a day or a month, is listed as it is set, and no start is claimed for it.
+    func testACalendarEntryLaunchdDoesNotFollowIsListedAsSet() {
+        let month = Calendar.current.monthSymbols[0]
+        // `words` opens the sentence that says when the job starts, `set` the list of what is set.
+        let dates: [(month: Int?, day: Int?, weekday: Int?, words: String?, set: String?)] = [
+            (nil, nil, nil, nil, nil),
+            (nil, 1, nil, "monthly on day 1", nil),
+            (nil, nil, 1, "every Monday", nil),
+            (1, 1, nil, "yearly on \(month) 1", nil),
+            (1, nil, nil, nil, "set for \(month)"),
+            (1, nil, 1, nil, "set for \(month), Mondays"),
+            (nil, 1, 1, nil, "set for day 1, Mondays"),
+            (1, 1, 1, nil, "set for \(month), day 1, Mondays"),
+        ]
+        let times: [(hour: Int?, minute: Int?, words: String, set: String?)] = [
+            (3, 0, "at 03:00", "03:00"), (13, 30, "at 13:30", "13:30"), (3, nil, "at 03:00", "hour 3"),
+            (nil, 15, "every hour at :15", "minute 15"), (nil, nil, "every minute", nil),
+        ]
+        for date in dates {
+            for time in times {
+                let entry = Trigger.CalendarEntry(minute: time.minute, hour: time.hour, day: date.day, weekday: date.weekday, month: date.month)
+                let words = date.words ?? (time.hour == nil ? nil : "daily")
+                let expected = date.set.map { [$0, time.set].compactMap { $0 }.joined(separator: ", ") }
+                    ?? [words, time.words].compactMap { $0 }.joined(separator: " ")
+                XCTAssertEqual(Trigger.describe(entry), expected)
+            }
+        }
+    }
+
     func testReaderReadsFoldersReportsBadFilesAndCountsApple() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

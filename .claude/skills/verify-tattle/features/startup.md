@@ -14,6 +14,14 @@ it. A detail adds facts, an explanation, and controls.
 - `st-row`: `"<name>, <when> · <state> · <signer>"`; the name is the one macOS's
   background-items record gives (`CometUpdater`), which Tattle reads only with Full Disk
   Access; otherwise, and for an agent macOS has not registered, the launchd label.
+- `st-schedule`: a calendar entry with a month and no day, or with a weekday beside a day or a
+  month, is listed as it is set and claims no start: `set for January, 03:00`, `set for
+  January, day 1, Mondays, 03:00`; with no minute `hour 3`, with no hour `minute 15`, with
+  neither no time. `Why it is probably here` opens `It is set for January, 03:00.`, or `It
+  runs at login, and is set for January, 03:00.` beside another trigger. Any other entry says
+  when it starts (`daily at 10:30`, `yearly on January 1 at 03:00`). Unit-tested only
+  (`testACalendarEntryLaunchdDoesNotFollowIsListedAsSet`,
+  `testWhyHereClaimsNoStartForAListedSchedule`).
 - `st-detail`: under the name, `Signed by <signer>`, with `· Team <id>` when the signature
   has a team; facts `Runs`, `When`, `State`, `Reason` (a plist or folder that could not be
   read or listed, or a state not known), `Runs Apple's` when a launch item that is not
