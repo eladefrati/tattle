@@ -1585,6 +1585,32 @@ final class LaunchedCodeTests: XCTestCase {
         XCTAssertEqual(signer("/usr/bin/env", ["-u", "HOME", "sysctl"]), .developerID(name: "/usr/sbin/sysctl"))
     }
 
+    /// A path in `/dev/fd` names what the process was started with open, a pipe for a shell's
+    /// `<(...)`, and not a file: the line names no script. The first of them is the standard
+    /// input, and so is "-" as the file of make's, awk's or expect's option.
+    func testCodeReadFromADescriptorIsNotAScriptFile() throws {
+        for (program, name) in [("/bin/bash", "bash"), ("/usr/bin/python3", "python3"), ("/opt/homebrew/bin/node", "node")] {
+            XCTAssertEqual(code(program, ["/dev/fd/63", "now"]), .unnamed(interpreter: name))
+            for path in ["/dev/stdin", "/dev/fd/0"] { XCTAssertEqual(code(program, [path]), .standardInput(interpreter: name), "\(program) \(path)") }
+        }
+        XCTAssertEqual(code("/usr/bin/awk", ["-f", "/dev/fd/11"]), .unnamed(interpreter: "awk"))
+        XCTAssertEqual(code("/usr/bin/vim", ["-S", "/dev/fd/11"]), .unnamed(interpreter: "vim"))
+        XCTAssertEqual(code("/bin/sh", ["-c", "/dev/fd/3 now"]), .inline(interpreter: "sh"), "its content is not a version of the code")
+        let piped = ProcessEntry.name(path: "/bin/bash", arguments: ["bash", "/dev/fd/63"], command: "bash")
+        XCTAssertEqual(piped.name, "bash")
+        XCTAssertEqual(piped.runs, .unnamedCode(interpreter: "bash"))
+        XCTAssertEqual(CodeSignature.started(program: "/bin/sh", arguments: ["/dev/stdin"]) { self.reading($0) }.version, .unknown, "not what Tattle has open there")
+
+        let input: [(String, [String])] = [
+            ("/usr/bin/make", ["-f", "-"]), ("/usr/bin/make", ["-C", "/x", "-f-", "all"]), ("/usr/bin/make", ["--file=-"]), ("/usr/bin/make", ["--makefile", "-"]),
+            ("/usr/bin/awk", ["-f", "-", "/x/in"]), ("/usr/bin/expect", ["-f", "-"]), ("/usr/bin/expect", ["-b", "-"]),
+        ]
+        for (program, arguments) in input {
+            XCTAssertEqual(code(program, arguments), .standardInput(interpreter: URL(fileURLWithPath: program).lastPathComponent), "\(program) \(arguments)")
+        }
+        XCTAssertEqual(ProcessEntry.name(path: "/usr/bin/make", arguments: ["make", "-f", "-"], command: "make").name, "make")
+    }
+
     /// Answers are kept under the identity a launch item's line gives: a line here that
     /// starts to give another loses them.
     func testAnOrdinaryLaunchItemKeepsTheIdentityItsAnswersAreUnder() throws {

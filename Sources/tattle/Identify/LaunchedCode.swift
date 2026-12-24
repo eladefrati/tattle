@@ -521,6 +521,10 @@ enum LaunchedCode: Equatable, Sendable {
         guard let arguments else { return .unnamed(interpreter: name) }
         var decided: LaunchedCode?
         let end = scan(arguments, interpreter.options) { option, value, next in
+            if value == "-", interpreter.dashIsInput.contains(option) {
+                decided = .standardInput(interpreter: name)
+                return true
+            }
             switch interpreter.decides[option] {
             case .code: decided = .inline(interpreter: name, calls: interpreter.codeIsCommands ? calledFile(in: arguments, at: next) : nil)
             case .named: decided = .unnamed(interpreter: name)
@@ -595,10 +599,13 @@ enum LaunchedCode: Equatable, Sendable {
 
     /// The script file at `path`, which a folder is not: "node ." runs the package in its
     /// working directory, which the path does not name. Nor is the empty word a process leaves
-    /// when it rewrites its own arguments (a node title).
+    /// when it rewrites its own arguments (a node title), nor what the interpreter was started
+    /// with open, as a shell gives it for `<(...)`: "/dev/fd/63" is another thing in each process.
     private static func scriptFile(_ path: String, interpreter: String) -> LaunchedCode {
+        if ["/dev/stdin", "/dev/fd/0"].contains(path) { return .standardInput(interpreter: interpreter) }
         let isFolder = path.hasSuffix("/") || [".", ".."].contains(path.split(separator: "/").last ?? ".")
-        return path.isEmpty || isFolder ? .unnamed(interpreter: interpreter) : .script(path: path, interpreter: interpreter)
+        let isDescriptor = path.hasPrefix("/dev/fd/")
+        return path.isEmpty || isFolder || isDescriptor ? .unnamed(interpreter: interpreter) : .script(path: path, interpreter: interpreter)
     }
 
     // MARK: - Vim
@@ -774,6 +781,8 @@ enum LaunchedCode: Equatable, Sendable {
     private struct Interpreter {
         var options: Options
         var decides: [String: Decides]
+        /// The options that read the code from the standard input when "-" is their value.
+        var dashIsInput: Set<String> = []
         /// What the first operand is: a script file, the code itself (awk), or the name of
         /// what runs, a class (java) or a target (make).
         var operand = Operand.script
@@ -1230,10 +1239,13 @@ enum LaunchedCode: Equatable, Sendable {
                 --NeXT-option:
                 """,
                 special: ["-j": .nextUnlessAnOption, "-l": .nextUnlessAnOption]),
-            decides: ["-f": .file, "--file": .file, "--makefile": .file], operand: .name, readsStandardInput: false)),
-        "expect": .interpreter(Interpreter(options: Options("b:c:dD:f:inNv"), decides: ["-c": .code, "-f": .file, "-b": .file])),
+            decides: ["-f": .file, "--file": .file, "--makefile": .file], dashIsInput: ["-f", "--file", "--makefile"],
+            operand: .name, readsStandardInput: false)),
+        "expect": .interpreter(Interpreter(
+            options: Options("b:c:dD:f:inNv"), decides: ["-c": .code, "-f": .file, "-b": .file], dashIsInput: ["-f", "-b"])),
         "awk": .interpreter(Interpreter(
-            options: Options("f:F:v:d::", words: "-safe -version --version --csv"), decides: ["-f": .file], operand: .code)),
+            options: Options("f:F:v:d::", words: "-safe -version --version --csv"), decides: ["-f": .file], dashIsInput: ["-f"],
+            operand: .code)),
         // After `-e` code, lua also runs a script the line names: read as the code alone.
         "lua": .interpreter(Interpreter(options: Options("e:il:vEW"), decides: ["-e": .code], isProgramUnderATitle: true)),
 
