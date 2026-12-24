@@ -5,7 +5,8 @@ import os
 /// events. Follows the interface when the default route moves; retries when the device
 /// cannot be opened, which is the state while the broker (ADR-0003) is not installed, after
 /// a wait that ends early if the route changes; and when a read fails: at once if the route
-/// has left the interface, and otherwise after a wait that grows while reads keep failing.
+/// has left the interface, and otherwise after a wait that grows while reads keep failing,
+/// and that ends early if there was no route and one comes back.
 final class Sniffer: @unchecked Sendable {
     enum Status: Equatable, Sendable {
         case stopped
@@ -171,14 +172,16 @@ final class Sniffer: @unchecked Sendable {
                 let delay = min(Self.retryAfter, host.readRetryAfter * pow(2, Double(readFailures - 1)))
                 if current == nil {
                     // With no route at all there is nothing to open: that is why the read
-                    // failed and what to say, and the wait gives a route time to come back.
+                    // failed and what to say, and the wait gives a route time to come back,
+                    // ending when one does.
                     report(.unavailable(.noInterface), previous: &lastFailure)
                     Log.sniffer.notice("no default route after a failed read; looking again in \(delay, format: .fixed(precision: 1)) s")
+                    waitToOpen(after: nil, for: delay, shouldStop: shouldStop)
                 } else {
                     report(.unavailable(error), previous: &lastFailure)
                     Log.sniffer.notice("reopening the capture in \(delay, format: .fixed(precision: 1)) s, after \(readFailures) in a row ended in a failed read")
+                    wait(delay, shouldStop: shouldStop)
                 }
-                wait(delay, shouldStop: shouldStop)
             }
         }
         onStatus(.stopped)
@@ -358,13 +361,13 @@ final class Sniffer: @unchecked Sendable {
         if kernel.direction != direction { installFilter(on: capture, direction: direction, interface: interface, kernel: &kernel) }
     }
 
-    /// The wait before the next try at opening a capture, after one on `interface` failed or,
-    /// with nil, after there was no default route to open one on. It ends early when the
-    /// route, read at each `interfaceCheckEvery`, is no longer that: there is then something
-    /// else to open. While the route stays, the wait runs its length, so a device that cannot
-    /// be opened is asked for no more often.
-    private func waitToOpen(after interface: String?, shouldStop: () -> Bool) {
-        let deadline = Date().addingTimeInterval(Self.retryAfter)
+    /// The wait of `seconds` before the next try at opening a capture, after one on
+    /// `interface` failed or, with nil, after there was no default route to open one on. It
+    /// ends early when the route, read at each `interfaceCheckEvery`, is no longer that: there
+    /// is then something else to open. While the route stays, the wait runs its length, so a
+    /// device that cannot be opened is asked for no more often.
+    private func waitToOpen(after interface: String?, for seconds: TimeInterval = retryAfter, shouldStop: () -> Bool) {
+        let deadline = Date().addingTimeInterval(seconds)
         var nextCheck = Date().addingTimeInterval(host.interfaceCheckEvery)
         while !shouldStop(), Date() < deadline {
             Thread.sleep(forTimeInterval: min(0.5, max(0, min(deadline, nextCheck).timeIntervalSinceNow)))

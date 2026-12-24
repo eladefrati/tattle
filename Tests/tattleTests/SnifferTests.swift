@@ -331,6 +331,32 @@ final class SnifferTests: XCTestCase {
                        "the missing route is what it reports, not the read that failed for it")
     }
 
+    /// A read that fails with no default route waits before it looks again, longer at each
+    /// failure in a row. A route that comes back meanwhile is something to open, as it is to
+    /// the wait for the next open: the rest of the wait would only miss the connections
+    /// opened until then.
+    func testTheWaitAfterAFailedReadEndsWhenARouteComesBack() {
+        let route = OSAllocatedUnfairLock<String?>(initialState: "utun4")
+        let statuses = OSAllocatedUnfairLock<[Sniffer.Status]>(initialState: [])
+        let sniffer = Sniffer(open: { interface in
+                                  guard interface == "utun4" else { return FakeCapture(linkType: PacketCapture.linkRaw) }
+                                  route.withLock { $0 = nil }
+                                  return Failing()
+                              },
+                              host: Sniffer.Host(primaryInterface: { route.withLock { $0 } }, hardwareAddress: { _ in nil },
+                                                 addresses: { _ in [Self.me] }, resolvers: { [] }, interfaceCheckEvery: 0.05, readRetryAfter: 20),
+                              onEvents: { _ in }, onStatus: { status in statuses.withLock { $0.append(status) } })
+        defer { sniffer.stop() }
+        sniffer.start()
+        let waiting: [Sniffer.Status] = [.capturing(interface: "utun4"), .unavailable(.noInterface)]
+        XCTAssertTrue(eventually { statuses.withLock { $0 } == waiting }, "waiting 20 s to look again")
+        usleep(300_000)  // six checks of the route
+        XCTAssertEqual(statuses.withLock { $0 }, waiting, "and it waits while there is no route")
+
+        route.withLock { $0 = "en0" }
+        XCTAssertTrue(eventually(within: 2) { statuses.withLock { $0 }.last == .capturing(interface: "en0") }, "a route that came back is opened without the rest of the wait")
+    }
+
     /// A raw-IP capture that delivers its packets on the first read, then nothing.
     private final class OnePass: CaptureSource, @unchecked Sendable {
         let dataLinkType = PacketCapture.linkRaw
