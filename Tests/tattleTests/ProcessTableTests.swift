@@ -141,6 +141,60 @@ final class ProcessTableTests: XCTestCase {
         }
     }
 
+    /// On this machine: node started through a link of another name, by its path, by a name
+    /// found on the PATH and by a path relative to its folder. Its line is as it was started,
+    /// and it reads as the script it runs. Under a title the script sets, the same process
+    /// runs code its line no longer names.
+    func testAnInterpreterStartedThroughALinkOfAnotherNameRunsItsScript() throws {
+        guard let node = ["/opt/homebrew/bin/node", "/usr/local/bin/node"].first(where: FileManager.default.isExecutableFile(atPath:)) else {
+            throw XCTSkip("no node here")
+        }
+        let folder = FileManager.default.temporaryDirectory.appending(path: "tattle-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for link in ["nodejs", "node-22"] { try FileManager.default.createSymbolicLink(atPath: folder.appending(path: link).path, withDestinationPath: node) }
+        let script = folder.appending(path: "server.js")
+        try Data("if (process.env.TITLE) process.title = process.env.TITLE; console.log('ready'); process.stdin.resume(); process.stdin.on('end', () => process.exit(0));\n".utf8).write(to: script)
+        let lines: [(command: String, title: String?)] = [
+            ("exec '\(folder.path)/nodejs' '\(script.path)'", nil),
+            ("exec '\(folder.path)/node-22' '\(script.path)'", nil),
+            ("PATH='\(folder.path)':$PATH; exec nodejs '\(script.path)'", nil),
+            ("cd '\(folder.path)' && exec ./node-22 server.js", nil),
+            ("exec '\(folder.path)/nodejs' '\(script.path)'", "worker"),
+            ("PATH='\(folder.path)':$PATH; exec nodejs '\(script.path)'", "nodejs"),
+        ]
+        for (command, title) in lines {
+            let process = Process(), input = Pipe(), output = Pipe()
+            process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+            process.arguments = ["-fc", command]
+            process.environment = ["PATH": "/usr/bin:/bin"].merging(title.map { ["TITLE": $0] } ?? [:]) { $1 }
+            process.standardInput = input
+            process.standardOutput = output
+            try process.run()
+            defer {
+                input.fileHandleForWriting.closeFile()
+                waitForExit(process, within: 10)
+            }
+            XCTAssertEqual(String(decoding: output.fileHandleForReading.availableData, as: UTF8.self), "ready\n", command)
+            let pid = process.processIdentifier
+            let lines = try XCTUnwrap(ProcessTable.records()).lines([pid])
+            let listed = try XCTUnwrap(lines.entries[pid], command)
+            let owner = ConnectionOwner.resolve(pid: pid, in: lines.entries, runningApp: { _ in nil }, responsible: { _ in nil }, signature: { _ in nil })
+            if let title {
+                XCTAssertEqual(listed.runs, .unnamedCode(interpreter: "node"), "\(command), titled \(title)")
+                XCTAssertNil(listed.script, "\(command), titled \(title)")
+                XCTAssertNil(owner.identity, "\(command), titled \(title)")
+            } else {
+                XCTAssertEqual(listed.name, "server.js", command)
+                XCTAssertEqual(listed.runs, .script(interpreter: "node"), command)
+                XCTAssertEqual(listed.script?.hasSuffix("server.js"), true, command)
+                XCTAssertEqual(owner.signature?.signer, .script, command)
+                XCTAssertNotNil(owner.identity, command)
+                XCTAssertEqual(listed.named(signature: nil).runs, .script(interpreter: "node"), "named again: \(command)")
+            }
+        }
+    }
+
     func testNaming() {
         XCTAssertEqual(ProcessEntry.name(path: "/usr/bin/python3", arguments: ["python3", "-u", "/bin/ls"], command: "python3").name, "ls")
         XCTAssertEqual(ProcessEntry.name(path: "/opt/homebrew/bin/python3.14", arguments: ["python3.14", "/bin/ls"], command: "python3.14").runs.interpreter, "python3.14")
@@ -392,8 +446,9 @@ final class ProcessTableTests: XCTestCase {
         for string in ["node", "/tmp/server.js", "--port", "HOME=/Users/user"] {
             bytes += Array(string.utf8) + [0]
         }
-        XCTAssertEqual(ProcessTable.parseArguments(bytes[...]), ["node", "/tmp/server.js", "--port"])
-        XCTAssertNil(ProcessTable.parseArguments([1, 0][...]))
+        XCTAssertEqual(ProcessTable.parseCommandLine(bytes[...])?.arguments, ["node", "/tmp/server.js", "--port"])
+        XCTAssertEqual(ProcessTable.parseCommandLine(bytes[...])?.startedFrom, "/usr/bin/node")
+        XCTAssertNil(ProcessTable.parseCommandLine([1, 0][...]))
 
         // A path whose NUL ends on the pointer boundary has no padding, and an empty argv[0]
         // follows it straight away.
@@ -402,14 +457,14 @@ final class ProcessTableTests: XCTestCase {
         unpadded += [0]
         unpadded += Array("x".utf8) + [0]
         unpadded += Array("HOME=/x".utf8) + [0]
-        XCTAssertEqual(ProcessTable.parseArguments(unpadded[...]), ["", "x"])
+        XCTAssertEqual(ProcessTable.parseCommandLine(unpadded[...])?.arguments, ["", "x"])
 
         // An argument where the padding should be means another layout: the NULs are skipped.
         var unaligned: [UInt8] = [1, 0, 0, 0]
         unaligned += Array("/bin/l".utf8) + [0]
         unaligned += Array("ls".utf8) + [0]
         unaligned += Array("HOME=/x".utf8) + [0]
-        XCTAssertEqual(ProcessTable.parseArguments(unaligned[...]), ["ls"])
+        XCTAssertEqual(ProcessTable.parseCommandLine(unaligned[...])?.arguments, ["ls"])
     }
 
     /// A process started with an empty argv[0], as `exec -a ""` starts one: the kernel pads the
@@ -437,7 +492,7 @@ final class ProcessTableTests: XCTestCase {
                 (arguments + environment).forEach { free($0) }
             }
             XCTAssertEqual(spawned, 0)
-            XCTAssertEqual(ProcessTable.arguments(pid: pid, scratch: &scratch), argv, "\(path) \(argv)")
+            XCTAssertEqual(ProcessTable.commandLine(pid: pid, scratch: &scratch)?.arguments, argv, "\(path) \(argv)")
             XCTAssertEqual(ProcessTable.records()?.lines([pid]).entries[pid]?.name, (path as NSString).lastPathComponent, "\(path) \(argv)")
         }
     }

@@ -99,8 +99,11 @@ enum LaunchedCode: Equatable, Sendable {
     /// developer tools. A wrapper has
     /// by then replaced itself with the program or started it as a process of its own.
     /// `arguments` follow argv[0], nil when they cannot be read. `startedAs` is argv[0] where
-    /// the line is a running process's own, which the process can have written over.
-    static func running(executable: String, arguments: [String]?, identity: Identity, startedAs: String? = nil) -> LaunchedCode {
+    /// the line is a running process's own, which the process can have written over, and
+    /// `startedFrom` the path the kernel was given to start it from, which it cannot.
+    static func running(
+        executable: String, arguments: [String]?, identity: Identity, startedAs: String? = nil, startedFrom: String? = nil
+    ) -> LaunchedCode {
         let name = (executable as NSString).lastPathComponent
         switch kind(of: identity.name) {
         case .swift:
@@ -109,7 +112,7 @@ enum LaunchedCode: Equatable, Sendable {
         case .interpreter(let interpreter):
             if isTitle(startedAs, of: executable) {
                 if interpreter.isProgramUnderATitle { return .program(executable) }
-                if interpreter.writesItsTitle { return .unnamed(interpreter: name) }
+                if interpreter.writesItsTitle, !isName(startedAs, ofFile: startedFrom) { return .unnamed(interpreter: name) }
             }
             return interpreted(by: name, arguments: arguments, interpreter)
         case .runtime(let runtime):
@@ -134,6 +137,15 @@ enum LaunchedCode: Equatable, Sendable {
             String((path as NSString).lastPathComponent.lowercased().reversed().drop { $0.isNumber || $0 == "." }.reversed())
         }
         return program(first) != program(executable)
+    }
+
+    /// Whether the first word of a running process's line is the name of the file it was
+    /// started from, as whoever starts a program gives it: the path itself, or its last part,
+    /// which a shell gives a command found on the PATH. A link to an interpreter under another
+    /// name ("nodejs", "node-22") is started so, and its line is as it was started.
+    private static func isName(_ first: String?, ofFile startedFrom: String?) -> Bool {
+        guard let first, let startedFrom, !first.isEmpty else { return false }
+        return first == startedFrom || first == (startedFrom as NSString).lastPathComponent
     }
 
     /// What a command line starts: through any wrappers (`nohup`, `caffeinate`, `env`) to

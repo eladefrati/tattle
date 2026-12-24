@@ -348,6 +348,39 @@ final class LaunchedCodeTests: XCTestCase {
         }
     }
 
+    /// A link to an interpreter under another name is no title: the first word of the line is
+    /// then the path the process was started from or that path's last part, as a shell gives
+    /// a command it found. Any other first word is a title still, one that only ends in the
+    /// link's name included.
+    func testAnInterpreterStartedThroughALinkOfAnotherNameIsNotUnderATitle() {
+        let node = "/opt/homebrew/Cellar/node/26.13.1/bin/node"
+        func name(_ line: [String], from startedFrom: String?) -> (name: String, runs: ProcessEntry.Runs, script: String?, program: String?) {
+            ProcessEntry.name(path: node, arguments: line, command: "node", startedFrom: startedFrom)
+        }
+        for (line, startedFrom) in [
+            (["/usr/local/bin/nodejs", "/x/a.js"], "/usr/local/bin/nodejs"), (["nodejs", "/x/a.js"], "/usr/local/bin/nodejs"),
+            (["./node-22", "/x/a.js"], "./node-22"), (["node-22", "--expose-gc", "/x/a.js"], "/opt/links/node-22"),
+        ] {
+            XCTAssertEqual(name(line, from: startedFrom).script, "/x/a.js", "\(line)")
+            XCTAssertEqual(name(line, from: startedFrom).runs, .script(interpreter: "node"), "\(line)")
+        }
+        let planted = "AAA_TOKEN=/srv/planted.from-the-environment"
+        for (line, startedFrom) in [
+            (["nodejs", "/x/a.js"], nil), (["nodejs", "/x/a.js"], "/opt/homebrew/bin/node"), (["worker", planted], "/usr/local/bin/nodejs"),
+            (["supervisor of /usr/local/bin/nodejs", planted], "/usr/local/bin/nodejs"), (["/elsewhere/nodejs", planted], "/usr/local/bin/nodejs"),
+            (["", planted], "/usr/local/bin/nodejs"),
+        ] as [([String], String?)] {
+            XCTAssertEqual(name(line, from: startedFrom).runs, .unnamedCode(interpreter: "node"), "\(line) from \(startedFrom ?? "nil")")
+            XCTAssertNil(name(line, from: startedFrom).script, "\(line) from \(startedFrom ?? "nil")")
+        }
+        // The same link carried by an entry, as Network and Ports name it again.
+        let listed = ProcessEntry(pid: 7, parentPid: 1, uid: 501, name: "node", path: node, arguments: ["nodejs", "/x/a.js"],
+                                  startedFrom: "/usr/local/bin/nodejs", started: Date(timeIntervalSince1970: 1_700_000_000))
+        XCTAssertEqual(listed.named(signature: nil).script, "/x/a.js")
+        // A runtime under another name can be another command of it (`bunx`): it stays the program.
+        XCTAssertEqual(ProcessEntry.name(path: "/opt/homebrew/bin/bun", arguments: ["bunx", "/x/a.js"], command: "bun", startedFrom: "/opt/homebrew/bin/bunx").runs, .itsOwnCode)
+    }
+
     /// lua is an interpreter only: its options from the manual's "Lua Standalone".
     func testLuaRunsAScriptCodeOrItsStandardInput() {
         let lua = "/opt/homebrew/bin/lua"

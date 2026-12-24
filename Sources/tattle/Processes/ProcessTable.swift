@@ -26,6 +26,9 @@ struct ProcessEntry: Equatable, Sendable, Identifiable {
     var script: String?
     /// Command-line arguments, readable for the user's own processes only.
     var arguments: [String]?
+    /// The path the kernel was given to start the program from, as it was given: through a
+    /// link, or relative to a folder. Readable for the user's own processes only.
+    var startedFrom: String?
     /// Whether the standard input is a terminal, where a person may be typing, or was one
     /// the process has set aside (`ProcessTable.standardInputIsTerminal`); nil when it cannot
     /// be read, as for another user's process.
@@ -79,14 +82,14 @@ struct ProcessEntry: Equatable, Sendable, Identifiable {
     /// process that set its title keeps it.
     static func name(
         path: String?, arguments: [String]?, command: String, signature: CodeSignature? = nil, startedByLaunchd: Bool = false,
-        standardInputIsTerminal: Bool? = nil
+        standardInputIsTerminal: Bool? = nil, startedFrom: String? = nil
     ) -> (name: String, runs: Runs, script: String?, program: String?) {
         let executable = path.map { ($0 as NSString).lastPathComponent }
         var runs = Runs.itsOwnCode
         if let path {
             let identity = LaunchedCode.Identity(path: path, signature: signature)
             switch LaunchedCode.running(executable: path, arguments: arguments.map { Array($0.dropFirst()) }, identity: identity,
-                                        startedAs: arguments?.first) {
+                                        startedAs: arguments?.first, startedFrom: startedFrom) {
             case .script(let script, let name): return (scriptName(script), .script(interpreter: name), script, nil)
             case .inline(let name, _), .unnamed(let name): runs = .unnamedCode(interpreter: name)
             case .standardInput(let name) where startedByLaunchd: runs = .script(interpreter: name)
@@ -130,7 +133,7 @@ struct ProcessEntry: Equatable, Sendable, Identifiable {
     func named(signature: CodeSignature?) -> ProcessEntry {
         guard let path else { return self }
         let named = Self.name(path: path, arguments: arguments, command: name, signature: signature, startedByLaunchd: parentPid == 1,
-                              standardInputIsTerminal: standardInputIsTerminal)
+                              standardInputIsTerminal: standardInputIsTerminal, startedFrom: startedFrom)
         var entry = self
         (entry.name, entry.runs, entry.script, entry.program) = named
         return entry
@@ -375,17 +378,18 @@ enum ProcessTable {
         let path = pidPath(pid)
         // KERN_PROCARGS2 refuses other users' processes, so only ask for our own.
         let own = pid > 0 && info.kp_eproc.e_ucred.cr_uid == getuid()
-        let arguments = own ? self.arguments(pid: pid, scratch: &scratch) : nil
+        let line = own ? commandLine(pid: pid, scratch: &scratch) : nil
+        let arguments = line?.arguments
         let file = path.flatMap { reading(pid, $0) }
         // The kernel's NODEV stands where a process has no controlling terminal.
         let standardInputIsTerminal = own ? self.standardInputIsTerminal(pid: pid, hasTerminal: info.kp_eproc.e_tdev != -1) : nil
         let named = ProcessEntry.name(
             path: path, arguments: arguments, command: command, signature: file?.signature,
-            startedByLaunchd: info.kp_eproc.e_ppid == 1, standardInputIsTerminal: standardInputIsTerminal)
+            startedByLaunchd: info.kp_eproc.e_ppid == 1, standardInputIsTerminal: standardInputIsTerminal, startedFrom: line?.startedFrom)
         return ProcessEntry(
             pid: pid, parentPid: info.kp_eproc.e_ppid, uid: info.kp_eproc.e_ucred.cr_uid,
             name: named.name, path: path, program: named.program, runs: named.runs, script: named.script, arguments: arguments,
-            standardInputIsTerminal: standardInputIsTerminal, workingDirectory: own ? workingDirectory(pid: pid) : nil,
+            startedFrom: line?.startedFrom, standardInputIsTerminal: standardInputIsTerminal, workingDirectory: own ? workingDirectory(pid: pid) : nil,
             started: started(of: info), fileSignature: file?.signature, differsFromFile: file?.differsFromFile ?? false)
     }
 
@@ -444,22 +448,25 @@ enum ProcessTable {
     /// The command line, through KERN_PROCARGS2, which answers only for the user's own
     /// processes. The buffer holds argc, the executable path, NULs padding the path to a
     /// multiple of the pointer size, then the arguments and the environment, all
-    /// NUL-separated. `scratch` is made argmax-sized on first use, so a caller that
-    /// reads no one's command line never pays for it.
-    static func arguments(pid: Int32, scratch: inout [UInt8]) -> [String]? {
+    /// NUL-separated. The executable path is the one the kernel was given to start the
+    /// program from, which a process that writes over its arguments leaves as it is.
+    /// `scratch` is made argmax-sized on first use, so a caller that reads no one's command
+    /// line never pays for it.
+    static func commandLine(pid: Int32, scratch: inout [UInt8]) -> (startedFrom: String, arguments: [String])? {
         if scratch.isEmpty { scratch = [UInt8](repeating: 0, count: argumentsMaximum) }
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
         var length = scratch.count
         guard sysctl(&mib, 3, &scratch, &length, nil, 0) == 0, length > MemoryLayout<Int32>.size else { return nil }
-        return parseArguments(scratch.prefix(length))
+        return parseCommandLine(scratch.prefix(length))
     }
 
-    static func parseArguments(_ bytes: ArraySlice<UInt8>) -> [String]? {
+    static func parseCommandLine(_ bytes: ArraySlice<UInt8>) -> (startedFrom: String, arguments: [String])? {
         guard bytes.count > 4 else { return nil }
         let argc = Int(bytes[bytes.startIndex..<bytes.startIndex + 4].withUnsafeBytes { $0.loadUnaligned(as: Int32.self) })
         let path = bytes.startIndex + 4
         var cursor = path
         while cursor < bytes.endIndex, bytes[cursor] != 0 { cursor += 1 }
+        let startedFrom = String(decoding: bytes[path..<cursor], as: UTF8.self)
         // Skip the padding by its length, not by skipping NULs: an empty argv[0] is a NUL too. If
         // that length holds a byte other than NUL, the path was not padded as expected and the
         // NULs are skipped instead, which reads a non-empty argv[0] but takes an empty one for
@@ -478,7 +485,7 @@ enum ProcessTable {
             arguments.append(String(decoding: bytes[start..<cursor], as: UTF8.self))
             cursor += 1
         }
-        return arguments
+        return (startedFrom, arguments)
     }
 
     private static func commandName(of info: kinfo_proc) -> String {
