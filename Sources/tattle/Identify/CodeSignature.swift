@@ -129,8 +129,9 @@ struct CodeSignature: Equatable, Sendable {
     /// where that said one: answers are kept under the identities that gives.
     ///
     /// `runsNamedFile` is false when no file the line names runs, as this Mac's root folder has
-    /// it: under another root folder, or by sudo's options (`LaunchedCode.noNamedFile`). What
-    /// macOS's record says of such a file is then not about the code that runs.
+    /// it: under another root folder, chroot's too, or by sudo's options
+    /// (`LaunchedCode.noNamedFile`). What macOS's record says of such a file is then not about
+    /// the code that runs.
     static func started(
         program: String, arguments: [String], environmentPath: String? = nil, asRoot: Bool = false,
         account: LaunchedCode.Account? = nil, root: LaunchdItem.Root = .own, reading: (String) -> CodeSignature? = { read(path: $0) }

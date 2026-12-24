@@ -8,7 +8,7 @@ final class LaunchedCodeTests: XCTestCase {
     private static let applesWrappers: Set<String> = [
         "/usr/bin/nohup", "/usr/bin/arch", "/usr/bin/caffeinate", "/usr/bin/time", "/usr/bin/nice", "/usr/bin/sandbox-exec",
         "/usr/bin/env", "/usr/bin/script", "/usr/bin/login", "/usr/bin/open", "/usr/bin/xargs", "/usr/bin/find",
-        "/usr/bin/sudo", "/usr/bin/screen",
+        "/usr/bin/sudo", "/usr/bin/screen", "/usr/sbin/taskpolicy", "/bin/launchctl", "/usr/bin/su", "/usr/sbin/chroot", "/usr/bin/stdbuf",
     ]
 
     /// How a file reads: as Apple's when it is one of Apple's wrappers or in `apple`, as
@@ -1451,6 +1451,117 @@ final class LaunchedCodeTests: XCTestCase {
             XCTAssertEqual(code(node, arguments), script(path, run: node), "\(arguments)")
         }
         XCTAssertEqual(code(node, ["--config-file"]), .standardInput(interpreter: "node"))
+    }
+
+    /// A launch item started through one of these is the program they start: Apple's launcher
+    /// neither signs it nor says which version it is.
+    func testALauncherIsReadAsTheProgramItStarts() {
+        let launchers: [(String, [String])] = [
+            ("/usr/sbin/taskpolicy", ["/x/agent", "-p", "1"]), ("/usr/sbin/taskpolicy", ["-b", "/x/agent"]),
+            ("/usr/sbin/taskpolicy", ["-d", "throttle", "-g", "default", "-c", "utility", "-t", "5", "-l5", "-m", "100", "-j", "10", "-P", "kill", "-asxX", "/x/agent"]),
+            ("/usr/sbin/taskpolicy", ["-S", "/bin/ls", "--", "/x/agent"]),
+            ("/bin/launchctl", ["asuser", "501", "/x/agent", "--serve"]), ("/usr/bin/nohup", ["launchctl", "asuser", "0", "/x/agent"]),
+            ("/usr/sbin/chroot", ["/", "/x/agent"]), ("/usr/sbin/chroot", ["-u", "nobody", "-g", "nobody", "-G", "wheel,staff", "/..", "/x/agent"]),
+            ("/usr/bin/stdbuf", ["/x/agent"]), ("/usr/bin/stdbuf", ["-o", "L", "-e0", "-iB", "/x/agent"]),
+        ]
+        for (program, arguments) in launchers {
+            let started = CodeSignature.started(program: program, arguments: arguments) { self.reading($0) }
+            XCTAssertEqual(started.signature?.signer, .developerID(name: "/x/agent"), "\(program) \(arguments)")
+            XCTAssertEqual(started.version, .file("/x/agent"), "an answer is kept for that program's file: \(program) \(arguments)")
+            XCTAssertTrue(started.runsNamedFile)
+        }
+        XCTAssertEqual(signer("/usr/sbin/taskpolicy", ["-b", "true"]), .developerID(name: "/usr/bin/true"), "found on the PATH")
+        XCTAssertEqual(signer("/bin/launchctl", ["asuser", "501", "true"]), .developerID(name: "/usr/bin/true"))
+        XCTAssertEqual(code("/usr/bin/stdbuf", ["-oL", "/bin/sh", "/x/job.sh"]), script("/x/job.sh", run: "/bin/sh"))
+
+        let notFollowed: [(String, [String])] = [
+            ("/usr/sbin/taskpolicy", ["-Z", "/x/agent"]), ("/usr/sbin/taskpolicy", ["-b", "bin/agent"]), ("/usr/bin/stdbuf", ["-Z", "/x/agent"]),
+            ("/usr/sbin/chroot", ["-Z", "/", "/x/agent"]), ("/usr/sbin/chroot", ["/"]),
+            // launchctl takes the word after the uid as the program, whatever it is.
+            ("/bin/launchctl", ["asuser", "501", "--", "/x/agent"]),
+        ]
+        for (program, arguments) in notFollowed {
+            XCTAssertNil(signer(program, arguments), "\(program) \(arguments)")
+        }
+        // Another launchctl command, a policy set on a running process, or no program to run.
+        let own: [(String, [String])] = [
+            ("/bin/launchctl", ["kickstart", "asuser", "501", "/x/agent"]), ("/bin/launchctl", ["asuser", "501"]), ("/bin/launchctl", []),
+            ("/usr/sbin/taskpolicy", ["-p", "1", "-b", "/x/agent"]), ("/usr/sbin/taskpolicy", ["-b"]), ("/usr/bin/stdbuf", ["-oL"]),
+        ]
+        for (program, arguments) in own {
+            let name = URL(fileURLWithPath: program).lastPathComponent
+            XCTAssertEqual(signer(program, arguments), .launchItem(applesProgram: name), "\(program) \(arguments)")
+        }
+    }
+
+    /// A program of another publisher's that has the name of one read here is signed by that
+    /// publisher, and its answers are kept for its own file: a name says nothing about what a
+    /// file holds.
+    func testAProgramOfAnotherPublishersKeepsItsSignerWhateverItsName() {
+        let lines: [(name: String, arguments: [[String]])] = [
+            ("su", [[], ["-"], ["root"], ["-l"], ["-m"], ["-l", "root"], ["root", "/x/job.sh"], ["root", "-c", "/x/agent"], ["nobody"], ["-Z"], ["--serve"]]),
+            ("su2", [[], ["root"]]),
+            ("launchctl", [[], ["asuser"], ["asuser", "501"], ["asuser", "501", "/bin/sh"], ["asuser", "501", "/bin/sh", "/x/job.sh"], ["asuser", "501", "/x/agent"], ["load", "/x/a.plist"]]),
+            ("chroot", [[], ["/"], ["/", "/bin/sh"], ["/", "/bin/sh", "/x/job.sh"], ["/x/root", "/x/agent"], ["/x/root"], ["-u", "nobody", "/", "/x/agent"]]),
+            ("stdbuf", [[], ["-oL"], ["-oL", "/bin/sh"], ["/bin/sh", "-c", "echo"], ["-oL", "/x/agent"], ["-Z"]]),
+            ("taskpolicy", [[], ["-b"], ["-p", "1"], ["-b", "/bin/sh"], ["-b", "/bin/sh", "/x/job.sh"], ["-b", "/x/agent"]]),
+            ("fish", [[], ["-l"], ["-il"], ["--login"], ["--no-config"]]), ("pwsh", [[], ["-NoLogo"], ["-Login"]]), ("pypy", [[], ["-u"]]), ("pypy3", [[], ["-i"]]),
+            ("env", [[], ["-i"], ["-"], ["-u", "PATH"], ["-i", "ls"], ["-u", "PATH", "sysctl"], ["-i", "no-such-program-anywhere"], ["-i", "/x/agent"]]),
+        ]
+        for (name, commands) in lines {
+            let program = "/Library/Acme/\(name)"
+            for arguments in commands {
+                let started = CodeSignature.started(program: program, arguments: arguments) { self.reading($0) }
+                XCTAssertEqual(started.signature?.signer, .developerID(name: program), "\(name) \(arguments)")
+                XCTAssertEqual(started.version, .file(program), "\(name) \(arguments)")
+                XCTAssertTrue(started.runsNamedFile, "\(name) \(arguments)")
+                let running = ProcessEntry.name(path: program, arguments: [program] + arguments, command: name, signature: reading(program),
+                                                startedByLaunchd: true, startedFrom: program)
+                XCTAssertEqual(running.name, name, "\(arguments)")
+                XCTAssertEqual(running.runs, .itsOwnCode, "\(name) \(arguments)")
+            }
+        }
+        // make, awk and expect are interpreters whoever signed them, and none of their code is a file here.
+        for (name, arguments) in [("make", ["-f", "-"]), ("make", ["--file=-"]), ("awk", ["-f", "-"]), ("expect", ["-f", "-"]), ("expect", ["-b", "-"])] {
+            let started = CodeSignature.started(program: "/Library/Acme/\(name)", arguments: arguments) { self.reading($0) }
+            XCTAssertEqual(started.signature?.signer, .script, "\(name) \(arguments)")
+        }
+    }
+
+    /// Under another root folder the file that runs is not the one at the command's path, as with
+    /// `sudo -R`.
+    func testAProgramChrootStartsUnderAnotherRootFolderNamesNoFile() {
+        for arguments in [["/x/root", "/x/agent"], ["-u", "nobody", "/x/root", "/x/agent"], ["/usr", "/bin/ls"], ["root", "/x/agent"], ["/x/root"]] {
+            let started = CodeSignature.started(program: "/usr/sbin/chroot", arguments: arguments) { self.reading($0) }
+            XCTAssertNil(started.signature, "\(arguments)")
+            XCTAssertEqual(started.version, .unknown, "\(arguments)")
+            XCTAssertFalse(started.runsNamedFile, "\(arguments)")
+        }
+    }
+
+    /// `su` starts the login shell of the account it is given, root's without one, and hands it
+    /// the words after the account. With `-m` the shell is the caller's own.
+    func testSuIsReadAsTheLoginShellItStarts() throws {
+        let su = "/usr/bin/su"
+        XCTAssertEqual(String(cString: try XCTUnwrap(getpwnam("root")).pointee.pw_shell), "/bin/sh", "as macOS sets it")
+        for arguments in [["root", "/x/job.sh"], ["-", "root", "/x/job.sh", "-c"], ["-l", "root", "/x/job.sh"], ["-fl", "root", "-e", "/x/job.sh"], ["-m", "-", "root", "/x/job.sh"]] {
+            XCTAssertEqual(code(su, arguments), script("/x/job.sh", run: "/bin/sh"), "\(arguments)")
+        }
+        XCTAssertEqual(code(su, ["-", "root", "-c", "/x/agent --serve"]), .inline(interpreter: "sh", calls: "/x/agent"))
+        for arguments in [[], ["-"], ["root"], ["-l", "root"]] {
+            XCTAssertEqual(code(su, arguments), .standardInput(interpreter: "sh"), "\(arguments)")
+        }
+        XCTAssertEqual(signer(su, ["nobody", "-c", "/x/agent"]), .developerID(name: "/usr/bin/false"), "nobody's login shell")
+
+        let own = String(cString: try XCTUnwrap(getpwuid(getuid())).pointee.pw_shell)
+        XCTAssertEqual(code(su, ["-m", "nobody", "-c", "/x/agent"]), .inline(interpreter: URL(fileURLWithPath: own).lastPathComponent, calls: "/x/agent"))
+        let asRoot = LaunchedCode.started(program: su, arguments: ["-m", "nobody", "/x/job.sh"], asRoot: true) {
+            LaunchedCode.Identity(path: $0, signature: self.reading($0))
+        }
+        XCTAssertEqual(asRoot, script("/x/job.sh", run: "/bin/sh"), "a daemon is root")
+        for arguments in [["tattle-no-such-account", "-c", "/x/agent"], ["-Z", "root", "/x/job.sh"]] {
+            XCTAssertNil(signer(su, arguments), "\(arguments)")
+        }
     }
 
     /// Answers are kept under the identity a launch item's line gives: a line here that

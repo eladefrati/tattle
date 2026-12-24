@@ -5,10 +5,10 @@ import Foundation
 /// by what it starts (`started`), and Processes names and marks a process by what it runs
 /// (`running`).
 ///
-/// Every program a line is read by is in one table (`programs`), with the options it takes
-/// written as its getopt string (`Options`). A line is not read past an option its table
-/// does not list: an interpreter's then runs unnamed code, and a wrapper's command is not
-/// followed.
+/// Every program a line is read by is in a table (`programs`, and `applesLaunchers` for those
+/// followed only as macOS's own), with the options it takes written as its getopt string
+/// (`Options`). A line is not read past an option its table does not list: an interpreter's
+/// then runs unnamed code, and a wrapper's command is not followed.
 enum LaunchedCode: Equatable, Sendable {
     /// A program that runs its own code.
     case program(String)
@@ -30,7 +30,7 @@ enum LaunchedCode: Equatable, Sendable {
     /// completes from its standard input.
     case undetermined
     /// No file the command line names runs: a wrapper's option has it run no command, or
-    /// the file at the command's path under another root folder (`Wrapper.Stop`).
+    /// the file at the command's path under another root folder (`Wrapper.Stop`, `Before`).
     case noNamedFile
 
     /// Who a program is, for reading its command line. Apple's programs are known by their
@@ -105,7 +105,7 @@ enum LaunchedCode: Equatable, Sendable {
         executable: String, arguments: [String]?, identity: Identity, startedAs: String? = nil, startedFrom: String? = nil
     ) -> LaunchedCode {
         let name = (executable as NSString).lastPathComponent
-        switch kind(of: identity.name) {
+        switch kind(of: identity) {
         case .swift:
             guard let arguments else { return .unnamed(interpreter: name) }
             if let code = swift(name, arguments: arguments) { return code }
@@ -123,7 +123,7 @@ enum LaunchedCode: Equatable, Sendable {
             if isTitle(startedAs, of: executable) { return .program(executable) }
             return hosted(by: executable, arguments: arguments, runtime)
         case .vim: return edited(by: executable, arguments: arguments, startedAs: startedAs)
-        case .launcher, .wrapper, .open, .find, .xargs, nil: break
+        case .launcher, .wrapper, .subcommands, .su, .open, .find, .xargs, nil: break
         }
         return identity.isDeveloperTool ? .unnamed(interpreter: name) : .program(executable)
     }
@@ -153,12 +153,12 @@ enum LaunchedCode: Equatable, Sendable {
     }
 
     /// What a command line starts: through any wrappers (`nohup`, `caffeinate`, `env`) to
-    /// the program they run, and through java to the jar it runs, then as `running` reads
-    /// it. `arguments` follow argv[0].
+    /// the program they run, through su to the login shell it starts, and through java to the
+    /// jar it runs, then as `running` reads it. `arguments` follow argv[0].
     ///
     /// A program that is not Apple's runs its own code, whatever its name and arguments say:
     /// a command line through one reads as that program, unless it reaches a script, which
-    /// reads as a script whoever starts it.
+    /// reads as a script whoever starts it, but for the names in `applesLaunchers`.
     ///
     /// launchd finds a program named without a path on `standardPath`; a wrapper finds one on
     /// the job's PATH, `environmentPath` when the plist sets it. `asRoot` is for a daemon: the
@@ -308,16 +308,23 @@ enum LaunchedCode: Equatable, Sendable {
         depth: Int
     ) -> LaunchedCode {
         let file = URL(fileURLWithPath: program).lastPathComponent
+        var arguments = arguments
         let wrapper: Wrapper
-        switch kind(of: identity.name) {
+        switch kind(of: identity) {
         case .launcher(let interpreter): return interpreted(by: file, arguments: arguments, interpreter)
         case .xargs: return .undetermined
         case .open: return opened(arguments, identify, search: search, depth: depth)
         case .find:
             if let code = found(arguments, identify, search: search, depth: depth) { return code }
             return running(executable: program, arguments: arguments, identity: identity)
+        case .su: return switched(arguments, identify, search: search, depth: depth)
         case .interpreter, .runtime, .swift, .vim, nil: return running(executable: program, arguments: arguments, identity: identity)
         case .wrapper(let known): wrapper = known
+        case .subcommands(let known):
+            // Given any other command it runs its own code.
+            guard let first = arguments.first, let command = known[first] else { return .program(program) }
+            wrapper = command
+            arguments.removeFirst()
         }
         // arch runs its operand only when the command line names an architecture and does not
         // ask for its usage (-h). Without one,
@@ -328,7 +335,7 @@ enum LaunchedCode: Equatable, Sendable {
         // Given no command, some wrappers run only their own code.
         let alone = wrapper.runsItselfWithoutCommand ? LaunchedCode.program(program) : .undetermined
         var search = search
-        var (isFollowed, runsNoNamedFile) = (true, false)
+        var (isFollowed, runsNoNamedFile, runsItself) = (true, false, false)
         var (end, start) = (End.nothing, 0)
         if wrapper.firstWordCanBeAnIncrement, let first = arguments.first, first.hasPrefix("-"), !first.hasPrefix("-+"),
            Int(first.dropFirst()) != nil {
@@ -340,20 +347,23 @@ enum LaunchedCode: Equatable, Sendable {
                 case .runsNoNamedFile: runsNoNamedFile = true
                 case .changesRoot: (isFollowed, runsNoNamedFile) = (false, LaunchdItem.Root(at: value) == .another)
                 case .notFollowed: isFollowed = false
+                case .runsItself: runsItself = true
                 case nil: break
                 }
-                return runsNoNamedFile
+                return runsNoNamedFile || runsItself
             }
             guard wrapper.before == .assignmentsAmongOptions, case .operand(let word) = end, arguments[word].contains("=") else { break }
             if arguments[word].hasPrefix("PATH=") { search.path = String(arguments[word].dropFirst(5)) }
             start = word + 1
         }
         if runsNoNamedFile { return .noNamedFile }
+        if runsItself { return .program(program) }
         guard isFollowed else { return .undetermined }
         switch end {
         case .operand(var index):
             if wrapper.choosesAnArchitecture, !archRunsItsOperand(arguments, wrapper.options) { return .undetermined }
-            if wrapper.before == .oneOperand { index += 1 }
+            if wrapper.before == .rootFolder, LaunchdItem.Root(at: arguments[index]) == .another { return .noNamedFile }
+            if wrapper.before == .oneOperand || wrapper.before == .rootFolder { index += 1 }
             if wrapper.before == .assignments {
                 while index < arguments.count, arguments[index].contains("=") {
                     if arguments[index].hasPrefix("PATH=") { search.path = String(arguments[index].dropFirst(5)) }
@@ -379,6 +389,43 @@ enum LaunchedCode: Equatable, Sendable {
         }
         return named && !asksUsage
     }
+
+    /// What `su` starts: the login shell of the account its first operand names, root's without
+    /// one, which it hands the words after the account. With `-m`, unless `-l` or "-" comes after
+    /// it, the shell is the caller's own.
+    private static func switched(_ arguments: [String], _ identify: (String) -> Identity, search: Search, depth: Int) -> LaunchedCode {
+        var keepsShell = false
+        let end = scan(arguments, suOptions) { option, _, _ in
+            if option == "-m" { keepsShell = true }
+            if option == "-l" || option == "-" { keepsShell = false }
+            return false
+        }
+        let account: String?, rest: ArraySlice<String>
+        switch end {
+        case .operand(let index): (account, rest) = (arguments[index], arguments[(index + 1)...])
+        case .nothing: (account, rest) = (nil, [])
+        case .stopped, .standardInput, .unlisted: return .undetermined
+        }
+        let entry: UnsafeMutablePointer<passwd>?
+        if !keepsShell {
+            entry = getpwnam(account ?? "root")
+        } else {
+            switch search.searcher {
+            case .user: entry = getpwuid(getuid())
+            case .root: entry = getpwuid(0)
+            case .account(let uid, _): entry = getpwuid(uid)
+            case .unknown: entry = nil
+            }
+        }
+        // su refuses an account the system does not know, and starts nothing.
+        guard let entry, let field = entry.pointee.pw_shell else { return .undetermined }
+        let shell = String(cString: field)
+        guard let shell = located(shell.isEmpty ? "/bin/sh" : shell, on: search) else { return .undetermined }
+        return started(shell, Array(rest), identify, search: search, depth: depth + 1)
+    }
+
+    /// su's options, from its manual page: "-" alone is `-l`.
+    private static let suOptions = Options("flm", dash: .option)
 
     /// What `find` starts: the program its one `-exec`, `-execdir`, `-ok` or `-okdir` runs,
     /// with the words up to ";" or "+". Nil without one, when find runs only its own code;
@@ -680,6 +727,11 @@ enum LaunchedCode: Equatable, Sendable {
         /// It runs the command in its operands, by replacing itself with it or starting it as
         /// a child.
         case wrapper(Wrapper)
+        /// A wrapper only when its first word is one of these commands, each with options and
+        /// operands of its own; with any other it runs its own code.
+        case subcommands([String: Wrapper])
+        /// It starts an account's login shell (`switched`).
+        case su
         /// Apple's Swift tools, by signing identifier, and the stubs `/usr/bin/swift` and
         /// `swiftc` (`swift`).
         case swift
@@ -697,8 +749,9 @@ enum LaunchedCode: Equatable, Sendable {
     /// The kind of the program an identity names, nil for one that runs only its own code.
     /// "python3.14", "perl5.34" and "node25" are their interpreters too, and so is the
     /// "Python" in a Python framework's app.
-    private static func kind(of name: String) -> Kind? {
-        let name = name.lowercased()
+    private static func kind(of identity: Identity) -> Kind? {
+        let name = identity.name.lowercased()
+        if identity.isApples, let launcher = applesLaunchers[name] { return launcher }
         return programs[name] ?? programs[String(name.reversed().drop { $0.isNumber || $0 == "." }.reversed())]
     }
 
@@ -762,11 +815,12 @@ enum LaunchedCode: Equatable, Sendable {
         /// as given.
         var stops: [String: Stop] = [:]
         /// What comes before the command: `script`'s transcript file, `login`'s user, `env`'s
-        /// assignments, or sudo's, which it takes among its options.
+        /// assignments, or sudo's, which it takes among its options, or the root folder `chroot`
+        /// runs the command under: another one has another file at the command's path.
         var before = Before.nothing
         /// Given no command, the wrapper runs only its own code: it holds an assertion, prints
         /// the environment or the architecture, or its usage. The others start a shell the
-        /// command line does not name (`script`, `login`, `screen`).
+        /// command line does not name (`script`, `login`, `screen`, `chroot`).
         var runsItselfWithoutCommand = false
         /// arch: it runs its operand only under its own file name, and when the command line
         /// names an architecture (`archRunsItsOperand`).
@@ -775,7 +829,7 @@ enum LaunchedCode: Equatable, Sendable {
         /// own sign ("-10", "--10"). Anywhere else it is an option nice does not have.
         var firstWordCanBeAnIncrement = false
 
-        enum Before { case nothing, oneOperand, assignments, assignmentsAmongOptions }
+        enum Before { case nothing, oneOperand, assignments, assignmentsAmongOptions, rootFolder }
 
         enum Stop {
             /// What runs is not known: a command in the option's value, the operands run by a
@@ -785,6 +839,9 @@ enum LaunchedCode: Equatable, Sendable {
             /// No command runs: the option only asks about the command, or does something
             /// else (`sudo -l`, `-v`, `-e`).
             case runsNoNamedFile
+            /// The option has the wrapper do something of its own instead, whatever its operands:
+            /// change a running process (`taskpolicy -p`).
+            case runsItself
             /// The option's value is the root folder the command runs under (`sudo -R`):
             /// another one has another file at the command's path, and in this Mac's the
             /// command is still not followed.
@@ -1315,6 +1372,19 @@ enum LaunchedCode: Equatable, Sendable {
         // -X sends a command to a session that is running.
         "screen": .wrapper(Wrapper(
             options: Options("aAc:dDe:fh:ilLmOp:qrRs:S:t:T:UvxX", words: "-ls -list -wipe -ln -fn -fa"), stops: ["-X": .notFollowed])),
+    ]
+
+    /// The launchers followed only as macOS's own. Another publisher's program of such a name
+    /// runs its own code, whatever its line reaches.
+    private static let applesLaunchers: [String: Kind] = [
+        "stdbuf": .wrapper(Wrapper(options: Options("e:i:o:"), runsItselfWithoutCommand: true)),
+        // `-x` and `-X` are in its usage, not its manual page.
+        "taskpolicy": .wrapper(Wrapper(
+            options: Options("aBbc:d:g:j:l:m:P:p:S:st:Xx"), stops: ["-p": .runsItself], runsItselfWithoutCommand: true)),
+        "chroot": .wrapper(Wrapper(options: Options("G:g:u:"), before: .rootFolder)),
+        // `asuser` takes a uid, and the word after it is the program, whatever it is.
+        "launchctl": .subcommands(["asuser": Wrapper(options: Options(), before: .oneOperand, runsItselfWithoutCommand: true)]),
+        "su": .su,
     ]
 
     private static let tcsh = Interpreter(
