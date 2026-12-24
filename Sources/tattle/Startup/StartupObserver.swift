@@ -132,6 +132,12 @@ final class SignatureCache: @unchecked Sendable {
     /// was read. Not settled when they changed while it was read.
     private func reading(at path: String) -> (entry: Entry, isSettled: Bool) {
         if let hit = lock.withLock({ cache[path] }), hit.versions == Self.versions(of: path, hit.files) { return (hit, true) }
+        // Looked at again at every reading, since the folder's own dates do not say when the
+        // FIFO in it has gone.
+        guard Self.opensOnlyFiles(at: path) else {
+            lock.withLock { cache[path] = nil }
+            return (Entry(files: [], versions: Self.versions(of: path, []), signature: CodeSignature(signer: .unsigned)), true)
+        }
         // The versions are taken before the read and again after it, of the files named before
         // it: a reading is kept only when it names the same files and none of them changed in
         // between, since what changed while it was read may not be what was read.
@@ -172,6 +178,9 @@ final class SignatureCache: @unchecked Sendable {
         if code.hash != nil, let kept = lock.withLock({ verdicts[pid] }), kept.code == code, kept.versions == entry.versions {
             return Runs(matches: kept.matches, code)
         }
+        // The check opens the file at the path. One put there since the signature was read
+        // is not the file that was read, whatever the check would say of it.
+        guard Self.versions(of: path, entry.files) == entry.versions else { return nil }
         let matches = matchesFile(pid)
         guard let after = running(pid) else { return .itsFile }
         guard after == code, Self.versions(of: path, entry.files) == entry.versions else { return nil }
@@ -186,6 +195,33 @@ final class SignatureCache: @unchecked Sendable {
             verdicts = verdicts.filter { running($0.key) != nil }
             verdictLimit = max(verdictLimit, 2 * verdicts.count)
         }
+    }
+
+    /// Whether a reading of the code at `path` opens only files and folders. macOS opens what
+    /// it reads with no time limit, and a FIFO opened for reading waits for a writer that need
+    /// never come. It opens the path, a bundle's executable, and a bundle's
+    /// `Contents/CodeResources`, each through any link. Which file is the executable is the
+    /// bundle's to say, so nothing in the folder that holds it may be anything else. Code
+    /// with something else there cannot be opened, and reads as code that cannot be: unsigned.
+    /// A FIFO put there after this look still holds the reading.
+    private static func opensOnlyFiles(at path: String) -> Bool {
+        func kind(_ path: String) -> mode_t? {
+            var info = stat()
+            return stat(path, &info) == 0 ? info.st_mode & S_IFMT : nil
+        }
+        func isFileOrFolder(_ path: String) -> Bool { kind(path).map { $0 == S_IFREG || $0 == S_IFDIR } ?? true }
+        guard isFileOrFolder(path) else { return false }
+        var bundle = (path as NSString).deletingLastPathComponent
+        if kind(path) == S_IFDIR {
+            bundle = path
+            // A bundle with no `Contents` has its executable at the top.
+            let folder = kind("\(path)/Contents") == S_IFDIR ? "\(path)/Contents/MacOS" : path
+            let held = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
+            guard held.allSatisfy({ isFileOrFolder("\(folder)/\($0)") }) else { return false }
+        } else if bundle.hasSuffix("/Contents/MacOS") {
+            bundle = ((bundle as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent
+        }
+        return isFileOrFolder("\(bundle)/Contents/CodeResources")
     }
 
     private static func versions(of path: String, _ files: [String]) -> [FileVersion?] {
