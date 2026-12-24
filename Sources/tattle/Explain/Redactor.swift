@@ -152,23 +152,70 @@ struct Redactor: Sendable {
     ///
     /// The path's parts are the file system's: a repeated or a trailing slash and a "." part
     /// name nothing. A ".." part is followed only where the path would go out whole with it
-    /// read as a folder's name: "/Applications/../Users/other/dev/x" is in an account.
+    /// read as a folder's name: "/Applications/../Users/other/dev/x" is in an account. One that
+    /// leaves an account again for where software is installed goes out as where it leads,
+    /// without the folders it went through.
     func cut(path: String) -> String {
         guard path.hasPrefix("/") else { return path }
-        let parts = path.split(separator: "/").filter { $0 != "." }
+        let parts = Self.parts(of: path)
         if let cut = cut(path, readAs: parts) { return cut }
         guard parts.contains("..") else { return path }
+        var wasPersonal = false
+        let followed = Self.follow(parts) { left in wasPersonal = wasPersonal || isPersonal(left) }
+        if let cut = cut(path, readAs: followed) { return cut }
+        guard wasPersonal else { return path }
+        // The passes over text read a name by what is written before it, which is gone once the
+        // path is followed: they read the path first.
+        return "/" + Self.follow(Self.parts(of: redactFolders(redactHome(path)))).joined(separator: "/")
+    }
+
+    private static func parts(of path: String) -> [Substring] {
+        path.split(separator: "/").filter { $0 != "." }
+    }
+
+    /// The parts left of a path once each ".." is followed; nothing is above the top. `leaving`
+    /// is given the folder each ".." leaves. The home's placeholder stands for several folders,
+    /// so a ".." that leaves it stays.
+    private static func follow(_ parts: [Substring], leaving: ([Substring]) -> Void = { _ in }) -> [Substring] {
         var followed: [Substring] = []
         for part in parts {
-            if part == ".." { _ = followed.popLast() } else { followed.append(part) }
+            guard part == ".." else { followed.append(part); continue }
+            leaving(followed)
+            if let last = followed.last, last == ".." || last.contains("<home>") {
+                followed.append(part)
+            } else {
+                _ = followed.popLast()
+            }
         }
-        return cut(path, readAs: followed) ?? path
+        return followed
+    }
+
+    /// Whether a path is under a home folder, another account's or another disk.
+    private func isPersonal(_ parts: [Substring]) -> Bool {
+        let homeParts = home.split(separator: "/")
+        func isInHome(_ rest: ArraySlice<Substring>) -> Bool {
+            !homeParts.isEmpty && rest.count >= homeParts.count && zip(rest, homeParts).allSatisfy(Self.isSame)
+        }
+        var rest = parts[...]
+        if isInHome(rest) { return true }
+        if rest.count >= 3, Self.isSame(rest[0], "System"), Self.isSame(rest[1], "Volumes") {
+            rest = rest.dropFirst(3)
+            if isInHome(rest) { return true }
+        }
+        guard rest.count >= 2, let first = rest.first else { return false }
+        return Self.isSame(first, "Volumes") || Self.isSame(first, "Users")
+    }
+
+    /// One name for two folders, in any case, as APFS reads a path.
+    private static func isSame(_ a: some StringProtocol, _ b: some StringProtocol) -> Bool {
+        a.caseInsensitiveCompare(b) == .orderedSame
     }
 
     /// The path cut, read as going through `parts`, each one a piece of `path`. Nil where that
     /// is where software is installed.
     private func cut(_ path: String, readAs parts: [Substring]) -> String? {
-        let same = { (a: String, b: String) in a.caseInsensitiveCompare(b) == .orderedSame }
+        guard isPersonal(parts) else { return nil }
+        let same = { (a: String, b: String) in Self.isSame(a, b) }
         let homeParts = home.split(separator: "/").map(String.init)
         let all = parts.map(String.init)
         var rest = all[...]
@@ -189,7 +236,6 @@ struct Redactor: Sendable {
         } else {
             // A disk's root, then an account on it. The boot disk's own path keeps its name, and
             // every other disk is reached through it too ("/System/Volumes/Data/Volumes/x").
-            var isPersonal = false
             if rest.count >= 3, same(rest[rest.startIndex], "System"), same(rest[rest.startIndex + 1], "Volumes") {
                 // macOS's own name for the disk, unless the passes over text read another's there.
                 root = "/System/Volumes/" + (nameRead(after: leads(to: rest.startIndex + 2)) ?? rest[rest.startIndex + 2])
@@ -197,7 +243,7 @@ struct Redactor: Sendable {
             }
             var isHome = dropHome()
             if !isHome, rest.count >= 2, same(rest[rest.startIndex], "Volumes") {
-                (root, isPersonal) = (root + "/Volumes/<volume>", true)
+                root += "/Volumes/<volume>"
                 rest = rest.dropFirst(2)
                 isHome = dropHome()
             }
@@ -208,8 +254,6 @@ struct Redactor: Sendable {
                 root += same(rest[rest.startIndex + 1], "Shared") ? "/Users/Shared" : "/Users/<other-user>"
                 rest = rest.dropFirst(2)
                 isAccount = true
-            } else if !isPersonal {
-                return nil
             }
         }
         var kept: [String] = []

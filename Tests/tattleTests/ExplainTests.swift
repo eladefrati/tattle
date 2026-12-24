@@ -195,6 +195,18 @@ final class RedactorTests: XCTestCase {
         XCTAssertEqual(cut("/Applications/../Users/other/mnt//Volumes/ClientNAS"), "/Users/<other-user>/<folders>/Volumes/<volume>", "still read as it is written")
         XCTAssertEqual(cut("/Applications/../opt/acme/bin/tool"), "/Applications/../opt/acme/bin/tool", "where software is installed")
         XCTAssertEqual(cut("/Users/other/a/../../../opt/acme/tool"), "/Users/<other-user>/<folders>/tool", "under an account as it is written")
+        // One that goes through an account, the home or a disk on its way to where software is
+        // installed goes out as where it leads: the folders it left are still the user's.
+        XCTAssertEqual(cut("/Applications/../Users/other/../../opt/tool"), "/opt/tool")
+        XCTAssertEqual(redactor.redact([.path("/Applications/../Users/other/../../opt/tool")], as: .launchItem), "/opt/tool")
+        XCTAssertEqual(cut("/Applications/../Users/username/Clients/Acme/../../../../opt/acme/bin/tool"), "/opt/acme/bin/tool")
+        XCTAssertEqual(cut("/Applications/../Volumes/Spare Disk/../../opt/tool"), "/opt/tool")
+        XCTAssertEqual(cut("/Library/../System/Volumes/Data/Users/other/x/../../../opt/tool"), "/System/Volumes/Data/opt/tool")
+        XCTAssertEqual(cut("/Applications/../Users/other/../bob/../../opt/./a/../tool"), "/opt/tool")
+        XCTAssertEqual(cut("/Applications/../Users/other/.."), "/Users")
+        XCTAssertEqual(cut("/Applications/../Users/other/../.."), "/")
+        XCTAssertEqual(cut("/Applications/../Users/other/../../opt/mnt//Volumes/ClientNAS/tool"), "/opt/mnt/Volumes/<volume>/tool", "a name the passes over text read is still replaced")
+        XCTAssertEqual(cut("/Applications/../Users/../opt/tool"), "/Applications/../Users/../opt/tool", "through no account")
         // The home further in, on a disk mounted in a folder.
         XCTAssertEqual(cut("/Users/username/mnt/Volumes/Spare/Users/username/Volumes/ClientNAS"), "<home>/<folders>/Volumes/<volume>")
 
@@ -206,6 +218,12 @@ final class RedactorTests: XCTestCase {
         let elsewhere = Redactor(home: "/Volumes/Homes/staff/username", username: "username", machineNames: [])
         XCTAssertEqual(elsewhere.cut(path: "/Volumes/Homes/staff/username/dev/acme/x"), "<home>/<folders>/x", "a home anywhere")
         XCTAssertEqual(elsewhere.cut(path: "/System/Volumes/Data/Volumes/Homes/staff/username/dev/acme/x"), "/System/Volumes/Data<home>/<folders>/x")
+        // The home where only the passes over text read it stays one, and a ".." after it, which
+        // leads to a folder the home is in, stays as written.
+        XCTAssertEqual(elsewhere.cut(path: "/Applications/../Users/other/../../opt//Volumes/Homes/staff/username/x"), "/opt/<home>/x")
+        XCTAssertEqual(cut("/Applications/../Users/other/../../opt//Users/username/x"), "/opt/<home>/x")
+        XCTAssertEqual(cut("/Applications/../Users/other/../../opt//Users/username/a/../../b/../x"), "/opt/<home>/../x")
+        XCTAssertEqual(cut("/Applications/../Users/other/../../opt/Volumes/disk/Users/username/x"), "/opt/Volumes/disk<home>/x")
         XCTAssertEqual(Redactor.addressesOnly.cut(path: "/Users/someone/dev/acme/x"), "/Users/<other-user>/<folders>/x", "no home known")
     }
 
