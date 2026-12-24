@@ -259,12 +259,33 @@ struct ShellProvider: ExplainProvider {
     /// code has run: it is killed and reaped here, and the call throws.
     static func release(_ pid: pid_t) throws {
         guard ResponsibleProcess.chargedTo(pid) == pid else {
-            _ = kill(pid, SIGKILL)
-            _ = reap(pid)
+            end(pid)
             throw ProviderError.cannotDisclaim
         }
         _ = kill(pid, SIGCONT)
     }
+
+    /// Kills `pid`, a child started suspended and not let run, and reaps it. A kill does not
+    /// resume the child: it wakes the child's thread, and one that arrives before that thread
+    /// has gone to sleep for the suspension wakes nothing, so the thread then sleeps with the
+    /// kill pending. The kill is sent again until the child is gone; the child stays suspended
+    /// throughout, so none of its code runs.
+    static func end(_ pid: pid_t, kill: (pid_t, Int32) -> Int32 = Darwin.kill) {
+        var status: Int32 = 0
+        while true {
+            _ = kill(pid, SIGKILL)
+            let again = DispatchTime.now() + killInterval
+            repeat {
+                let result = waitpid(pid, &status, WNOHANG)
+                // Reaped, or not a child of this process to wait for.
+                if result == pid || (result == -1 && errno != EINTR) { return }
+                usleep(200)
+            } while DispatchTime.now() < again
+        }
+    }
+
+    /// How long a kill is given to end a suspended child before it is sent again.
+    private static let killInterval = DispatchTimeInterval.milliseconds(10)
 
     /// Reaps `pid` and returns its exit code, or the signal that ended it, as Process
     /// reports them.

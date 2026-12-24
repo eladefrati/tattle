@@ -1738,13 +1738,32 @@ final class ShellProviderTests: XCTestCase {
     /// The check's reading means something: a child not disclaimed is charged to another.
     func testAChildNotDisclaimedIsChargedToAnother() throws {
         let child = try startSuspendedWithoutDisclaim(["/bin/sleep", "30"])
-        defer {
-            _ = kill(child, SIGKILL)
-            var status: Int32 = 0
-            _ = waitpid(child, &status, 0)
-        }
+        defer { ShellProvider.end(child) }
         let charged = try XCTUnwrap(ResponsibleProcess.chargedTo(child), "the lookup answered")
         XCTAssertNotEqual(charged, child)
+    }
+
+    /// A kill can do nothing to a child started suspended, so it is sent until the child is
+    /// gone. The first kill here is dropped, as the kernel drops one.
+    func testAKillThatDoesNothingIsSentAgain() throws {
+        let child = try startSuspendedWithoutDisclaim(["/bin/sleep", "30"])
+        let kills = OSAllocatedUnfairLock(initialState: 0)
+        let ended = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            ShellProvider.end(child, kill: { pid, signal in
+                kills.withLock { $0 += 1; return $0 } == 1 ? 0 : kill(pid, signal)
+            })
+            ended.signal()
+        }
+        guard ended.wait(timeout: .now() + 5) == .success else {
+            XCTFail("pid \(child) was still there 5 s after a kill that did nothing")
+            _ = kill(child, SIGKILL)
+            ended.wait()
+            return
+        }
+        let gone = kill(child, 0) == -1 && errno == ESRCH
+        XCTAssertTrue(gone, "pid \(child) is still there")
+        XCTAssertGreaterThan(kills.withLock { $0 }, 1)
     }
 
     /// A command macOS would charge to Tattle never runs, and no stopped process stays behind.

@@ -305,6 +305,14 @@ Preconditions:
   gone (33 s measured), and the row counts it until then.
 - A refused command cannot be driven in the app: both private calls work on every macOS here.
   `testARefusedCommandNeverRunsAndLeavesNoChild` covers the refusal on a suspended child.
+- A kill can do nothing to a child that was started suspended: it wakes the child's thread
+  and does not resume the child, and one that arrives before the thread has gone to sleep for
+  the suspension leaves it asleep with the kill pending (read in the kernel's source, not
+  traced). In a bare program on Apple silicon, macOS 26.7.2, under load: 28 of 400,000 kills
+  sent as `posix_spawn` returned did nothing, none of 200,000 sent 0.5 ms later, and a second
+  kill ended each. `ShellProvider.end` sends the kill every 10 ms until the child is reaped
+  (400,000 of 400,000 in the same program, eight kills at most);
+  `testAKillThatDoesNothingIsSentAgain` drops the first kill.
 - Over plain ssh, `claude` reads `Not logged in` on the test Mac (seen 2026-11-08; inferred: the login
   keychain is not open to that session). `hc exec --on <test-mac>` and the test Mac's GUI session are
   signed in.
