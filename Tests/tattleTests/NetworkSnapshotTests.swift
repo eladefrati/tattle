@@ -380,7 +380,6 @@ final class NetworkSnapshotTests: XCTestCase {
         accepted.direction = .inbound
         let owner = ConnectionOwner(processName: "sshd")
         let row = LiveConnection(connection: accepted, owner: owner, isNew: false)
-        XCTAssertEqual(row.headline, "sshd from 203.0.113.5:51514")
         let facts = row.facts(now: t0)
         let values = Dictionary(facts.map { ($0.name, $0.value) }, uniquingKeysWith: { a, _ in a })
         XCTAssertEqual(values["From"], "203.0.113.5:51514")
@@ -391,7 +390,6 @@ final class NetworkSnapshotTests: XCTestCase {
                       "an answer is kept for the host and shown on connections either way")
 
         let out = LiveConnection(connection: connection(100, "17.1.1.1"), owner: owner, isNew: false)
-        XCTAssertEqual(out.headline, "sshd to 17.1.1.1:443")
         let group = ConnectionGroup(id: "sshd", name: "sshd", connections: [row, out, LiveConnection(connection: connection(100, "192.168.1.9", scope: .local), owner: owner, isNew: false)])
         XCTAssertEqual(group.reachSummary, ["1 to the internet", "1 from the internet", "1 on this network"])
     }
@@ -400,7 +398,6 @@ final class NetworkSnapshotTests: XCTestCase {
     func testAConnectionNothingProvesClaimsNoDirection() throws {
         let owner = ConnectionOwner(processName: "tool")
         let row = LiveConnection(connection: connection(100, "203.0.113.5", direction: .unknown), owner: owner, isNew: false)
-        XCTAssertEqual(row.headline, "tool with 203.0.113.5:443")
         let facts = row.facts(now: t0)
         let values = Dictionary(facts.map { ($0.name, $0.value) }, uniquingKeysWith: { a, _ in a })
         XCTAssertEqual(values["Peer"], "203.0.113.5:443")

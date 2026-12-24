@@ -215,15 +215,6 @@ struct LiveConnection: Equatable, Sendable, Identifiable {
     /// A relay or cover name is still the right key: the rule for it says what it is.
     var explainKey: String { name?.name ?? connection.wireAddress }
 
-    /// The detail's heading.
-    var headline: String {
-        switch connection.direction {
-        case .outbound: "\(owner.displayName) to \(title)"
-        case .inbound: "\(owner.displayName) from \(destination)"
-        case .unknown: "\(owner.displayName) with \(destination)"
-        }
-    }
-
     /// Whether the address is one this Mac has not reached before, and remembers that it has.
     /// Only a connection proven to be this Mac's counts: a peer that connected in, or one no
     /// one can say about, is not an address it reached.
