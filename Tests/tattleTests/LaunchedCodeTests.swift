@@ -1407,4 +1407,99 @@ final class LaunchedCodeTests: XCTestCase {
         XCTAssertEqual(snapshot.group(id: "pid:700")?.kind, .process)
         XCTAssertEqual(snapshot.group(id: "pid:700")?.leader?.signerText, "zsh, unnamed code")
     }
+
+    /// Answers are kept under the identity a launch item's line gives: a line here that
+    /// starts to give another loses them.
+    func testAnOrdinaryLaunchItemKeepsTheIdentityItsAnswersAreUnder() throws {
+        /// What says which version of the code the line reaches: the line alone, a file, or nothing.
+        enum Kept { case line, file(String), none }
+        let node = "/opt/homebrew/bin/node"
+        let lines: [(line: String, kept: Kept)] = [
+            // Programs, Apple's and others'.
+            ("/bin/ls -l /x/agent", .line), ("/usr/bin/true", .line), ("/x/agent --serve -c /x/agent.conf", .file("/x/agent")),
+            ("/x/chroot / /x/agent", .file("/x/chroot")), ("/x/taskpolicy -b /x/agent", .file("/x/taskpolicy")),
+            ("/x/stdbuf -oL /x/agent", .file("/x/stdbuf")), ("/x/launchctl asuser 501 /x/agent", .file("/x/launchctl")),
+            // Shells.
+            ("/bin/sh /x/job.sh", .file("/x/job.sh")), ("/bin/bash -l /x/job.sh now", .file("/x/job.sh")), ("/bin/zsh -f -- /x/job.sh", .file("/x/job.sh")),
+            ("/bin/ksh /x/job.ksh", .file("/x/job.ksh")), ("/bin/dash -e /x/job.sh", .file("/x/job.sh")), ("/bin/csh -f /x/job.csh", .file("/x/job.csh")),
+            ("/bin/tcsh /x/job.csh", .file("/x/job.csh")), ("/bin/sh -c /x/agent", .file("/x/agent")), ("/bin/sh -c echo", .line),
+            ("/bin/zsh -lc echo", .line), ("/bin/csh -c echo", .line), ("/bin/sh", .none), ("/bin/sh -", .none), ("/bin/bash -s now", .none), ("/bin/bash job.sh", .none),
+            // The other interpreters.
+            ("/usr/bin/perl -w /x/a.pl", .file("/x/a.pl")), ("/usr/bin/perl - /x/a.pl", .none), ("/usr/bin/perl -e 1", .line),
+            ("/usr/bin/ruby /x/a.rb", .file("/x/a.rb")), ("/usr/bin/ruby - /x/a.rb", .none), ("/opt/homebrew/bin/python3 -u /x/a.py", .file("/x/a.py")),
+            ("/opt/homebrew/bin/python3 - /x/a.py", .none), ("/opt/homebrew/bin/python3 -m http.server", .none), ("/usr/bin/osascript /x/a.scpt", .file("/x/a.scpt")),
+            ("/usr/bin/osascript - /x/a.scpt", .none), ("/usr/bin/osascript -e beep", .line), ("/usr/bin/awk -f /x/a.awk /x/in", .file("/x/a.awk")),
+            ("/usr/bin/make -f /x/Makefile all", .file("/x/Makefile")), ("/usr/bin/make -C /x all", .none), ("/usr/bin/expect -f /x/a.exp", .file("/x/a.exp")),
+            ("/usr/bin/expect - /x/a.exp", .none), ("/usr/bin/tclsh /x/a.tcl", .file("/x/a.tcl")), ("/usr/bin/java -jar /x/a.jar", .file("/x/a.jar")),
+            // Node, whose options take the next word, or a value only after "=".
+            ("\(node) /x/app.js --config-file /x/c.json", .file("/x/app.js")), ("\(node) - /x/app.js", .none), ("\(node) -r /x/pre.js /x/app.js", .file("/x/app.js")),
+            ("\(node) --require /x/pre.js /x/app.js", .file("/x/app.js")), ("\(node) --import /x/pre.mjs /x/app.js", .file("/x/app.js")),
+            ("\(node) --openssl-config /x/o.cnf /x/app.js", .file("/x/app.js")), ("\(node) --env-file /x/.env /x/app.js", .file("/x/app.js")),
+            ("\(node) --config-file=/x/c.json /x/app.js", .file("/x/app.js")), ("\(node) --experimental-config-file=/x/c.json /x/app.js", .file("/x/app.js")),
+            ("\(node) --experimental-config-file /x/c.json /x/app.js", .file("/x/app.js")), ("\(node) --experimental-specifier-resolution node /x/app.js", .file("/x/app.js")),
+            ("\(node) --experimental-specifier-resolution=node /x/app.js", .file("/x/app.js")), ("\(node) --inspect /x/app.js", .file("/x/app.js")),
+            ("\(node) --title worker /x/app.js", .file("/x/app.js")), ("\(node) -e 1", .line),
+            // Wrappers, and env where the command gets the PATH env was given.
+            ("/usr/bin/env /x/agent", .file("/x/agent")), ("/usr/bin/env ls", .line), ("/usr/bin/env A=1 ls", .line), ("/usr/bin/env -i /x/agent", .file("/x/agent")),
+            ("/usr/bin/env - A=1 /x/agent", .file("/x/agent")), ("/usr/bin/env -i ls /", .line), ("/usr/bin/env -u HOME sysctl", .line),
+            ("/usr/bin/env -i PATH=/usr/sbin sysctl", .line), ("/usr/bin/env -u PATH PATH=/usr/sbin sysctl", .line), ("/usr/bin/env -P /x ls", .none),
+            ("/usr/bin/env -i", .line), ("/usr/bin/env node /x/app.js", .none), ("/usr/bin/nohup /x/agent", .file("/x/agent")),
+            ("/usr/bin/nice -n 5 /x/agent", .file("/x/agent")), ("/usr/bin/caffeinate -i /bin/sh /x/job.sh", .file("/x/job.sh")), ("/usr/bin/caffeinate -s", .line),
+            ("/usr/bin/sudo -u root /x/agent", .file("/x/agent")), ("/usr/bin/sudo -R /x/root /x/agent", .none), ("/usr/bin/sudo -s /x/agent", .none),
+            ("/usr/bin/open -a /x/A.app", .file("/x/A.app")), ("/usr/bin/xargs /x/agent", .none), ("/usr/bin/find /x -name a", .line),
+            // What the launchers do on their own: launchctl's other commands, a policy set on a
+            // running process, and no program given.
+            ("/bin/launchctl load -w /x/job.plist", .line), ("/bin/launchctl kickstart -k gui/501/x", .line), ("/bin/launchctl bootstrap gui/501 /x/job.plist", .line),
+            ("/bin/launchctl setenv PATH /x", .line), ("/bin/launchctl limit maxfiles 65536 200000", .line), ("/bin/launchctl", .line), ("/bin/launchctl asuser", .line),
+            ("/bin/launchctl asuser 501", .line), ("/usr/sbin/taskpolicy -b -p 501", .line), ("/usr/sbin/taskpolicy -p 501 -B", .line), ("/usr/sbin/taskpolicy -b", .line),
+            ("/usr/bin/stdbuf -oL", .line),
+        ]
+        for (line, kept) in lines {
+            let words = line.split(separator: " ").map(String.init)
+            let job = LaunchdItem(label: "local.kept", scope: .globalAgent, plistURL: URL(fileURLWithPath: "/Library/LaunchAgents/local.kept.plist"),
+                                  program: words[0], arguments: Array(words.dropFirst()), triggers: [.atLoad], disabled: false, associatedBundleIdentifiers: [])
+            let snapshot = StartupSnapshot.build(
+                launchd: LaunchdReader.Result(items: [job], appleCount: 0, unreadable: []), loginItems: [], state: LaunchctlState(),
+                signature: { path in
+                    let isApples = ["/bin/", "/usr/bin/", "/usr/sbin/"].contains { path.hasPrefix($0) }
+                    return CodeSignature(signer: isApples ? .apple : .unsigned)
+                })
+            let expected: CodeIdentity? = switch kept {
+            case .line: CodeIdentity.command(line)
+            case .file(let file): CodeIdentity.command(line, file: file)
+            case .none: nil
+            }
+            XCTAssertEqual(try XCTUnwrap(snapshot.items.first).identity, expected, line)
+        }
+    }
+
+    /// As for a launch item, with the name, which an answer is kept under too.
+    func testAnOrdinaryProcessKeepsTheNameAndIdentityItsAnswersAreUnder() {
+        let (node, fish) = ("/opt/homebrew/bin/node", "/opt/homebrew/bin/fish")
+        /// A process by its executable and its line; `script` nil for one that runs its own code.
+        let processes: [(path: String, line: String, name: String, interpreter: String?, script: String?)] = [
+            ("/bin/bash", "bash /x/job.sh", "job.sh", "bash", "/x/job.sh"), ("/bin/zsh", "-zsh", "zsh", nil, nil), ("/bin/bash", "sh -", "sh", nil, nil),
+            ("/bin/zsh", "zsh -l", "zsh", nil, nil), ("/bin/bash", "bash -c echo", "bash", "bash", nil), ("/bin/tcsh", "tcsh /x/a.csh", "a.csh", "tcsh", "/x/a.csh"),
+            (node, "node /x/app.js", "app.js", "node", "/x/app.js"), (node, "node --require /x/pre.js /x/app.js", "app.js", "node", "/x/app.js"),
+            (node, "node -", "node", nil, nil), (node, "node --config-file=/x/c.json /x/app.js", "app.js", "node", "/x/app.js"),
+            ("/usr/bin/perl5.34", "perl - /x/a.pl", "perl", nil, nil), ("/opt/homebrew/bin/python3.14", "python3.14 /x/a.py", "a.py", "python3.14", "/x/a.py"),
+            ("/usr/bin/make", "make -f /x/Makefile", "Makefile", "make", "/x/Makefile"), ("/usr/bin/awk", "awk -f /x/a.awk", "a.awk", "awk", "/x/a.awk"),
+            (fish, "fish", "fish", nil, nil), (fish, "-fish", "fish", nil, nil), (fish, "fish -l", "fish", nil, nil), ("/usr/local/bin/pwsh", "pwsh", "pwsh", nil, nil),
+            ("/usr/local/bin/pwsh", "pwsh -NoLogo", "pwsh", nil, nil), ("/opt/homebrew/bin/pypy3", "pypy3", "pypy3", nil, nil),
+            // Launchers are programs of their own once they run.
+            ("/usr/bin/su", "su root /x/job.sh", "su", nil, nil), ("/bin/launchctl", "launchctl asuser 501 /x/agent", "launchctl", nil, nil),
+            ("/usr/sbin/taskpolicy", "taskpolicy -b /x/agent", "taskpolicy", nil, nil), ("/usr/bin/stdbuf", "stdbuf -oL /x/agent", "stdbuf", nil, nil),
+            ("/usr/sbin/chroot", "chroot / /x/agent", "chroot", nil, nil), ("/usr/bin/caffeinate", "caffeinate -i /x/agent", "caffeinate", nil, nil),
+        ]
+        for (path, line, name, interpreter, script) in processes {
+            let signature = CodeSignature(signer: .adHoc, codeHash: "abc")
+            let listed = ProcessEntry(pid: 700, parentPid: 500, uid: 501, name: "", path: path, arguments: line.split(separator: " ").map(String.init),
+                                      startedFrom: path, started: .distantPast)
+            let entry = listed.named(signature: signature)
+            XCTAssertEqual(entry.name, name, line)
+            XCTAssertEqual(entry.interpreter, interpreter, line)
+            let expected = script.map { CodeIdentity.script(at: $0) } ?? (interpreter == nil ? CodeIdentity(text: "ad-hoc:abc:\(path)") : nil)
+            XCTAssertEqual(entry.identity(executable: signature), expected, line)
+        }
+    }
 }
