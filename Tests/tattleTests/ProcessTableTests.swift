@@ -58,11 +58,11 @@ final class ProcessTableTests: XCTestCase {
 
     func testNaming() {
         XCTAssertEqual(ProcessEntry.name(path: "/usr/bin/python3", arguments: ["python3", "-u", "/bin/ls"], command: "python3").name, "ls")
-        XCTAssertEqual(ProcessEntry.name(path: "/opt/homebrew/bin/python3.14", arguments: ["python3.14", "/bin/ls"], command: "python3.14").interpreter, "python3.14")
+        XCTAssertEqual(ProcessEntry.name(path: "/opt/homebrew/bin/python3.14", arguments: ["python3.14", "/bin/ls"], command: "python3.14").runs.interpreter, "python3.14")
         XCTAssertEqual(ProcessEntry.name(path: "/usr/bin/python3", arguments: ["python3", "-m", "http.server"], command: "python3").name, "python3")
         let shell = ProcessEntry.name(path: "/bin/zsh", arguments: ["-zsh"], command: "zsh")
         XCTAssertEqual(shell.name, "zsh", "a login shell with no script is itself")
-        XCTAssertNil(shell.interpreter)
+        XCTAssertNil(shell.runs.interpreter)
         XCTAssertEqual(ProcessEntry.name(path: "/Users/user/.local/share/claude/versions/2.1.304", arguments: ["claude", "--model", "x"], command: "2.1.304").name, "claude",
                        "the name it was started under beats a version-numbered file name")
         XCTAssertEqual(ProcessEntry.name(path: "/Users/user/.local/share/claude/versions/2.1.304", arguments: ["ugrep", "-G"], command: "2.1.304").name, "ugrep")
@@ -213,7 +213,7 @@ final class ProcessTableTests: XCTestCase {
                 let isInApp = Int.random(in: 0..<5, using: &random) == 0
                 table[pid] = ProcessEntry(
                     pid: pid, parentPid: parent, uid: 501, name: "p\(pid)", path: isInApp ? "/Applications/A\(pid).app/Contents/MacOS/p" : "/x/p\(pid)",
-                    interpreter: Int.random(in: 0..<4, using: &random) == 0 ? "sh" : nil, started: .distantPast)
+                    runs: Int.random(in: 0..<4, using: &random) == 0 ? .script(interpreter: "sh") : .itsOwnCode, started: .distantPast)
                 if Int.random(in: 0..<10, using: &random) == 0 { opened[pid] = "/Applications/B\(pid).app" }
                 if Bool.random(using: &random) { responsible[pid] = pids.randomElement(using: &random)! }
             }

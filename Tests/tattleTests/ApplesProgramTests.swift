@@ -17,7 +17,7 @@ final class ApplesProgramTests: XCTestCase {
             // exec -a mDNSResponder /bin/bash
             ProcessEntry(pid: 501, parentPid: 1, uid: 501, name: "mDNSResponder", path: "/bin/bash", arguments: ["mDNSResponder"], started: started),
             // /bin/sh ~/mDNSResponder
-            ProcessEntry(pid: 502, parentPid: 1, uid: 501, name: "mDNSResponder", path: "/bin/sh", interpreter: "sh", arguments: ["/bin/sh", "/Users/x/mDNSResponder"], started: started),
+            ProcessEntry(pid: 502, parentPid: 1, uid: 501, name: "mDNSResponder", path: "/bin/sh", runs: .script(interpreter: "sh"), arguments: ["/bin/sh", "/Users/x/mDNSResponder"], started: started),
         ]
     }
 
@@ -66,7 +66,7 @@ final class ApplesProgramTests: XCTestCase {
         let app = "/Users/x/Calculator.app"
         let entries = machine + [
             ProcessEntry(pid: 600, parentPid: 1, uid: 501, name: "Calculator", path: "\(app)/Contents/MacOS/Calculator", started: started),
-            ProcessEntry(pid: 601, parentPid: 1, uid: 501, name: "job.sh", path: "/private/tmp/sh", interpreter: "sh", started: started),
+            ProcessEntry(pid: 601, parentPid: 1, uid: 501, name: "job.sh", path: "/private/tmp/sh", runs: .script(interpreter: "sh"), started: started),
         ]
         let signed = CodeSignature(signer: .apple, identifier: "com.apple.calculator")
         let snapshot = ProcessSnapshot.build(entries: entries, previous: nil, signature: { _ in signed }, responsible: { _ in nil }, takenAt: started)
@@ -187,7 +187,7 @@ final class ApplesProgramTests: XCTestCase {
 
     func testIdentitiesAcrossTheTabs() throws {
         // The script's file, not its interpreter or its name.
-        let script = ProcessEntry(pid: 700, parentPid: 1, uid: 501, name: "job.sh", path: "/bin/sh", interpreter: "sh", script: "/x/job.sh", started: started)
+        let script = ProcessEntry(pid: 700, parentPid: 1, uid: 501, name: "job.sh", path: "/bin/sh", runs: .script(interpreter: "sh"), script: "/x/job.sh", started: started)
         XCTAssertEqual(script.identity(executable: CodeSignature(signer: .apple)), .script(at: "/x/job.sh"))
         var relative = script
         relative.script = "../job.sh"
@@ -196,7 +196,7 @@ final class ApplesProgramTests: XCTestCase {
         XCTAssertEqual(relative.identity(executable: nil), .script(at: "/x/job.sh"))
         var unnamed = script
         unnamed.script = nil
-        unnamed.runsUnnamedCode = true
+        unnamed.runs = .unnamedCode(interpreter: "sh")
         XCTAssertNil(unnamed.identity(executable: CodeSignature(signer: .apple, identifier: "com.apple.sh")))
 
         // Processes' and Network's rows for one app give one identity, so an answer given in

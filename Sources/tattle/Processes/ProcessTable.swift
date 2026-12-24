@@ -17,15 +17,10 @@ struct ProcessEntry: Equatable, Sendable, Identifiable {
     /// ("postgres: user db host(54321) idle"), which can hold a login, a database or a host.
     /// The panel shows the title; a prompt and the key an answer is kept under carry this.
     var program: String?
-    /// The interpreter's file name when the process runs code that is not its executable's
-    /// (a script file, inline code, standard input under launchd, what one of Apple's
-    /// developer tools is told to run, or code its unreadable arguments would name), so a row
+    /// Whose code the process runs: its executable's, or code an interpreter runs, so a row
     /// can name the interpreter and sign the code apart from it, with the interpreter's
     /// signature as a fact of its own.
-    var interpreter: String?
-    /// The interpreter runs code the command line does not name as a file, not a script:
-    /// the row says "node, unnamed code" and signs it as such.
-    var runsUnnamedCode = false
+    var runs = Runs.itsOwnCode
     /// The script an interpreter runs, as the command line gives it.
     var script: String?
     /// Command-line arguments, readable for the user's own processes only.
@@ -44,6 +39,28 @@ struct ProcessEntry: Equatable, Sendable, Identifiable {
 
     var id: Int32 { pid }
 
+    /// The code a process runs. An interpreter is given by its file name.
+    enum Runs: Equatable, Sendable {
+        /// Its executable's.
+        case itsOwnCode
+        /// A script: a file (`script`), or the interpreter's standard input under launchd.
+        case script(interpreter: String)
+        /// Code the command line does not name as a file, not a script: inline code, what one
+        /// of Apple's developer tools is told to run, or code its unreadable arguments would
+        /// name. The row says "node, unnamed code" and signs it as such.
+        case unnamedCode(interpreter: String)
+
+        var interpreter: String? {
+            switch self {
+            case .itsOwnCode: nil
+            case .script(let interpreter), .unnamedCode(let interpreter): interpreter
+            }
+        }
+    }
+
+    /// The interpreter's file name when the process runs code that is not its executable's.
+    var interpreter: String? { runs.interpreter }
+
     /// The name and interpreter for an executable and its arguments, by what the process
     /// runs (`LaunchedCode.running`, which knows Apple's programs by `signature`). An
     /// interpreter running a script file is named after the file, or after the npm package
@@ -56,22 +73,17 @@ struct ProcessEntry: Equatable, Sendable, Identifiable {
     /// process that set its title keeps it.
     static func name(
         path: String?, arguments: [String]?, command: String, signature: CodeSignature? = nil, startedByLaunchd: Bool = false
-    ) -> (name: String, interpreter: String?, runsUnnamedCode: Bool, script: String?, program: String?) {
+    ) -> (name: String, runs: Runs, script: String?, program: String?) {
         let executable = path.map { ($0 as NSString).lastPathComponent }
-        var interpreter: String?
-        var runsUnnamedCode = false
+        var runs = Runs.itsOwnCode
         if let path {
             let identity = LaunchedCode.Identity(path: path, signature: signature)
             switch LaunchedCode.running(executable: path, arguments: arguments.map { Array($0.dropFirst()) }, identity: identity,
                                         startedAs: arguments?.first) {
-            case .script(let script, let name): return (scriptName(script), name, false, script, nil)
-            case .inline(let name, _), .unnamed(let name):
-                interpreter = name
-                runsUnnamedCode = true
-            case .standardInput(let name) where startedByLaunchd: interpreter = name
-            case .standardInput(let name) where identity.isDeveloperTool:
-                interpreter = name
-                runsUnnamedCode = true
+            case .script(let script, let name): return (scriptName(script), .script(interpreter: name), script, nil)
+            case .inline(let name, _), .unnamed(let name): runs = .unnamedCode(interpreter: name)
+            case .standardInput(let name) where startedByLaunchd: runs = .script(interpreter: name)
+            case .standardInput(let name) where identity.isDeveloperTool: runs = .unnamedCode(interpreter: name)
             case .program, .standardInput, .undetermined: break
             }
         }
@@ -85,10 +97,10 @@ struct ProcessEntry: Equatable, Sendable, Identifiable {
             let namesFolder = !isTitle && (isHomeFolder || isRelativeFolder)
             if !started.isEmpty, !namesFolder {
                 let program = isTitle ? Self.program(inTitle: started, file: executable ?? command) : nil
-                return (String(started), interpreter, runsUnnamedCode, nil, program)
+                return (String(started), runs, nil, program)
             }
         }
-        return (executable ?? command, interpreter, runsUnnamedCode, nil, nil)
+        return (executable ?? command, runs, nil, nil)
     }
 
     /// The program in a title: the file's name when the title starts with it, as a program
@@ -111,7 +123,7 @@ struct ProcessEntry: Equatable, Sendable, Identifiable {
         guard let path else { return self }
         let named = Self.name(path: path, arguments: arguments, command: name, signature: signature, startedByLaunchd: parentPid == 1)
         var entry = self
-        (entry.name, entry.interpreter, entry.runsUnnamedCode, entry.script, entry.program) = named
+        (entry.name, entry.runs, entry.script, entry.program) = named
         return entry
     }
 
@@ -126,7 +138,11 @@ struct ProcessEntry: Equatable, Sendable, Identifiable {
     /// Who signed the code the process runs, given its executable's signature: no one for a
     /// script or unnamed code.
     func codeSignature(executable: CodeSignature?) -> CodeSignature? {
-        interpreter == nil ? executable?.located(at: path) : CodeSignature(signer: runsUnnamedCode ? .unnamed : .script)
+        switch runs {
+        case .itsOwnCode: executable?.located(at: path)
+        case .script: CodeSignature(signer: .script)
+        case .unnamedCode: CodeSignature(signer: .unnamed)
+        }
     }
 
     /// The executable's signature when it is an interpreter running a script or unnamed code.
@@ -340,8 +356,7 @@ enum ProcessTable {
             startedByLaunchd: info.kp_eproc.e_ppid == 1)
         return ProcessEntry(
             pid: pid, parentPid: info.kp_eproc.e_ppid, uid: info.kp_eproc.e_ucred.cr_uid,
-            name: named.name, path: path, program: named.program, interpreter: named.interpreter, runsUnnamedCode: named.runsUnnamedCode,
-            script: named.script, arguments: arguments,
+            name: named.name, path: path, program: named.program, runs: named.runs, script: named.script, arguments: arguments,
             workingDirectory: own ? workingDirectory(pid: pid) : nil,
             started: started(of: info), fileSignature: file?.signature, differsFromFile: file?.differsFromFile ?? false)
     }

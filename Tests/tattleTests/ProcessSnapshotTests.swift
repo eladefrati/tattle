@@ -8,7 +8,7 @@ final class ProcessSnapshotTests: XCTestCase {
                        started: Date? = nil, name: String? = nil, interpreter: String? = nil, cwd: String? = nil) -> ProcessEntry {
         ProcessEntry(pid: pid, parentPid: ppid, uid: uid,
                      name: name ?? path.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "pid \(pid)",
-                     path: path, interpreter: interpreter, workingDirectory: cwd, started: started ?? epoch,
+                     path: path, runs: interpreter.map { .script(interpreter: $0) } ?? .itsOwnCode, workingDirectory: cwd, started: started ?? epoch,
                      usage: ProcessUsage(memoryBytes: memory, cpuSeconds: cpu, memoryIsFootprint: uid == 501))
     }
 
@@ -317,8 +317,7 @@ final class ProcessSnapshotTests: XCTestCase {
         let named = ProcessEntry.name(path: tools, arguments: [tools, "-c", "payload"], command: "Python")
         let entries = [
             ProcessEntry(pid: 1, parentPid: 0, uid: 0, name: "launchd", path: "/sbin/launchd", started: Date()),
-            ProcessEntry(pid: 700, parentPid: 1, uid: 501, name: named.name, path: tools, interpreter: named.interpreter,
-                         runsUnnamedCode: named.runsUnnamedCode, started: Date()),
+            ProcessEntry(pid: 700, parentPid: 1, uid: 501, name: named.name, path: tools, runs: named.runs, started: Date()),
         ]
         let snapshot = ProcessSnapshot.build(entries: entries, previous: nil, signature: { _ in CodeSignature(signer: .apple) }, responsible: { _ in nil })
         let group = snapshot.group(id: "pid:700")
@@ -334,10 +333,8 @@ final class ProcessSnapshotTests: XCTestCase {
                                        signature: CodeSignature(signer: .apple, identifier: "com.apple.git"))
         let entries = [
             ProcessEntry(pid: 1, parentPid: 0, uid: 0, name: "launchd", path: "/sbin/launchd", started: Date()),
-            ProcessEntry(pid: 700, parentPid: 1, uid: 501, name: named.name, path: python, interpreter: named.interpreter,
-                         runsUnnamedCode: named.runsUnnamedCode, started: Date()),
-            ProcessEntry(pid: 701, parentPid: 1, uid: 501, name: status.name, path: git, interpreter: status.interpreter,
-                         runsUnnamedCode: status.runsUnnamedCode, started: Date()),
+            ProcessEntry(pid: 700, parentPid: 1, uid: 501, name: named.name, path: python, runs: named.runs, started: Date()),
+            ProcessEntry(pid: 701, parentPid: 1, uid: 501, name: status.name, path: git, runs: status.runs, started: Date()),
         ]
         let snapshot = ProcessSnapshot.build(entries: entries, previous: nil, signature: { _ in CodeSignature(signer: .apple) }, responsible: { $0 })
         XCTAssertNil(snapshot.item(pid: 700)?.app, "Xcode's Python runs the script, which is not Xcode's")
@@ -356,8 +353,7 @@ final class ProcessSnapshotTests: XCTestCase {
         let mail = "/System/Applications/Mail.app"
         let entries = [
             ProcessEntry(pid: 1, parentPid: 0, uid: 0, name: "launchd", path: "/sbin/launchd", started: Date()),
-            ProcessEntry(pid: 700, parentPid: 1, uid: 501, name: named.name, path: executable, interpreter: named.interpreter,
-                         runsUnnamedCode: named.runsUnnamedCode, started: Date()),
+            ProcessEntry(pid: 700, parentPid: 1, uid: 501, name: named.name, path: executable, runs: named.runs, started: Date()),
             ProcessEntry(pid: 701, parentPid: 1, uid: 501, name: "Mail", path: "\(mail)/Contents/MacOS/Mail", started: Date()),
         ]
         let opened: [Int32: String] = [700: service, 701: mail]
@@ -379,8 +375,8 @@ final class ProcessSnapshotTests: XCTestCase {
         let tool = ProcessEntry.name(path: "/bin/bash", arguments: ["/bin/bash", "/Applications/Tool.app/Contents/MacOS/tool"], command: "bash")
         let entries = [
             ProcessEntry(pid: 1, parentPid: 0, uid: 0, name: "launchd", path: "/sbin/launchd", started: Date()),
-            ProcessEntry(pid: 700, parentPid: 1, uid: 501, name: window.name, path: python, interpreter: window.interpreter, started: Date()),
-            ProcessEntry(pid: 701, parentPid: 1, uid: 501, name: tool.name, path: "/bin/bash", interpreter: tool.interpreter, started: Date()),
+            ProcessEntry(pid: 700, parentPid: 1, uid: 501, name: window.name, path: python, runs: window.runs, started: Date()),
+            ProcessEntry(pid: 701, parentPid: 1, uid: 501, name: tool.name, path: "/bin/bash", runs: tool.runs, started: Date()),
         ]
         let opened: [Int32: String] = [700: bundle, 701: "/Applications/Tool.app"]
         let snapshot = ProcessSnapshot.build(entries: entries, previous: nil, signature: { _ in CodeSignature(signer: .apple) },
@@ -392,7 +388,7 @@ final class ProcessSnapshotTests: XCTestCase {
     func testAnInterpretersTeamIsNamedAsTheInterpreters() {
         let node = "/opt/node/bin/node"
         let named = ProcessEntry.name(path: node, arguments: ["node", "/x/a.js"], command: "node")
-        let entries = [ProcessEntry(pid: 700, parentPid: 1, uid: 501, name: named.name, path: node, interpreter: named.interpreter, started: Date())]
+        let entries = [ProcessEntry(pid: 700, parentPid: 1, uid: 501, name: named.name, path: node, runs: named.runs, started: Date())]
         let snapshot = ProcessSnapshot.build(
             entries: entries, previous: nil,
             signature: { _ in CodeSignature(signer: .developerID(name: "Node"), teamIdentifier: "HX7739G8FX") }, responsible: { _ in nil })

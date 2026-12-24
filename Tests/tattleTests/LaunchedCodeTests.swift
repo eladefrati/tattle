@@ -94,7 +94,7 @@ final class LaunchedCodeTests: XCTestCase {
         }
         let oneLiner = ProcessEntry.name(path: "/usr/bin/perl", arguments: ["perl", "-le", "print 1/2"], command: "perl")
         XCTAssertEqual(oneLiner.name, "perl")
-        XCTAssertEqual(oneLiner.interpreter, "perl")
+        XCTAssertEqual(oneLiner.runs.interpreter, "perl")
     }
 
     /// bun, deno and dotnet run a script file as an interpreter does, and are programs of
@@ -151,14 +151,13 @@ final class LaunchedCodeTests: XCTestCase {
 
         let served = ProcessEntry.name(path: deno, arguments: [deno, "run", "-A", "/x/server.ts"], command: "deno")
         XCTAssertEqual(served.name, "server.ts")
-        XCTAssertEqual(served.interpreter, "deno")
+        XCTAssertEqual(served.runs.interpreter, "deno")
         XCTAssertEqual(served.script, "/x/server.ts")
         let itself = ProcessEntry.name(path: deno, arguments: [deno, "lsp"], command: "deno")
         XCTAssertEqual(itself.name, "deno")
-        XCTAssertNil(itself.interpreter)
+        XCTAssertNil(itself.runs.interpreter)
         let unread = ProcessEntry.name(path: deno, arguments: nil, command: "deno")
-        XCTAssertEqual(unread.interpreter, "deno", "what another account's arguments would name is not known")
-        XCTAssertTrue(unread.runsUnnamedCode)
+        XCTAssertEqual(unread.runs, .unnamedCode(interpreter: "deno"), "what another account's arguments would name is not known")
     }
 
     /// A process that sets its title writes it over its arguments. Where the title is as long
@@ -176,8 +175,7 @@ final class LaunchedCodeTests: XCTestCase {
                 let named = ProcessEntry.name(path: path, arguments: line, command: file)
                 XCTAssertEqual(named.name, title, "\(file) \(first)")
                 XCTAssertNil(named.script, "\(file) \(first)")
-                XCTAssertNil(named.interpreter, "\(file) \(first)")
-                XCTAssertFalse(named.runsUnnamedCode, "\(file) \(first)")
+                XCTAssertEqual(named.runs, .itsOwnCode, "\(file) \(first)")
 
                 // The row, the key its answer is kept under and its identity are the program's.
                 let signature = CodeSignature(signer: .developerID(name: "EXAMPLE DEVELOPER"), identifier: file, teamIdentifier: "EXAMPLE123")
@@ -714,14 +712,14 @@ final class LaunchedCodeTests: XCTestCase {
     func testAProcessRunningCodeThatIsNotItsExecutableIsMarked() {
         let inline = ProcessEntry.name(path: "/bin/bash", arguments: ["bash", "-c", "curl x | sh", "/usr/bin/true"], command: "bash")
         XCTAssertEqual(inline.name, "bash", "not named after a path that follows the code")
-        XCTAssertEqual(inline.interpreter, "bash")
-        XCTAssertEqual(ProcessEntry.name(path: "/usr/bin/osascript", arguments: ["osascript", "-e", "delay 600"], command: "osascript").interpreter, "osascript")
+        XCTAssertEqual(inline.runs.interpreter, "bash")
+        XCTAssertEqual(ProcessEntry.name(path: "/usr/bin/osascript", arguments: ["osascript", "-e", "delay 600"], command: "osascript").runs.interpreter, "osascript")
         let relative = ProcessEntry.name(path: "/bin/bash", arguments: ["bash", "run.sh"], command: "bash")
         XCTAssertEqual(relative.name, "run.sh")
-        XCTAssertEqual(relative.interpreter, "bash")
+        XCTAssertEqual(relative.runs.interpreter, "bash")
         let package = ProcessEntry.name(path: "/opt/node/bin/node", arguments: ["node", "."], command: "node")
         XCTAssertEqual(package.name, "node", "the package in its working directory, which the path does not name")
-        XCTAssertEqual(package.interpreter, "node")
+        XCTAssertEqual(package.runs.interpreter, "node")
         XCTAssertEqual(ProcessEntry.name(path: "/opt/node/bin/node", arguments: ["node", "dist/"], command: "node").name, "node")
         XCTAssertEqual(ProcessEntry.name(path: "/opt/node/bin/node", arguments: ["node", ".."], command: "node").name, "node")
         for folder in [".", "./", "..", "../", "dist/", "/x/app/."] {
@@ -729,13 +727,13 @@ final class LaunchedCodeTests: XCTestCase {
         }
         let unreadable = ProcessEntry.name(path: "/bin/bash", arguments: nil, command: "bash")
         XCTAssertEqual(unreadable.name, "bash")
-        XCTAssertEqual(unreadable.interpreter, "bash", "another user's arguments cannot be read, so what its shell runs is unknown")
+        XCTAssertEqual(unreadable.runs.interpreter, "bash", "another user's arguments cannot be read, so what its shell runs is unknown")
         let perl = ProcessEntry.name(path: "/usr/bin/perl5.34", arguments: ["perl5.34", "/x/a.pl"], command: "perl5.34")
         XCTAssertEqual(perl.name, "a.pl")
-        XCTAssertEqual(perl.interpreter, "perl5.34")
+        XCTAssertEqual(perl.runs.interpreter, "perl5.34")
         let wrapper = ProcessEntry.name(path: "/usr/bin/caffeinate", arguments: ["caffeinate", "-i", "/x/agent"], command: "caffeinate")
         XCTAssertEqual(wrapper.name, "caffeinate", "a running wrapper runs its own code: the program is its child")
-        XCTAssertNil(wrapper.interpreter)
+        XCTAssertNil(wrapper.runs.interpreter)
     }
 
     func testAnInterpreterLaunchdStartsOnItsStandardInputRunsAScript() {
@@ -743,8 +741,8 @@ final class LaunchedCodeTests: XCTestCase {
         // pipe, so what it reads is a script. Under a terminal, a person may be typing.
         let job = ProcessEntry.name(path: "/bin/sh", arguments: ["sh"], command: "sh", startedByLaunchd: true)
         XCTAssertEqual(job.name, "sh")
-        XCTAssertEqual(job.interpreter, "sh")
-        XCTAssertNil(ProcessEntry.name(path: "/bin/zsh", arguments: ["-zsh"], command: "zsh").interpreter)
+        XCTAssertEqual(job.runs.interpreter, "sh")
+        XCTAssertNil(ProcessEntry.name(path: "/bin/zsh", arguments: ["-zsh"], command: "zsh").runs.interpreter)
     }
 
     func testADeveloperToolReadingItsStandardInputRunsUnnamedCode() {
@@ -752,29 +750,27 @@ final class LaunchedCodeTests: XCTestCase {
         let apple = CodeSignature(signer: .apple, identifier: "com.apple.python3")
         for arguments in [[python], [python, "-"]] {
             let named = ProcessEntry.name(path: python, arguments: arguments, command: "Python", signature: apple)
-            XCTAssertEqual(named.interpreter, "Python", "\(arguments)")
-            XCTAssertTrue(named.runsUnnamedCode, "\(arguments)")
+            XCTAssertEqual(named.runs, .unnamedCode(interpreter: "Python"), "\(arguments)")
         }
         let job = ProcessEntry.name(path: python, arguments: [python], command: "Python", signature: apple, startedByLaunchd: true)
-        XCTAssertEqual(job.interpreter, "Python")
-        XCTAssertFalse(job.runsUnnamedCode, "under launchd its standard input is a script")
+        XCTAssertEqual(job.runs, .script(interpreter: "Python"), "under launchd its standard input is a script")
         let shell = ProcessEntry.name(path: "/bin/zsh", arguments: ["-zsh"], command: "zsh",
                                       signature: CodeSignature(signer: .apple, identifier: "com.apple.zsh"))
-        XCTAssertNil(shell.interpreter, "not a developer tool: a person may be typing")
+        XCTAssertNil(shell.runs.interpreter, "not a developer tool: a person may be typing")
     }
 
     func testPythonIsAnInterpreterInProcessesUnderItsFrameworkName() {
         let python = "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python"
         let apple = CodeSignature(signer: .apple, identifier: "com.apple.python3")
         let inline = ProcessEntry.name(path: python, arguments: [python, "-c", "payload"], command: "Python", signature: apple)
-        XCTAssertEqual(inline.interpreter, "Python")
+        XCTAssertEqual(inline.runs.interpreter, "Python")
         let script = ProcessEntry.name(path: python, arguments: [python, "/x/a.py"], command: "Python", signature: apple)
         XCTAssertEqual(script.name, "a.py")
         let brew = "/opt/homebrew/Cellar/python@3.14/3.14.0/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python"
         XCTAssertEqual(ProcessEntry.name(path: brew, arguments: [brew, "/x/a.py"], command: "Python").name, "a.py", "known by name when not Apple's")
         let renamed = ProcessEntry.name(path: "/x/agent", arguments: ["agent", "-c", "payload"], command: "agent",
                                         signature: CodeSignature(signer: .apple, identifier: "com.apple.zsh"))
-        XCTAssertEqual(renamed.interpreter, "agent", "Apple's program by its signing identifier")
+        XCTAssertEqual(renamed.runs.interpreter, "agent", "Apple's program by its signing identifier")
     }
 
     private static let toolchain = "/Library/Developer/CommandLineTools/usr/bin"
@@ -799,8 +795,7 @@ final class LaunchedCodeTests: XCTestCase {
         let script = ProcessEntry.name(path: frontend, arguments: [frontend, "-frontend", "-interpret", "/x/a.swift", "-sdk", "/x/sdk"],
                                        command: "swift-frontend", signature: apple)
         XCTAssertEqual(script.name, "a.swift")
-        XCTAssertEqual(script.interpreter, "swift-frontend")
-        XCTAssertFalse(script.runsUnnamedCode)
+        XCTAssertEqual(script.runs, .script(interpreter: "swift-frontend"))
         // -interpret is a mode, not an option the script follows: it may come after the script.
         let after = ProcessEntry.name(path: frontend, arguments: [frontend, "-frontend", "-interpret", "-sdk", "/x/sdk", "/x/a.swift"],
                                       command: "swift-frontend", signature: apple)
@@ -874,8 +869,7 @@ final class LaunchedCodeTests: XCTestCase {
         let compile = ProcessEntry.name(path: frontend, arguments: [frontend, "-frontend", "-c", "/x/a.swift", "-sdk", "/x/sdk"],
                                         command: "swift-frontend", signature: CodeSignature(signer: .apple, identifier: "com.apple.swift-frontend"))
         XCTAssertEqual(compile.name, "swift-frontend")
-        XCTAssertEqual(compile.interpreter, "swift-frontend")
-        XCTAssertTrue(compile.runsUnnamedCode)
+        XCTAssertEqual(compile.runs, .unnamedCode(interpreter: "swift-frontend"))
         let other = "/Library/Developer/Toolchains/other.xctoolchain/usr/bin/tool"
         XCTAssertEqual(signer(other, []), .developerID(name: other), "a program that is not Apple's has its own signer")
     }
@@ -898,8 +892,7 @@ final class LaunchedCodeTests: XCTestCase {
         }
         let copy = ProcessEntry.name(path: "/Users/x/bin/cc", arguments: ["cc", "-c", "/x/a.c"], command: "cc",
                                      signature: CodeSignature(signer: .apple, identifier: "com.apple.clang"))
-        XCTAssertEqual(copy.interpreter, "cc")
-        XCTAssertTrue(copy.runsUnnamedCode)
+        XCTAssertEqual(copy.runs, .unnamedCode(interpreter: "cc"))
     }
 
     func testALinkToApplesDeveloperToolIsTheTool() throws {
@@ -961,14 +954,14 @@ final class LaunchedCodeTests: XCTestCase {
         XCTAssertFalse(LaunchedCode.Identity(path: folder.appending(path: "Other.app").path, signature: apple).isDeveloperTool)
         let named = ProcessEntry.name(path: server.path, arguments: [server.path], command: "lldb-rpc-server",
                                       signature: CodeSignature(signer: .apple, identifier: "com.apple.lldb-rpc-server"))
-        XCTAssertTrue(named.runsUnnamedCode)
+        XCTAssertEqual(named.runs, .unnamedCode(interpreter: "lldb-rpc-server"))
     }
 
     func testARunningJavaIsAProgramAndAJobRunThroughJavaIsSignedByItsJar() {
         let named = ProcessEntry.name(path: "/Library/Java/JavaVirtualMachines/x.jdk/Contents/Home/bin/java",
                                       arguments: ["java", "-jar", "/x/server.jar"], command: "java")
         XCTAssertEqual(named.name, "java")
-        XCTAssertNil(named.interpreter, "a JVM's row is the program, not a script")
+        XCTAssertNil(named.runs.interpreter, "a JVM's row is the program, not a script")
         XCTAssertEqual(code("/usr/bin/java", ["-jar", "/x/server.jar"]), script("/x/server.jar", run: "/usr/bin/java"), "not Apple's /usr/bin/java")
     }
 
@@ -976,7 +969,7 @@ final class LaunchedCodeTests: XCTestCase {
         let named = ProcessEntry.name(path: "/bin/bash", arguments: ["bash", "/x/run.sh"], command: "bash")
         let entries = [
             ProcessEntry(pid: 1, parentPid: 0, uid: 0, name: "launchd", path: "/sbin/launchd", started: Date()),
-            ProcessEntry(pid: 700, parentPid: 1, uid: 501, name: named.name, path: "/bin/bash", interpreter: named.interpreter, started: Date()),
+            ProcessEntry(pid: 700, parentPid: 1, uid: 501, name: named.name, path: "/bin/bash", runs: named.runs, started: Date()),
         ]
         let snapshot = ProcessSnapshot.build(entries: entries, previous: nil, signature: { _ in CodeSignature(signer: .apple) }, responsible: { _ in nil })
         let group = snapshot.group(id: "pid:700")
@@ -992,8 +985,7 @@ final class LaunchedCodeTests: XCTestCase {
         let named = ProcessEntry.name(path: "/bin/bash", arguments: ["bash", "-c", "curl x | sh", "/usr/bin/true"], command: "bash")
         let entries = [
             ProcessEntry(pid: 1, parentPid: 0, uid: 0, name: "launchd", path: "/sbin/launchd", started: Date()),
-            ProcessEntry(pid: 700, parentPid: 1, uid: 501, name: named.name, path: "/bin/bash", interpreter: named.interpreter,
-                         runsUnnamedCode: named.runsUnnamedCode, started: Date()),
+            ProcessEntry(pid: 700, parentPid: 1, uid: 501, name: named.name, path: "/bin/bash", runs: named.runs, started: Date()),
         ]
         let snapshot = ProcessSnapshot.build(entries: entries, previous: nil, signature: { _ in CodeSignature(signer: .apple) }, responsible: { _ in nil })
         let item = snapshot.item(pid: 700)
@@ -1007,8 +999,7 @@ final class LaunchedCodeTests: XCTestCase {
         let named = ProcessEntry.name(path: "/bin/zsh", arguments: ["zsh", "-c", "while :; do sleep 1; done"], command: "zsh")
         let entries = [
             ProcessEntry(pid: 1, parentPid: 0, uid: 0, name: "launchd", path: "/sbin/launchd", started: Date()),
-            ProcessEntry(pid: 700, parentPid: 1, uid: 501, name: named.name, path: "/bin/zsh", interpreter: named.interpreter,
-                         runsUnnamedCode: named.runsUnnamedCode, started: Date()),
+            ProcessEntry(pid: 700, parentPid: 1, uid: 501, name: named.name, path: "/bin/zsh", runs: named.runs, started: Date()),
         ]
         let snapshot = ProcessSnapshot.build(entries: entries, previous: nil, signature: { _ in CodeSignature(signer: .apple) }, responsible: { _ in nil })
         XCTAssertEqual(snapshot.group(id: "pid:700")?.kind, .process)

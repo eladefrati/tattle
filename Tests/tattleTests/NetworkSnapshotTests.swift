@@ -1251,8 +1251,7 @@ final class NetworkSnapshotTests: XCTestCase {
     /// A process as Network lists it: named without its signature.
     private func listed(_ pid: Int32, _ parent: Int32, _ path: String, _ arguments: [String]) -> ProcessEntry {
         let named = ProcessEntry.name(path: path, arguments: arguments, command: "", startedByLaunchd: parent == 1)
-        return ProcessEntry(pid: pid, parentPid: parent, uid: 501, name: named.name, path: path, interpreter: named.interpreter,
-                            runsUnnamedCode: named.runsUnnamedCode, arguments: arguments, started: t0)
+        return ProcessEntry(pid: pid, parentPid: parent, uid: 501, name: named.name, path: path, runs: named.runs, arguments: arguments, started: t0)
     }
 
     private func facts(_ owner: ConnectionOwner) -> [String: String] {
