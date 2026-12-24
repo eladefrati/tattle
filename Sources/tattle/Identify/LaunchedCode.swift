@@ -91,7 +91,8 @@ enum LaunchedCode: Equatable, Sendable {
     }
 
     /// What a running process runs: its executable's code, unless the executable is an
-    /// interpreter, a runtime given a script, or one of Apple's developer tools. A wrapper has
+    /// interpreter, a runtime given a script, Vim given Vim script, or one of Apple's
+    /// developer tools. A wrapper has
     /// by then replaced itself with the program or started it as a process of its own.
     /// `arguments` follow argv[0], nil when they cannot be read. `startedAs` is argv[0] where
     /// the line is a running process's own, which the process can have written over.
@@ -106,6 +107,8 @@ enum LaunchedCode: Equatable, Sendable {
         } else if let grammar = grammar(of: identity.name, in: runtimes) {
             if isTitle(startedAs, of: executable) { return .program(executable) }
             return hosted(by: executable, arguments: arguments, grammar)
+        } else if identity.name.lowercased() == "vim" {
+            return edited(by: executable, arguments: arguments, startedAs: startedAs)
         }
         return identity.isDeveloperTool ? .unnamed(interpreter: name) : .program(executable)
     }
@@ -478,6 +481,71 @@ enum LaunchedCode: Equatable, Sendable {
         return path.isEmpty || isFolder ? .unnamed(interpreter: interpreter) : .script(path: path, interpreter: interpreter)
     }
 
+    // MARK: - Vim
+
+    /// What Vim runs: its own code, as an editor of the files it is given, unless its line
+    /// names or holds Vim script: a file it sources (`-S`) or takes keystrokes from (`-s`),
+    /// commands (`-c`, `--cmd`, `+command`), or, in Ex mode, the commands on its standard
+    /// input. `startedAs` is the name it was started under, which chooses the mode (`ex`).
+    ///
+    /// Options from its manual page. Letters group ("-nS"), and one that takes a value takes
+    /// the next word, but for the few that take it in the same word.
+    private static func edited(by executable: String, arguments: [String]?, startedAs: String?) -> LaunchedCode {
+        let name = (executable as NSString).lastPathComponent
+        // What another account's editor was given is not known: it reads as the editor.
+        guard let arguments else { return .program(executable) }
+        var isExMode = ["ex", "exim"].contains(((startedAs ?? executable) as NSString).lastPathComponent.lowercased())
+        var index = 0
+        func next() -> String? {
+            guard index < arguments.count else { return nil }
+            index += 1
+            return arguments[index - 1]
+        }
+        // Without a file, `-S` sources Session.vim in the working directory.
+        func file() -> LaunchedCode { next().map { scriptFile($0, interpreter: name) } ?? .unnamed(interpreter: name) }
+        while let word = next(), word != "--" {
+            if word.hasPrefix("+") {
+                // "+", "+12" and "+/word" place the cursor; any other is a command.
+                let command = word.dropFirst()
+                if !command.allSatisfy(\.isNumber), !command.hasPrefix("/") { return .inline(interpreter: name) }
+            } else if word.hasPrefix("--") {
+                if word == "--cmd" { return .inline(interpreter: name) }
+                // What follows these goes to another Vim, a server.
+                if word.hasPrefix("--remote") { return .program(executable) }
+                if vimLongValues.contains(word) { _ = next() }
+            } else if word.hasPrefix("-"), word.count > 1 {
+                var letters = word.dropFirst()
+                while let letter = letters.popFirst() {
+                    switch letter {
+                    case "c": return .inline(interpreter: name)
+                    case "S": return file()
+                    // In Ex mode `-s` is silence; elsewhere it names a file of keystrokes.
+                    case "s" where !isExMode: return file()
+                    case "e", "E": isExMode = true
+                    case "v": isExMode = false
+                    case "i", "T", "u", "U", "W": _ = next()
+                    case "t", "q":
+                        if letters.isEmpty { _ = next() }
+                        letters.removeAll()
+                    case "w":
+                        if letters.first?.isNumber != true { _ = next() }
+                        letters.removeAll()
+                    // "-o2", "-V9file", "-nb:host".
+                    case "o", "O", "p", "V": letters.removeAll()
+                    case "n" where letters.first == "b": letters.removeAll()
+                    default: break
+                    }
+                }
+            }
+        }
+        return isExMode ? .standardInput(interpreter: name) : .program(executable)
+    }
+
+    /// Vim's long options that take a value, in the next word.
+    private static let vimLongValues: Set<String> = [
+        "--startuptime", "--log", "--servername", "--socketid", "--windowid", "--gui-dialog-file", "--clientserver", "--role",
+    ]
+
     // MARK: - Swift
 
     /// Apple's Swift tools, by signing identifier, and the stubs `/usr/bin/swift` and `swiftc`.
@@ -690,6 +758,8 @@ enum LaunchedCode: Equatable, Sendable {
             "-C": .value, "--conditions": .value, "--input-type": .value, "--title": .value, "--env-file": .value,
         ], grouped: false),
         "osascript": Grammar(options: ["-e": .code, "-l": .value, "-s": .value]),
+        // Options from `jsc --help`. One of its VM's holds its value ("--useJIT=false").
+        "jsc": Grammar(options: ["-e": .code, "-f": .file, "-p": .value, "--strict-file": .file, "--module-file": .file], grouped: false),
         "tclsh": Grammar(options: ["-encoding": .value], grouped: false),
         "wish": Grammar(options: [
             "-encoding": .value, "-colormap": .value, "-display": .value, "-geometry": .value,

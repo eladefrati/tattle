@@ -745,6 +745,28 @@ final class LaunchedCodeTests: XCTestCase {
         XCTAssertNil(ProcessEntry.name(path: "/bin/zsh", arguments: ["-zsh"], command: "zsh").runs.interpreter)
     }
 
+    /// Whoever starts it, an interpreter with no script reads its standard input, and when
+    /// that is known to be no terminal no person is typing: a pipe into bash under cron.
+    func testAnInterpreterReadingAStandardInputThatIsNoTerminalRunsAScript() {
+        func named(_ path: String, _ line: [String], terminal: Bool?, signature: CodeSignature? = nil) -> ProcessEntry.Runs {
+            ProcessEntry.name(path: path, arguments: line, command: "", signature: signature, standardInputIsTerminal: terminal).runs
+        }
+        let jsc = "/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc"
+        for (path, line) in [("/bin/bash", ["bash"]), ("/bin/sh", ["sh", "-s", "x"]), ("/usr/bin/python3", ["python3", "-"]), (jsc, ["jsc"]),
+                             ("/usr/bin/vim", ["vim", "-es"]), ("/usr/bin/vim", ["ex", "-s"])] {
+            let interpreter = URL(fileURLWithPath: path).lastPathComponent
+            XCTAssertEqual(named(path, line, terminal: false), .script(interpreter: interpreter), "\(line)")
+            XCTAssertEqual(named(path, line, terminal: true), .itsOwnCode, "a person may be typing: \(line)")
+            XCTAssertEqual(named(path, line, terminal: nil), .itsOwnCode, "not known: \(line)")
+        }
+        XCTAssertEqual(named("/bin/bash", ["bash", "-c", "true"], terminal: true), .unnamedCode(interpreter: "bash"), "the line holds the code")
+        XCTAssertEqual(named("/usr/bin/vim", ["vim", "/x/notes.txt"], terminal: false), .itsOwnCode, "the editor reads no commands there")
+        XCTAssertEqual(named("/bin/sleep", ["sleep", "5"], terminal: false), .itsOwnCode)
+        let python = "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python"
+        let apple = CodeSignature(signer: .apple, identifier: "com.apple.python3")
+        XCTAssertEqual(named(python, [python], terminal: false, signature: apple), .unnamedCode(interpreter: "Python"), "a developer tool, as before")
+    }
+
     func testADeveloperToolReadingItsStandardInputRunsUnnamedCode() {
         let python = "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python"
         let apple = CodeSignature(signer: .apple, identifier: "com.apple.python3")
@@ -757,6 +779,70 @@ final class LaunchedCodeTests: XCTestCase {
         let shell = ProcessEntry.name(path: "/bin/zsh", arguments: ["-zsh"], command: "zsh",
                                       signature: CodeSignature(signer: .apple, identifier: "com.apple.zsh"))
         XCTAssertNil(shell.runs.interpreter, "not a developer tool: a person may be typing")
+    }
+
+    /// Apple's JavaScript shell runs the JavaScript it is given, as node does: none of it is
+    /// Apple's, whoever signed the shell.
+    func testApplesJavaScriptShellRunsTheCodeItIsGiven() {
+        let jsc = "/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc"
+        let apple = CodeSignature(signer: .apple, identifier: "com.apple.jsc")
+        func named(_ arguments: [String]) -> (name: String, runs: ProcessEntry.Runs, script: String?, program: String?) {
+            ProcessEntry.name(path: jsc, arguments: [jsc] + arguments, command: "jsc", signature: apple)
+        }
+        XCTAssertEqual(named(["-e", "print(1)", "/bin/ls"]).runs, .unnamedCode(interpreter: "jsc"))
+        let files = [
+            ["/x/job.js"], ["-f", "/x/job.js"], ["--module-file=/x/job.js"], ["--strict-file=/x/job.js", "/bin/ls"], ["-p", "/x/profile", "/x/job.js"],
+            ["--useJIT=false", "/x/job.js"], ["-m", "/x/job.js", "--", "/bin/ls"],
+        ]
+        for arguments in files {
+            let script = named(arguments)
+            XCTAssertEqual(script.name, "job.js", "\(arguments)")
+            XCTAssertEqual(script.runs, .script(interpreter: "jsc"), "\(arguments)")
+            XCTAssertEqual(script.script, "/x/job.js", "\(arguments)")
+        }
+        XCTAssertEqual(named([]).runs, .itsOwnCode, "on its own it reads what is typed")
+        XCTAssertEqual(signer(jsc, ["/x/job.js"], apple: [jsc]), .script, "a launch item")
+        XCTAssertEqual(signer(jsc, ["-e", "print(1)"], apple: [jsc]), .unnamed)
+    }
+
+    /// Vim is an editor, and runs its own code on the files it is given. The Vim script its
+    /// line names or holds is not Apple's: a file it sources or takes keystrokes from, or
+    /// commands in the line.
+    func testVimRunsTheVimScriptItIsGiven() {
+        let vim = "/usr/bin/vim"
+        let apple = CodeSignature(signer: .apple, identifier: "com.apple.vim")
+        func named(_ line: [String]?) -> (name: String, runs: ProcessEntry.Runs, script: String?, program: String?) {
+            ProcessEntry.name(path: vim, arguments: line, command: "vim", signature: apple)
+        }
+        let scripts = [
+            ["vim", "-S", "/x/setup.vim"], ["vi", "-S", "/x/setup.vim", "/x/notes.txt"], ["vim", "-nS", "/x/setup.vim"],
+            ["vim", "-u", "NONE", "-S", "/x/setup.vim"], ["vim", "-s", "/x/setup.vim"], ["ex", "-S", "/x/setup.vim"],
+            ["view", "-i", "-S", "-S", "/x/setup.vim"], ["vim", "-V9/x/log", "-o2", "-S", "/x/setup.vim"],
+        ]
+        for line in scripts {
+            let script = named(line)
+            XCTAssertEqual(script.name, "setup.vim", "\(line)")
+            XCTAssertEqual(script.runs, .script(interpreter: "vim"), "\(line)")
+            XCTAssertEqual(script.script, "/x/setup.vim", "\(line)")
+        }
+        let commands = [
+            ["vim", "-c", "source /x/setup.vim"], ["vim", "--cmd", "source /x/setup.vim", "/x/notes.txt"], ["vim", "+source /x/setup.vim", "/x/notes.txt"],
+            ["vim", "-S"], ["vim", "-Nc", "!sh"], ["vim", "/x/notes.txt", "-c", "!sh"],
+        ]
+        for line in commands { XCTAssertEqual(named(line).runs, .unnamedCode(interpreter: "vim"), "\(line)") }
+        let edits = [
+            ["vim"], ["vim", "/x/notes.txt"], ["vim", "+12", "/x/notes.txt"], ["vim", "+", "/x/notes.txt"], ["vim", "+/word", "/x/notes.txt"],
+            ["vimdiff", "/x/a", "/x/b"], ["vim", "-R", "--", "-S"], ["vim", "-"], ["vim", "-t", "-S"], ["vim", "-u", "/x/vimrc", "/x/notes.txt"],
+            ["vim", "--servername", "X", "--remote-send", ":source /x/setup.vim<CR>"], ["vim", "-es"], ["ex", "-s", "/x/notes.txt"],
+        ]
+        for line in edits {
+            XCTAssertEqual(named(line).runs, .itsOwnCode, "\(line)")
+            XCTAssertEqual(named(line).name, line[0], "\(line)")
+        }
+        XCTAssertEqual(named(nil).runs, .itsOwnCode, "another account's editor")
+        XCTAssertEqual(signer(vim, ["-S", "/x/setup.vim"], apple: [vim]), .script, "a launch item")
+        XCTAssertEqual(signer(vim, ["-c", "!sh"], apple: [vim]), .unnamed)
+        XCTAssertEqual(signer(vim, ["/x/notes.txt"], apple: [vim]), .launchItem(applesProgram: "vim"))
     }
 
     func testPythonIsAnInterpreterInProcessesUnderItsFrameworkName() {

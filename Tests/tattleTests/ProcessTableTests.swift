@@ -56,6 +56,43 @@ final class ProcessTableTests: XCTestCase {
         XCTAssertEqual(launchd.name, "launchd")
     }
 
+    /// A shell with no script and no terminal reads its commands from whatever its standard
+    /// input is, as "curl … | bash" does under cron: a script, and not Apple's code.
+    func testAShellReadingAPipeRunsAScript() throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        let input = Pipe()
+        process.standardInput = input
+        try process.run()
+        defer {
+            try? input.fileHandleForWriting.close()
+            process.terminate()
+        }
+        let apple = CodeSignature(signer: .apple, identifier: "com.apple.bash")
+        let entries = try ProcessTable.list(signature: { $0 == "/bin/bash" ? apple : nil })
+        let entry = try XCTUnwrap(entries.first { $0.pid == process.processIdentifier })
+        XCTAssertEqual(entry.name, "bash")
+        XCTAssertEqual(entry.standardInputIsTerminal, false)
+        XCTAssertEqual(entry.runs, .script(interpreter: "bash"))
+        XCTAssertEqual(entry.codeSignature(executable: apple)?.summary, "script, not signed")
+        XCTAssertNil(entry.identity(executable: apple))
+        XCTAssertEqual(entry.named(signature: apple).runs, .script(interpreter: "bash"), "named again, as Network and Ports do")
+
+        // On a terminal a person may be typing: the shell reads as itself.
+        var (terminal, device) = (Int32(0), Int32(0))
+        try XCTSkipUnless(openpty(&terminal, &device, nil, nil, nil) == 0, "no terminal to open")
+        defer { close(terminal) }
+        let typed = Process()
+        typed.executableURL = URL(fileURLWithPath: "/bin/bash")
+        typed.standardInput = FileHandle(fileDescriptor: device, closeOnDealloc: true)
+        try typed.run()
+        defer { typed.terminate() }
+        let shell = try XCTUnwrap(try ProcessTable.list(signature: { _ in apple }).first { $0.pid == typed.processIdentifier })
+        XCTAssertEqual(shell.standardInputIsTerminal, true)
+        XCTAssertEqual(shell.runs, .itsOwnCode)
+        XCTAssertNil(try ProcessTable.list(signature: { _ in nil }).first { $0.pid == 1 }?.standardInputIsTerminal, "another user's is not known")
+    }
+
     func testNaming() {
         XCTAssertEqual(ProcessEntry.name(path: "/usr/bin/python3", arguments: ["python3", "-u", "/bin/ls"], command: "python3").name, "ls")
         XCTAssertEqual(ProcessEntry.name(path: "/opt/homebrew/bin/python3.14", arguments: ["python3.14", "/bin/ls"], command: "python3.14").runs.interpreter, "python3.14")

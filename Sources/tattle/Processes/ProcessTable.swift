@@ -25,6 +25,9 @@ struct ProcessEntry: Equatable, Sendable, Identifiable {
     var script: String?
     /// Command-line arguments, readable for the user's own processes only.
     var arguments: [String]?
+    /// Whether the standard input is a terminal, where a person may be typing; nil when it
+    /// cannot be read, as for another user's process.
+    var standardInputIsTerminal: Bool?
     /// Working directory, readable for the user's own processes only.
     var workingDirectory: String?
     var started: Date
@@ -65,14 +68,16 @@ struct ProcessEntry: Equatable, Sendable, Identifiable {
     /// runs (`LaunchedCode.running`, which knows Apple's programs by `signature`). An
     /// interpreter running a script file is named after the file, or after the npm package
     /// the file belongs to; running other code or a folder, it is still marked as the
-    /// interpreter, and so is one launchd started reading its standard input, which is then
-    /// a file or a pipe, not a person at a terminal. Otherwise the name the process was
+    /// interpreter, and so is one reading its standard input when that is a file or a pipe,
+    /// not a person at a terminal: any that launchd started, and one whose standard input is
+    /// known to be no terminal (`standardInputIsTerminal`). Otherwise the name the process was
     /// started under wins over the executable's file name, unless it is a home folder ("~" or
     /// "~user") or a relative path ending in "." or "..": a multi-call binary at a
     /// version-numbered path is "claude" or "ugrep", a login shell "-zsh" is zsh, and a node
     /// process that set its title keeps it.
     static func name(
-        path: String?, arguments: [String]?, command: String, signature: CodeSignature? = nil, startedByLaunchd: Bool = false
+        path: String?, arguments: [String]?, command: String, signature: CodeSignature? = nil, startedByLaunchd: Bool = false,
+        standardInputIsTerminal: Bool? = nil
     ) -> (name: String, runs: Runs, script: String?, program: String?) {
         let executable = path.map { ($0 as NSString).lastPathComponent }
         var runs = Runs.itsOwnCode
@@ -84,6 +89,7 @@ struct ProcessEntry: Equatable, Sendable, Identifiable {
             case .inline(let name, _), .unnamed(let name): runs = .unnamedCode(interpreter: name)
             case .standardInput(let name) where startedByLaunchd: runs = .script(interpreter: name)
             case .standardInput(let name) where identity.isDeveloperTool: runs = .unnamedCode(interpreter: name)
+            case .standardInput(let name) where standardInputIsTerminal == false: runs = .script(interpreter: name)
             case .program, .standardInput, .undetermined: break
             }
         }
@@ -121,7 +127,8 @@ struct ProcessEntry: Equatable, Sendable, Identifiable {
     /// copy of Apple's interpreter or one of Apple's developer tools is known only by that.
     func named(signature: CodeSignature?) -> ProcessEntry {
         guard let path else { return self }
-        let named = Self.name(path: path, arguments: arguments, command: name, signature: signature, startedByLaunchd: parentPid == 1)
+        let named = Self.name(path: path, arguments: arguments, command: name, signature: signature, startedByLaunchd: parentPid == 1,
+                              standardInputIsTerminal: standardInputIsTerminal)
         var entry = self
         (entry.name, entry.runs, entry.script, entry.program) = named
         return entry
@@ -351,14 +358,28 @@ enum ProcessTable {
         let own = pid > 0 && info.kp_eproc.e_ucred.cr_uid == getuid()
         let arguments = own ? self.arguments(pid: pid, scratch: &scratch) : nil
         let file = path.flatMap { reading(pid, $0) }
+        let standardInputIsTerminal = own ? self.standardInputIsTerminal(pid: pid) : nil
         let named = ProcessEntry.name(
             path: path, arguments: arguments, command: command, signature: file?.signature,
-            startedByLaunchd: info.kp_eproc.e_ppid == 1)
+            startedByLaunchd: info.kp_eproc.e_ppid == 1, standardInputIsTerminal: standardInputIsTerminal)
         return ProcessEntry(
             pid: pid, parentPid: info.kp_eproc.e_ppid, uid: info.kp_eproc.e_ucred.cr_uid,
             name: named.name, path: path, program: named.program, runs: named.runs, script: named.script, arguments: arguments,
-            workingDirectory: own ? workingDirectory(pid: pid) : nil,
+            standardInputIsTerminal: standardInputIsTerminal, workingDirectory: own ? workingDirectory(pid: pid) : nil,
             started: started(of: info), fileSignature: file?.signature, differsFromFile: file?.differsFromFile ?? false)
+    }
+
+    /// Whether the process's standard input is a terminal: a character device under a
+    /// terminal's name (`/dev/ttys003`) or the console. False for any other file, and for a
+    /// pipe, a socket or none, which PROC_PIDFDVNODEPATHINFO refuses alike. Nil when the
+    /// process cannot be asked: it answers only for the user's own processes.
+    static func standardInputIsTerminal(pid: Int32) -> Bool? {
+        var info = vnode_fdinfowithpath()
+        let size = Int32(MemoryLayout<vnode_fdinfowithpath>.size)
+        guard proc_pidfdinfo(pid, STDIN_FILENO, PROC_PIDFDVNODEPATHINFO, &info, size) == size else { return errno == EBADF ? false : nil }
+        guard info.pvip.vip_vi.vi_stat.vst_mode & S_IFMT == S_IFCHR else { return false }
+        let path = withUnsafeBytes(of: info.pvip.vip_path) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        return path.hasPrefix("/dev/tty") || path == "/dev/console"
     }
 
     /// The current directory, through PROC_PIDVNODEPATHINFO, which answers only for the
