@@ -262,7 +262,12 @@ Preconditions:
   flags. Put another command's text in the row with the app quit, and relaunch: the row
   keeps it and the picker reads `Custom`. Setting the field's `AXValue` returns success but does
   not reach SwiftUI's binding, so the row is what to write. The footnote says `The command must
-  work from a login shell`.
+  work from a login shell`. Under the heading `Last prompt sent` the window holds `Nothing has
+  been sent.` until the launch's first `Explain`, then the last prompt whole, as one static
+  text that equals the file the provider recorded. It is below the part of the form shown
+  when the window opens: the page button of the window's own scroll bar, the last
+  `AXIncrementPage` in the tree, brings it into view for a capture; `AXScrollToVisible` on the
+  heading returns success and moves nothing.
 
 ## Gotchas
 
@@ -294,7 +299,8 @@ Preconditions:
   to 2 s, and a 9-minute wait on 2026-10-27 never caught one: that case rests on the
   unit test.
 - Startup reads its items once; going back to the tab does not read them again. Press
-  `Refresh` after changing a plist.
+  `Refresh` after changing a plist, once the list is in: until the tab's first reading lands
+  there is no button ([startup](./startup.md), Gotchas).
 - A closed connection stays in its row as `closing` for about 30 s after its listener has
   gone (33 s measured), and the row counts it until then.
 - A refused command cannot be driven in the app: both private calls work on every macOS here.
@@ -309,6 +315,12 @@ Preconditions:
   and the detail waits for the reply. Nothing is read just by opening a detail with no answer
   kept for that file. Seen 2026-11-08 on the test Mac, run `2026-11-08T123311`; `tccutil reset
   SystemPolicyDocumentsFolder <bundle id>` puts it back.
+  A copy with Full Disk Access is not asked, so declining the prompt cannot be driven on
+  it: on the development Mac, run `2026-12-23T202252`, `Explain` on `/bin/sh
+  ~/Documents/<a folder>/job.sh` showed the answer within a second with `Confirm`, stored it
+  as `script:<path>:sha256:<hash>`, and macOS's log had the copy's request granted as
+  `kTCCServiceSystemPolicyAllFiles`. Declining rests on
+  `testAFileThatCannotBeReadKeepsNoAnswer`.
 - Proven 2026-10-27, run `2026-10-27T105938` (release build): shipped rule, Apple gate,
   ask and redaction.
 - Shipped rule proven again 2026-11-07 on the test Mac (macOS 26.7.1, where Apple's binaries are
@@ -461,3 +473,26 @@ Preconditions:
     command in the field and in the stored row; `Custom` after it left the picker on `Custom`
     and the command as it was; the same after `Claude Code`. The picker's menu opens to the
     accessibility API only while the copy is the active app.
+- Proven 2026-12-23 on the development Mac, dev copy at the commit titled `docs(broker): say
+  how long a caller waits behind interrupted checks, and that behind three it times out`, run
+  `2026-12-23T202252`, with a provider of the run's own that records each prompt as the fake
+  provider does and answers with the risk and confidence a file beside it names.
+  - Settings' last prompt: after `Explain` on a `connect named` connection, the text under
+    `Last prompt sent` equalled the recorded `prompt-0.txt`, all 2,695 characters, and after
+    two more prompts it equalled the last, `prompt-2.txt` (`l28-settings.ax.txt`,
+    `l28-settings-last-prompt.png`). In the launch before, with no provider saved, it read
+    `Nothing has been sent.`
+  - An answer that was not kept, at medium risk and medium confidence: a launch agent running
+    `/bin/sh -c "while :; do sleep 5; done"`, row `sh, 2 processes · bash, unnamed code`.
+    `Should I care` opened `Worth a look.`, the row had `Ask again` alone and nothing was
+    stored. The provenance did not fit beside `Ask again`: it stood on two lines, `Model
+    answer, unconfirmed · risk medium ·` and `confidence medium`, 237 points wide
+    (`l133-answer-white.png`).
+  - The Claude Code preset's request, read through a relay on this Mac that kept each body and
+    answered 400: CLI 2.1.357, the preset's command with `{schema}` filled in as the app
+    fills it, a recorded prompt on standard input. Every request's `system` held two blocks, a
+    billing line and `You are a Claude agent, built on Anthropic's Claude Agent SDK.`, and none
+    of Claude Code's own prompt. Each request also carried a message with the role `system`
+    naming the folder the command ran in (in the app, the `tattle-explain-<id>` folder), the
+    platform, the shell, the OS version, the model and the date, and before the prompt a
+    reminder holding the account's email address (`l298-system-prompt.txt`).

@@ -186,6 +186,15 @@ Preconditions:
   it back. Afterwards `launchctl bootout` it and delete the plist.
 - **A daemon's controls.** Under `Daemons`, a third party's (AlDente's helper on the test Mac): `Loading
   or unloading a daemon needs root`.
+- **A login item that is off.** With Full Disk Access. A helper, or an agent its app
+  registered, whose record has the allowed bit and not the enabled one reads `off`, and `Why
+  it is probably here` in its detail opens `Its app has not turned it on, so it does not
+  run.`; one with the enabled bit and not the allowed one reads `off` too, and opens `It is
+  switched off in System Settings, so it does not run.` The bits are the record's
+  `disposition` (1 enabled, 2 allowed) in the newest `BackgroundItems-v*.btm` in
+  `/private/var/db/com.apple.backgroundtaskmanagement/`, a keyed archive a terminal with Full
+  Disk Access can read. The rows are under `Allowed in the background`: `$V ax scroll down`
+  until the row is in `$V ax text`, then press it.
 - **Full Disk Access.** If `startup-list.txt` has `Login items need Full Disk Access`, the
   `Open at login` and background groups are missing: record that precondition as unmet.
 
@@ -193,6 +202,11 @@ Preconditions:
 
 - `Load` and `Unload` only on an agent the run created and removes again (SKILL.md, Stop and
   ask).
+- `Refresh` is the round arrow at the end of the list. `$V ax press Refresh` reaches it
+  wherever the list is scrolled, once the list is in: while the tab's first reading of a
+  launch runs there is no list and no button, and the press fails with `nothing pressable
+  labelled "Refresh"`. `$V ax wait "system jobs" 30` first. The button is disabled while a
+  reading runs.
 - The dev copy has its own Full Disk Access grant, separate from the release app's;
   granted on the development Mac 2026-10-25 (run `2026-10-25T223546` listed the login items). On
   any other Mac (the test Mac) it has none until granted there. On 2026-12-23 it was found
@@ -338,3 +352,23 @@ Preconditions:
   path that has since become a link to the row's plist
   (`testLaunchdsPathIsComparedAsReportedAndTheRowsResolved`); a label whose line break makes
   a second `path` line (`testAJobsPathIsItsOneFirstLevelPathLine`).
+- A login item that is off, and `Refresh`, proven 2026-12-23 on the development Mac with Full
+  Disk Access, dev copy at the commit titled `docs(broker): say how long a caller waits
+  behind interrupted checks, and that behind three it times out`, runs `2026-12-23T201102`
+  and `2026-12-23T202252`.
+  - `SpotifyLauncher, at login, by its app · off · Spotify`, an agent its app registered whose
+    record has the allowed bit alone: `Its app has not turned it on, so it does not run. It
+    belongs to Spotify.`, `State off`, with `Explain` and `Login Items Settings`
+    (`startup-allowed-only-item`). `StartUpHelper, at login · off · Spotify`, a helper whose
+    record has the enabled bit alone: `It is switched off in System Settings, so it does not
+    run.` (`startup-not-allowed-item`). The two background refresh records on the Mac have
+    the enabled bit alone and read `in the background · off`. The Mac holds no record of a
+    daemon an app registered, and none of an extension, a Spotlight importer or a Dock tile
+    plug-in with a bit clear, so how those read is still unseen.
+  - `Refresh`, with the list in: pressed with the list at its top, where the button is about
+    2,700 points below the panel's lower edge, and again scrolled to its end. Each time the
+    button read disabled within about 0.1 s of the press and enabled again 0.06 to 0.07 s
+    later (`refresh-watch-1.txt`, `refresh-watch-2.txt`). Straight after the tab was first
+    chosen in a launch, two presses failed with `nothing pressable labelled "Refresh"`; the
+    button was there about 3 s after the tab was chosen, and the press then went through
+    (`refresh-watch-first-open.txt`).

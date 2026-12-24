@@ -43,6 +43,21 @@ Preconditions:
   (`Herdr Core` on the development Mac), as `example.com, <address>:80 · TCP · connected · nc`.
 - **Ports on reopening.** `$V tab Ports`, `$V ax close`, `nc -l 49917 &`, wait 7 s, `$V ax open`,
   `$V ax wait 49917 4`. Kill that `nc` by its pid afterwards.
+- **How it looks over a window.** `$V save` shoots the panel's window alone, which shows
+  nothing of what lies behind the glass. For the panel as it is on screen, capture its
+  rectangle (`$V ax frame`) with `screencapture -x -R<x>,<y>,<w>,<h>`, over a window of the
+  run's own placed behind it: one at window level 100 stays under the panel, which is at 101,
+  and over every app's windows.
+- **Tooltips and the pointer.** A tooltip opens only while the copy is the active app, and an
+  accessibility press on the menu bar item opens the panel with the terminal still active:
+  set the app's `AXFrontmost` attribute first. Move the pointer with real mouse-moved events
+  to the middle of the element's accessibility frame, rest a second, and capture the
+  rectangle with `-C` for the pointer. The gear's tooltip reads `Settings`; a group title's,
+  in Ports and Startup, is the group's sentence; a row under the pointer is lit and shows its
+  arrow.
+- **Light.** Settings, `Appearance`, `Light` (a segment in the Settings window, pressed as in
+  [explain](./explain.md)'s Settings recipe) changes the panel at once; put `System` back
+  after.
 - **Work stops.** Close the panel on Processes, on Ports and on Network, at the tab's root and
   with a detail pushed. For each, `xctrace record
   --template 'Time Profiler' --attach <pid> --time-limit 30s --output t.trace`, export with
@@ -118,3 +133,35 @@ Preconditions:
   screenshots differ only in what the Mac was doing: the readings, a row's figures, and the
   order of the Network and Processes rows; Packet access is the same pixel for pixel. Copies
   in this Mac's `build/verify/runs/test-mac-2026-11-22/`. Not captured again in light.
+- The look since `v2026.12.1` seen 2026-12-23 on the development Mac, dev copy at the commit
+  titled `docs(broker): say how long a caller waits behind interrupted checks, and that
+  behind three it times out`, runs `2026-12-23T201102` and `2026-12-23T202252`, captured as
+  the screen shows it over a white window of the run's own.
+  - In dark and in light: the four tabs, an app's page and a connection's page in Network,
+    Packet access, an app's page in Processes, a port's page and a startup item's page
+    (`dark-*-white.png`, `light-*-white.png`).
+  - With the pointer resting, in dark and in light: the gear's tooltip `Settings`; the
+    tooltip of the Ports title `Reachable from your network`, `Bound to every interface or to
+    a network address: anything on your network can connect.`; a Ports row lit, with its arrow
+    (`*-tooltip-gear.png`, `*-tooltip-group-title.png`, `*-hover-row.png`). With the terminal
+    the active app the gear lit under the pointer and no tooltip came.
+  - A disabled button: with no provider saved, a port's page had `Explain` dimmed and
+    disabled to the accessibility API, over `Choose a provider in Settings to ask a model.`
+    (`*-disabled-explain-white.png`).
+  - Text against the panel's background, from the captures (`contrast.txt`): over the white
+    window the dark panel's background was `#717171`, a row's name 4.6 to 1 against it and
+    its second line, a group's title and the bottom bar's summary 3.0 to 1; over a dark
+    terminal window the same panel was `#1e1e1e`, 15.4 and 7.9 to 1. The light panel over
+    white was `#fbfbfb`, 20.3 and 3.8 to 1.
+  - Not reached: the bottom bar's `Packet access off`, `Allow packet access` and its access
+    error. The broker served the copy, so the first two need the broker removed or a capture
+    that fails, and the error comes only from `Install`, `Install again` or `Remove`, which
+    the run did not press.
+- Wakeups with the panel closed, counted 2026-12-23 in the same dev copy, run
+  `2026-12-23T202252` (`wakeups.txt`): `proc_pid_rusage`'s interrupt wakeups over ten minutes
+  with `Show network in and out next to the icon` on, then ten with it off, the capture
+  running through the broker in both. On: 4,447, or 7.4 a second. Off: 1,841, or 3.1 a
+  second. A release build of the same commit running beside it, with the setting off
+  throughout, counted 2.9 and 3.0 a second over the same two windows, so the traffic of the
+  two windows (319 and 179 packets a second on the capture interface) does not account for
+  the difference.

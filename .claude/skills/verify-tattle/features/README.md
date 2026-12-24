@@ -65,8 +65,8 @@ to get to it (user POV)`, `Driving it with tattle-verify` (starting with
   2026-11-08; an item gone under its open detail 2026-11-10; arch, a long wrapper chain, a
   label with a space and an agent's PATH 2026-11-15; two agents sharing a label, its job
   given only to the plist it was loaded from, and Unload's check of that plist 2026-11-16;
-  sudo and a changed root, a login-window agent, a label held from outside the folders and a
-  deleted plist 2026-12-23.
+  sudo and a changed root, a login-window agent, a label held from outside the folders, a
+  deleted plist, a login item its app has not turned on and `Refresh` 2026-12-23.
 - [Processes](./processes.md): running apps and programs with their helpers, memory and
   CPU, and Quit. Proven 2026-10-25; the macOS row, a script started by launchd, standard
   input under launchd, Python (with the Command Line Tools, with Xcode, and a Tk window),
@@ -86,10 +86,13 @@ to get to it (user POV)`, `Driving it with tattle-verify` (starting with
   a host's prompt, a command that holds none of Tattle's grants and the Claude Code preset
   2026-11-08; rows another process wrote into the rule table, for processes and ports, and a
   command that leaves its process group, 2026-11-15; Explain left and reopened, Confirm
-  during Ask again, Quit during Explain and the provider picker 2026-12-23.
+  during Ask again, Quit during Explain, the provider picker, Settings' last prompt, an
+  unkept answer's provenance on two lines and the Claude Code preset's request 2026-12-23.
 - [Panel open and closed](./panel.md): closing the panel keeps its views and stops their
   work, and what reopening shows. Proven 2026-11-09 and 2026-12-23; the panel on the system's
-  glass seen 2026-11-16 and 2026-11-22.
+  glass seen 2026-11-16 and 2026-11-22; the look since `v2026.12.1` over a white window, its
+  tooltips, a row under the pointer, a disabled button and each page in light, and the
+  wakeups with the panel closed, 2026-12-23.
 - [App icon and menu bar glyph](./icon.md): the bundle's icon and the menu bar eye, running
   and after a failed start. Proven 2026-11-12 on the test Mac.
 - [Version in Settings](./version.md): `<version> (<commit>)`, the committed version and the

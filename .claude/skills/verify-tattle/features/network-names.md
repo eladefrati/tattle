@@ -587,3 +587,18 @@ Preconditions:
   tests (`testAFrameFromAnotherHostUnderThisMacsAddressIsNotReadAsSent`,
   `testTheFirstFrameFromANewHardwareAddressOpensItsFlow`,
   `testTheNamerFollowsTheInterfacesAddresses`), and a flood on the simulation above.
+- mDNSResponder's connections to public resolvers on ports 443 and 853 still get no outcome,
+  with a SYN sent again read as the same connection. Read 2026-12-23 on the development Mac,
+  where a release build and the dev copy ran side by side, both at the commit titled
+  `docs(broker): say how long a caller waits behind interrupted checks, and that behind three
+  it times out`. In the release build's history, read with `sqlite3 -readonly`,
+  mDNSResponder's connections on those ports since that build started were 9 to Apple's
+  relay, each named from DNS, and 12 to public resolvers (8 on 443 and 4 on 853, to 1.1.1.1,
+  1.0.0.1 and their IPv6 addresses), none with a name source. The dev copy's history held
+  the same 12 (run `2026-12-23T202252`): opened within two seconds of each other, ended
+  together 75 s later, no name source. Its debug log had no line for any of their local
+  ports, neither `no name for` nor `arrived with no live connection`, while it had both for
+  other flows. So the sniffer saw no packet of theirs on the capture interface, and a wait
+  counted from the SYN has nothing to count from. Not established: whether a packet was sent
+  at all. The Mac had no IPv6 default route, and its route to 1.1.1.1 was the capture
+  interface's.
