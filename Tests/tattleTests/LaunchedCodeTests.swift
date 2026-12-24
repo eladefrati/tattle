@@ -456,9 +456,15 @@ final class LaunchedCodeTests: XCTestCase {
         XCTAssertNil(try facts(root: "/x/root")["Signed by"])
     }
 
-    /// A root folder of "/" is the one the job would have without the key: the file at the
-    /// plist's path is the one that runs, and reads as it does with none.
+    /// A root folder of "/", under any name, is the one the job would have without the key: the
+    /// file at the plist's path is the one that runs, and reads as it does with none.
     func testALaunchItemWhoseRootIsTheRootFolderReadsAsWithNone() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (link, other) = (folder.appending(path: "root").path, folder.appending(path: "other").path)
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: "/")
+        try FileManager.default.createSymbolicLink(atPath: other, withDestinationPath: "/usr")
         let publisher = CodeSignature(
             signer: .developerID(name: "EXAMPLE DEVELOPER"), identifier: "com.example.daemon", teamIdentifier: "EXAMPLE123", codeHash: "abc")
         func item(root: String?) throws -> StartupItem {
@@ -472,14 +478,15 @@ final class LaunchedCodeTests: XCTestCase {
             return try XCTUnwrap(snapshot.items.first)
         }
         let plain = try item(root: nil)
-        for root in ["/", "//", "/.", "/./"] {
+        for root in ["/", "//", "/.", "/./", "/..", "/usr/..", link, link + "/usr/.."] {
             let rooted = try item(root: root)
             XCTAssertEqual(rooted.signature, plain.signature, root)
             XCTAssertEqual(rooted.identity, plain.identity, root)
             XCTAssertEqual(rooted.facts, plain.facts, root)
         }
-        // "/etc/.." is "/private", and a path that is not absolute is not one launchd can be followed along.
-        for root in ["/x", "/x/..", "/etc/..", "", ".", "x"] {
+        // "/etc/.." is "/private", no folder is at "/x", and a path that is not absolute is not one
+        // launchd can be followed along.
+        for root in ["/x", "/x/..", "/etc/..", "/usr", other, "", ".", "x"] {
             XCTAssertNil(try item(root: root).signature, "another root folder, as far as the path says: \"\(root)\"")
         }
     }
@@ -528,6 +535,25 @@ final class LaunchedCodeTests: XCTestCase {
         XCTAssertEqual(signer("/usr/bin/find", ["/x", "-exec", "/bin/sh", "-c", "payload", ";"]), .unnamed)
         XCTAssertEqual(signer("/usr/bin/find", ["/x", "-name", "a"]), .launchItem(applesProgram: "find"), "find runs only its own code")
         XCTAssertNil(signer("/usr/bin/find", ["/x", "-exec", "/usr/bin/true", ";", "-ok", "/x/agent", ";"]), "two programs")
+    }
+
+    /// An item whose root folder is this Mac's by another path had an identity where Apple's
+    /// program or inline code runs, and answers are kept under it: it stays as it was.
+    func testALaunchItemWhoseRootLeadsBackToTheRootFolderKeepsTheIdentityItHad() throws {
+        func item(_ line: [String], root: String?) throws -> StartupItem {
+            var job = LaunchdItem(label: "local.rooted", scope: .daemon, plistURL: URL(fileURLWithPath: "/Library/LaunchDaemons/local.rooted.plist"),
+                                  program: line[0], arguments: Array(line.dropFirst()), triggers: [.atLoad], disabled: false, associatedBundleIdentifiers: [])
+            job.rootDirectory = root
+            let snapshot = StartupSnapshot.build(
+                launchd: LaunchdReader.Result(items: [job], appleCount: 0, unreadable: []), loginItems: [], state: LaunchctlState(),
+                signature: { CodeSignature(signer: .apple, identifier: "com.apple." + URL(fileURLWithPath: $0).lastPathComponent, codeHash: "abc") })
+            return try XCTUnwrap(snapshot.items.first)
+        }
+        let program = try item(["/bin/sleep", "100"], root: "/..")
+        XCTAssertEqual(program.identity, CodeIdentity.command("/bin/sleep 100", codeHash: "abc"))
+        XCTAssertEqual(program.facts, try item(["/bin/sleep", "100"], root: nil).facts, "the file that runs is named")
+        XCTAssertEqual(try item(["/bin/sh", "-c", "/x/agent"], root: "/..").identity, CodeIdentity.command("/bin/sh -c /x/agent"))
+        XCTAssertEqual(try item(["/bin/sh", "/x/job.sh"], root: "/..").identity, CodeIdentity.command("/bin/sh /x/job.sh", file: "/x/job.sh"))
     }
 
     func testAWrapperWhoseProgramIsNotNamedHasNoSigner() {

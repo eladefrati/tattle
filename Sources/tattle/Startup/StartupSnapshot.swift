@@ -250,7 +250,7 @@ struct StartupSnapshot: Equatable, Sendable {
             let registered = records.first { $0.jobLabel == job.label } ?? records.first
             let started = job.program.map {
                 CodeSignature.started(program: $0, arguments: job.arguments, environmentPath: job.environmentPath,
-                                      asRoot: job.scope == .daemon, account: job.account, changesRoot: job.changesRoot,
+                                      asRoot: job.scope == .daemon, account: job.account, root: job.root,
                                       reading: signature)
             }
             items.append(StartupItem(
@@ -266,7 +266,7 @@ struct StartupSnapshot: Equatable, Sendable {
                 signature: started?.signature,
                 codeVersion: started?.version ?? .unknown,
                 developer: registered?.developerName,
-                teamIdentifier: job.changesRoot ? nil : registered?.teamIdentifier,
+                teamIdentifier: job.root == .another ? nil : registered?.teamIdentifier,
                 parent: nil,
                 plistURL: job.plistURL,
                 isLoginItem: registered != nil,
@@ -316,7 +316,7 @@ struct StartupSnapshot: Equatable, Sendable {
             let started: (signature: CodeSignature?, version: LaunchedVersion)?
             if let job, let program {
                 started = CodeSignature.started(program: program, arguments: job.arguments, environmentPath: job.environmentPath,
-                                                asRoot: item.kind == .daemon, account: job.account, changesRoot: job.changesRoot,
+                                                asRoot: item.kind == .daemon, account: job.account, root: job.root,
                                                 reading: signature)
             } else {
                 started = path.map {
@@ -341,7 +341,7 @@ struct StartupSnapshot: Equatable, Sendable {
                 signature: started?.signature,
                 codeVersion: started?.version ?? .unknown,
                 developer: item.developerName ?? container?.developerName,
-                teamIdentifier: job?.changesRoot == true ? nil : item.teamIdentifier,
+                teamIdentifier: job?.root == .another ? nil : item.teamIdentifier,
                 parent: container.map { $0.name } ?? item.container,
                 plistURL: plist,
                 isLoginItem: true,

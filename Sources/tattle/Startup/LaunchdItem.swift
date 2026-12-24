@@ -42,14 +42,24 @@ struct LaunchdItem: Equatable, Sendable {
     var environmentPath: String? = nil
     /// The folder launchd changes the root to before it starts the job (`RootDirectory`).
     var rootDirectory: String? = nil
-    /// Whether the job runs under another root folder than this Mac's, so that the file at a
-    /// path in its plist is not the file that runs. A `RootDirectory` that is the root folder
-    /// as written ("/", "//", "/.") changes nothing. Any other counts as another, one that
-    /// may lead back to the root folder included ("/etc/.." is "/private"): only following
-    /// it would tell.
-    var changesRoot: Bool {
-        guard let rootDirectory else { return false }
-        return !rootDirectory.hasPrefix("/") || rootDirectory.split(separator: "/").contains { $0 != "." }
+    /// Which root folder a job runs under.
+    enum Root: Equatable, Sendable {
+        /// This Mac's, as with no `RootDirectory` ("/", "//", "/.").
+        case own
+        /// This Mac's, by a path that leads back to it: a link, or ".." ("/usr/..").
+        case ownByAnotherPath
+        /// Another folder, so that the file at a path in the plist is not the file that runs.
+        /// One that is not there, or that this user cannot follow, counts as another.
+        case another
+    }
+    /// The root folder `rootDirectory` leads to now.
+    var root: Root {
+        guard let rootDirectory else { return .own }
+        guard rootDirectory.hasPrefix("/") else { return .another }
+        if rootDirectory.split(separator: "/").allSatisfy({ $0 == "." }) { return .own }
+        guard let resolved = realpath(rootDirectory, nil) else { return .another }
+        defer { free(resolved) }
+        return String(cString: resolved) == "/" ? .ownByAnotherPath : .another
     }
     /// The account the plist has a daemon run as (`UserName`), nil for root.
     var account: LaunchedCode.Account? = nil

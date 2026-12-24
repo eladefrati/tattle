@@ -115,16 +115,20 @@ struct CodeSignature: Equatable, Sendable {
     /// argument read there by mistake.
     static func read(
         program: String, arguments: [String], environmentPath: String? = nil, asRoot: Bool = false,
-        account: LaunchedCode.Account? = nil, changesRoot: Bool = false, reading: (String) -> CodeSignature? = { read(path: $0) }
+        account: LaunchedCode.Account? = nil, root: LaunchdItem.Root = .own, reading: (String) -> CodeSignature? = { read(path: $0) }
     ) -> CodeSignature? {
         started(program: program, arguments: arguments, environmentPath: environmentPath, asRoot: asRoot, account: account,
-                changesRoot: changesRoot, reading: reading).signature
+                root: root, reading: reading).signature
     }
 
     /// How the launch item reads (`read`), and what says which version of its code this is.
+    ///
+    /// Under this Mac's root folder by another path, the file read is the one that runs. Its
+    /// version is still said as it was when any such path counted as another root folder,
+    /// where that said one: answers are kept under the identities that gives.
     static func started(
         program: String, arguments: [String], environmentPath: String? = nil, asRoot: Bool = false,
-        account: LaunchedCode.Account? = nil, changesRoot: Bool = false, reading: (String) -> CodeSignature? = { read(path: $0) }
+        account: LaunchedCode.Account? = nil, root: LaunchdItem.Root = .own, reading: (String) -> CodeSignature? = { read(path: $0) }
     ) -> (signature: CodeSignature?, version: LaunchedVersion) {
         let identify = {
             LaunchedCode.Identity(path: $0, signature: reading($0), realPath: URL(fileURLWithPath: $0).resolvingSymlinksInPath().path)
@@ -134,15 +138,15 @@ struct CodeSignature: Equatable, Sendable {
         switch code {
         case .program(let path):
             let read = reading(path)
-            let signature = launchItem(running: path, signature: read, changesRoot: changesRoot)
+            let signature = launchItem(running: path, signature: read, changesRoot: root == .another)
             // Under another root folder only Apple's program keeps a version: the hash that was read.
-            let isUnread = changesRoot && read?.signer != .apple
-            return (signature, isUnread ? .unknown : .of(program: path, signature: signature))
+            if root == .another, read?.signer != .apple { return (signature, .unknown) }
+            return (signature, root == .own ? .of(program: path, signature: signature) : .file(path))
         case .script(let path, _): return (CodeSignature(signer: .script), .file(path))
         case .inline(_, let calls):
             // The file the code starts by running says its version as a program's does. Under
             // another root folder its path names another file.
-            let version = changesRoot ? nil : calls.map { LaunchedVersion.of(program: $0, signature: reading($0)) }
+            let version = root != .own ? nil : calls.map { LaunchedVersion.of(program: $0, signature: reading($0)) }
             return (CodeSignature(signer: .unnamed), version ?? .line)
         case .standardInput: return (CodeSignature(signer: .script), .unknown)
         case .unnamed: return (CodeSignature(signer: .unnamed), .unknown)
