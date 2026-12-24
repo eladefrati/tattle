@@ -26,8 +26,9 @@ struct ProcessEntry: Equatable, Sendable, Identifiable {
     var script: String?
     /// Command-line arguments, readable for the user's own processes only.
     var arguments: [String]?
-    /// Whether the standard input is a terminal, where a person may be typing; nil when it
-    /// cannot be read, as for another user's process.
+    /// Whether the standard input is a terminal, where a person may be typing, or was one
+    /// the process has set aside (`ProcessTable.standardInputIsTerminal`); nil when it cannot
+    /// be read, as for another user's process.
     var standardInputIsTerminal: Bool?
     /// Working directory, readable for the user's own processes only.
     var workingDirectory: String?
@@ -71,7 +72,7 @@ struct ProcessEntry: Equatable, Sendable, Identifiable {
     /// the file belongs to; running other code or a folder, it is still marked as the
     /// interpreter, and so is one reading its standard input when that is a file or a pipe,
     /// not a person at a terminal: any that launchd started, and one whose standard input is
-    /// known to be no terminal (`standardInputIsTerminal`). Otherwise the name the process was
+    /// known to be no terminal, now or set aside (`standardInputIsTerminal`). Otherwise the name the process was
     /// started under wins over the executable's file name, unless it is a home folder ("~" or
     /// "~user") or a relative path ending in "." or "..": a multi-call binary at a
     /// version-numbered path is "claude" or "ugrep", a login shell "-zsh" is zsh, and a node
@@ -376,7 +377,8 @@ enum ProcessTable {
         let own = pid > 0 && info.kp_eproc.e_ucred.cr_uid == getuid()
         let arguments = own ? self.arguments(pid: pid, scratch: &scratch) : nil
         let file = path.flatMap { reading(pid, $0) }
-        let standardInputIsTerminal = own ? self.standardInputIsTerminal(pid: pid) : nil
+        // The kernel's NODEV stands where a process has no controlling terminal.
+        let standardInputIsTerminal = own ? self.standardInputIsTerminal(pid: pid, hasTerminal: info.kp_eproc.e_tdev != -1) : nil
         let named = ProcessEntry.name(
             path: path, arguments: arguments, command: command, signature: file?.signature,
             startedByLaunchd: info.kp_eproc.e_ppid == 1, standardInputIsTerminal: standardInputIsTerminal)
@@ -387,14 +389,36 @@ enum ProcessTable {
             started: started(of: info), fileSignature: file?.signature, differsFromFile: file?.differsFromFile ?? false)
     }
 
-    /// Whether the process's standard input is a terminal: a character device under a
+    /// Whether the process's standard input is a terminal, or was one the process has set
+    /// aside. A shell someone types into reads a file in place of the terminal while a
+    /// command of theirs does (`while read … done < file`), and keeps the terminal on a
+    /// descriptor of its own until the command is done; a shell given its commands by a file
+    /// or a pipe holds no terminal past its standard error. So with a standard input that is
+    /// no terminal, a terminal on any later descriptor counts, looked for only in a process
+    /// that has a controlling terminal (`hasTerminal`). Nil when the process cannot be asked:
+    /// the kernel answers only for the user's own processes.
+    static func standardInputIsTerminal(pid: Int32, hasTerminal: Bool) -> Bool? {
+        guard let isTerminal = isTerminal(STDIN_FILENO, of: pid) else { return nil }
+        guard !isTerminal, hasTerminal else { return isTerminal }
+        let stride = MemoryLayout<proc_fdinfo>.stride
+        // Room for a few more than it has now, should it open one in between.
+        let count = Int(proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)) / stride + 8
+        var descriptors = [proc_fdinfo](repeating: proc_fdinfo(), count: count)
+        let listed = Int(proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &descriptors, Int32(count * stride))) / stride
+        return descriptors.prefix(max(listed, 0)).contains { descriptor in
+            descriptor.proc_fd > STDERR_FILENO && descriptor.proc_fdtype == UInt32(PROX_FDTYPE_VNODE)
+                && self.isTerminal(descriptor.proc_fd, of: pid) == true
+        }
+    }
+
+    /// Whether a descriptor of the process is a terminal: a character device under a
     /// terminal's name (`/dev/ttys003`) or the console. False for any other file, and for a
     /// pipe, a socket or none, which PROC_PIDFDVNODEPATHINFO refuses alike. Nil when the
-    /// process cannot be asked: it answers only for the user's own processes.
-    static func standardInputIsTerminal(pid: Int32) -> Bool? {
+    /// process cannot be asked.
+    private static func isTerminal(_ descriptor: Int32, of pid: Int32) -> Bool? {
         var info = vnode_fdinfowithpath()
         let size = Int32(MemoryLayout<vnode_fdinfowithpath>.size)
-        guard proc_pidfdinfo(pid, STDIN_FILENO, PROC_PIDFDVNODEPATHINFO, &info, size) == size else { return errno == EBADF ? false : nil }
+        guard proc_pidfdinfo(pid, descriptor, PROC_PIDFDVNODEPATHINFO, &info, size) == size else { return errno == EBADF ? false : nil }
         guard info.pvip.vip_vi.vi_stat.vst_mode & S_IFMT == S_IFCHR else { return false }
         let path = withUnsafeBytes(of: info.pvip.vip_path) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
         return path.hasPrefix("/dev/tty") || path == "/dev/console"
