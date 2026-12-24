@@ -49,8 +49,12 @@ struct ShellProvider: ExplainProvider {
                // removes them; --bare does, with an API key.
                command: "claude -p --setting-sources project,local --no-session-persistence --strict-mcp-config --system-prompt \"\" --tools \"\" --permission-prompts none --output-format json --json-schema {schema}"),
         Preset(id: "codex", name: "Codex",
-               // Every tool off, as --tools "" does for Claude: the shell and view_image read
-               // the disk, web search and apps reach out. The user's config could add MCP servers.
+               // Off: the shell and view_image, which read the disk, and web search and apps,
+               // which reach out. The user's config could add MCP servers. Not every tool is
+               // off: Codex's list of models gives the model exec, which runs scripts that
+               // call the tools left, and spawn_agent, whatever --disable multi_agent says. The
+               // request carries the home path, in the list of installed skills, and a
+               // transcript is kept.
                command: "codex exec --skip-git-repo-check --ignore-user-config --disable shell_tool --disable view_image --disable multi_agent --disable apps --disable plugins --disable image_generation -c web_search=disabled --sandbox read-only -"),
         Preset(id: "ollama", name: "Ollama",
                command: "ollama run llama3.2 --format json"),

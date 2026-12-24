@@ -258,7 +258,8 @@ Nothing is sent until the user has chosen a provider and clicked explain on an i
   Time Machine backs it up; the default leaves it included.
 - Nothing leaves the machine except an explicit LLM request, redacted by Tattle. The command
   can add to it what Tattle cannot remove: on a Claude subscription, Claude Code adds the
-  account's email address and IDs, and details of the system it runs on.
+  account's email address and IDs, and details of the system it runs on; Codex adds the home
+  path, the account's ID and its own instructions, and keeps a transcript.
 - The app has no account, no identifier, no crash reporter.
 
 ### Distribution

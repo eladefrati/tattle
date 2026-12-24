@@ -1726,9 +1726,9 @@ final class ShellProviderTests: XCTestCase {
         XCTAssertEqual(ShellProvider.shellArguments(shell: "/bin/zsh", command: "cat"), ["-l", "-c", "cat"])
     }
 
-    /// The prompt carries captured data, which can carry instructions: an agent preset runs
-    /// with every tool off, so the model can only answer.
-    func testCodexPresetTurnsEveryToolOff() throws {
+    /// The prompt carries captured data, which can carry instructions: the preset turns off
+    /// the tools that read the disk or reach out. Codex still offers the model others.
+    func testCodexPresetTurnsOffTheToolsThatReadTheDiskOrReachOut() throws {
         let codex = try XCTUnwrap(ShellProvider.presets.first { $0.id == "codex" }).command
         for flag in ["--ignore-user-config", "--disable shell_tool", "--disable view_image", "--disable multi_agent",
                      "--disable apps", "--disable plugins", "--disable image_generation", "-c web_search=disabled",
