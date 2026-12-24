@@ -11,8 +11,10 @@ import XCTest
 /// observer makes for it is waited for, with the helper's socket made to look like a
 /// connection on the local network. Prints, for each lifetime, how many of the helper's rows read
 /// `pid <n>`, were named without a path (the helper exited after its record was taken, so only
-/// the kernel's name for it was read), read `unknown process`, were named, or were missing (the
-/// socket had closed by the reading), and how long after the event the rows were there; it
+/// the kernel's name for it was read), read `unknown process`, were named, were in history
+/// alone (the reading that showed the row and the one that closed it were folded one after the
+/// other, between two looks at the list), or were missing (the socket had closed by the
+/// reading), and how long after the event the rows were there; it
 /// asserts nothing about them, since the counts depend on the machine and its load. Runs only when `TATTLE_SIM_HELPER` names the built helper;
 /// `TATTLE_SIM_RUNS` sets the runs per lifetime (20), `TATTLE_SIM_LIFETIMES` the lifetimes in
 /// milliseconds, separated by commas (26,29,32,35,38,42), and `TATTLE_SIM_LABEL` the printed label.
@@ -47,7 +49,8 @@ final class QuickExitSimulationTests: XCTestCase {
         // A sniffer with no interface to capture on opens nothing; its events are the ones
         // delivered here.
         var deliver: (@Sendable ([FlowEvent]) -> Void)?
-        let observer = NetworkObserver(store: ConnectionStore(database: database), rules: try RuleStore(database: database),
+        let store = ConnectionStore(database: database)
+        let observer = NetworkObserver(store: store, rules: try RuleStore(database: database),
                                        settings: try AppSettings(store: SettingsStore(database: database)),
                                        socketTable: { Self.onLocalNetwork(try SocketTable.read(), port: port) },
                                        sniffer: { onEvents, onStatus in
@@ -71,7 +74,7 @@ final class QuickExitSimulationTests: XCTestCase {
         }
         await observer.poll()
         for lifetime in lifetimes {
-            var exited = 0, pathless = 0, unknown = 0, named = 0, missing = 0, failed = 0
+            var exited = 0, pathless = 0, unknown = 0, named = 0, historyOnly = 0, missing = 0, failed = 0
             var waits: [Double] = []
             /// Starts a helper, takes its connection and delivers its opened event.
             func open(lifetime: Int) -> (pid: pid_t, connection: Int32)? {
@@ -121,6 +124,8 @@ final class QuickExitSimulationTests: XCTestCase {
                     } else {
                         named += 1
                     }
+                } else if try store.history(remoteAddress: "10.99.0.1").contains(where: { $0.pid == pid }) {
+                    historyOnly += 1
                 } else {
                     missing += 1
                 }
@@ -132,7 +137,7 @@ final class QuickExitSimulationTests: XCTestCase {
             }
             waits.sort()
             let row = waits.isEmpty ? "none" : String(format: "%.0f to %.0f ms, median %.0f", waits[0], waits[waits.count - 1], waits[waits.count / 2])
-            print("SIM \(label) lifetime \(lifetime) ms: runs \(runs), pid-N \(exited), no path \(pathless), unknown \(unknown), named \(named), missing \(missing), helper failures \(failed), row after \(row)")
+            print("SIM \(label) lifetime \(lifetime) ms: runs \(runs), pid-N \(exited), no path \(pathless), unknown \(unknown), named \(named), in history alone \(historyOnly), missing \(missing), helper failures \(failed), row after \(row)")
         }
     }
 

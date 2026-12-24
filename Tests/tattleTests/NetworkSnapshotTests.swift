@@ -568,13 +568,15 @@ final class NetworkSnapshotTests: XCTestCase {
     /// The observer's sniffer has no interface to capture on, so one that is started opens
     /// nothing.
     @MainActor
-    private func observer(in world: World, database: AppDatabase? = nil, signature: @escaping @Sendable (String) -> CodeSignature? = { _ in nil }) throws -> NetworkObserver {
+    private func observer(in world: World, database: AppDatabase? = nil, signature: @escaping @Sendable (String) -> CodeSignature? = { _ in nil },
+                          executable: (@Sendable (Int32, String, RunningCode.State?) -> SignatureCache.ProcessReading)? = nil) throws -> NetworkObserver {
         let database = try database ?? AppDatabase.inMemory()
         return NetworkObserver(store: ConnectionStore(database: database), rules: try RuleStore(database: database),
                                settings: try AppSettings(store: SettingsStore(database: database)),
                                socketTable: { world.readTable() },
                                processRecords: { world.records() },
                                running: world.running, signature: signature,
+                               executable: executable ?? { _, path, _ in SignatureCache.ProcessReading(signature: signature(path)) },
                                sniffer: { onEvents, onStatus in
                                    Sniffer(open: { _ in throw CocoaError(.fileNoSuchFile) }, host: Sniffer.Host(primaryInterface: { nil }),
                                            onEvents: onEvents, onStatus: onStatus)
@@ -1048,6 +1050,83 @@ final class NetworkSnapshotTests: XCTestCase {
         XCTAssertEqual(observer.snapshot?.connections.map(\.connection.pid), [9_000_062], "the newer table is folded last")
         let older = try ConnectionStore(database: database).history(remoteAddress: "17.1.1.1").first { $0.pid == 9_000_061 }
         XCTAssertNotNil(older?.ended, "the older table was folded, then closed by the newer")
+    }
+
+    /// The first reading reads the owner of every connection already open, which takes long
+    /// enough for another to open and close meanwhile. A reading asked for then takes the
+    /// table at once, and is folded when its turn comes: the connection is in history, with
+    /// its owner, as one that opened after Tattle started looking.
+    @MainActor
+    func testAConnectionThatOpensAndClosesWhileAReadingResolvesOwnersIsInHistory() async throws {
+        let database = try AppDatabase.inMemory()
+        let store = ConnectionStore(database: database)
+        let world = World([entry(9_000_141, 1, "/x/first"), entry(9_000_142, 1, "/x/second")])
+        let gate = Gate()
+        defer { gate.open() }
+        let observer = try observer(in: world, database: database, executable: { _, _, _ in
+            gate.hold()
+            return SignatureCache.ProcessReading(signature: nil)
+        })
+        func waitForTableReadings(_ count: Int) async throws {
+            let deadline = Date().addingTimeInterval(5)
+            while world.tableReadings.count < count, Date() < deadline { try await Task.sleep(for: .milliseconds(1)) }
+        }
+        world.table = [socket(9_000_141, localPort: 40000)]
+        let first = Task { await observer.poll() }
+        try await gate.waitUntilReached()
+
+        // A reading is asked for as the connection's opening is seen, and again later.
+        world.table = [socket(9_000_141, localPort: 40000), socket(9_000_142, localPort: 40001, remote: "17.1.1.2")]
+        await observer.poll()
+        try await waitForTableReadings(2)
+        world.end([9_000_142])
+        world.table = [socket(9_000_141, localPort: 40000)]
+        await observer.poll()
+        try await waitForTableReadings(3)
+        XCTAssertNil(observer.snapshot, "nothing is shown before the first reading's owners are read")
+        gate.open()
+        await first.value
+
+        XCTAssertEqual(world.tableReadings.count, 3)
+        XCTAssertEqual(world.tableReadings.mostAtOnce, 1)
+        XCTAssertEqual(observer.snapshot?.connections.map(\.connection.pid), [9_000_141])
+        XCTAssertEqual(observer.snapshot?.connections.map(\.owner.processName), ["first"])
+        XCTAssertEqual(try store.history(remoteAddress: "17.1.1.1").map(\.preExisting), [true])
+        let short = try XCTUnwrap(try store.history(remoteAddress: "17.1.1.2").first, "the connection that came and went is in history")
+        XCTAssertEqual(short.processName, "second", "by the line read with its table")
+        XCTAssertFalse(short.preExisting)
+        XCTAssertNotNil(short.ended)
+    }
+
+    /// Each reading held for its turn holds a whole table, so only so many are. One asked for
+    /// past them is taken once they have been folded, and the last table read is the last folded.
+    @MainActor
+    func testAReadingAskedForPastThoseHeldIsTakenOnceTheyAreFolded() async throws {
+        let world = World([entry(9_000_151, 1, "/x/first"), entry(9_000_152, 1, "/x/second")])
+        let gate = Gate()
+        defer { gate.open() }
+        let observer = try observer(in: world, executable: { _, _, _ in
+            gate.hold()
+            return SignatureCache.ProcessReading(signature: nil)
+        })
+        world.table = [socket(9_000_151, localPort: 40000)]
+        let first = Task { await observer.poll() }
+        try await gate.waitUntilReached()
+        let deadline = Date().addingTimeInterval(20)
+        for held in 1...NetworkObserver.readingsHeld {
+            await observer.poll()
+            while world.tableReadings.count < held + 1, Date() < deadline { try await Task.sleep(for: .milliseconds(1)) }
+        }
+        XCTAssertEqual(world.tableReadings.count, NetworkObserver.readingsHeld + 1)
+        world.table = [socket(9_000_152, localPort: 40001)]
+        await observer.poll()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(world.tableReadings.count, NetworkObserver.readingsHeld + 1, "no table is taken while as many are held as may be")
+        gate.open()
+        await first.value
+        XCTAssertEqual(world.tableReadings.count, NetworkObserver.readingsHeld + 2)
+        XCTAssertEqual(world.tableReadings.mostAtOnce, 1)
+        XCTAssertEqual(observer.snapshot?.connections.map(\.connection.pid), [9_000_152])
     }
 
     /// A reading waits off the main actor for a new pid's owner, and the SYN's event can land
