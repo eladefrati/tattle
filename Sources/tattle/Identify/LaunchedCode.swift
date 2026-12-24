@@ -213,6 +213,9 @@ enum LaunchedCode: Equatable, Sendable {
     /// sets one.
     static let standardPath = "/usr/bin:/bin:/usr/sbin:/sbin"
 
+    /// Where execvp looks when the environment has no PATH (`_PATH_DEFPATH`).
+    private static let defaultPath = "/usr/bin:/bin"
+
     /// Where execvp looks for a program named without a path, and whose search it is.
     private struct Search {
         var path: String
@@ -350,6 +353,7 @@ enum LaunchedCode: Equatable, Sendable {
                 case .runsItself: runsItself = true
                 case nil: break
                 }
+                if wrapper.dropsPath.contains(option), value == nil || value == "PATH" { search.path = defaultPath }
                 return runsNoNamedFile || runsItself
             }
             guard wrapper.before == .assignmentsAmongOptions, case .operand(let word) = end, arguments[word].contains("=") else { break }
@@ -814,6 +818,9 @@ enum LaunchedCode: Equatable, Sendable {
         /// The options with which the command is not followed: what runs is not the operand
         /// as given.
         var stops: [String: Stop] = [:]
+        /// The options that take the PATH from the command's environment, with no value or with
+        /// "PATH" as theirs (env's `-i` and `-u PATH`).
+        var dropsPath: Set<String> = []
         /// What comes before the command: `script`'s transcript file, `login`'s user, `env`'s
         /// assignments, or sudo's, which it takes among its options, or the root folder `chroot`
         /// runs the command under: another one has another file at the command's path.
@@ -1335,7 +1342,7 @@ enum LaunchedCode: Equatable, Sendable {
         // -S holds the command in its value.
         "env": .wrapper(Wrapper(
             options: Options("+0C:iP:S:u:v", dash: .option), stops: ["-P": .notFollowed, "-S": .notFollowed],
-            before: .assignments,
+            dropsPath: ["-i", "-", "-u"], before: .assignments,
             runsItselfWithoutCommand: true)),
         "script": .wrapper(Wrapper(options: Options("adeFkpqrt:T:"), before: .oneOperand)),
         "login": .wrapper(Wrapper(options: Options("fh:lpq"), before: .oneOperand)),

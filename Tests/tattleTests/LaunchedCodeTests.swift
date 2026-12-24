@@ -1564,6 +1564,27 @@ final class LaunchedCodeTests: XCTestCase {
         }
     }
 
+    /// A command env takes the PATH from (`-i`, "-", `-u PATH`) is looked for on the system's
+    /// default one, "/usr/bin:/bin", unless an assignment after them sets another.
+    func testEnvLooksForACommandOnThePathItGivesIt() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let ls = folder.appending(path: "ls")
+        try Data("#!/bin/sh\n".utf8).write(to: ls)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: ls.path)
+        let path = "\(folder.path):/bin"
+
+        for options in [["-i"], ["-"], ["-u", "PATH"], ["-uPATH"], ["-v", "-i", "A=1"], ["-iu", "HOME"]] {
+            XCTAssertEqual(signer("/usr/bin/env", options + ["ls"], environmentPath: path), .developerID(name: "/bin/ls"), "\(options)")
+            XCTAssertNil(signer("/usr/bin/env", options + ["sysctl"]), "\(options): /usr/sbin is not on the default path")
+            XCTAssertEqual(signer("/usr/bin/env", options + ["PATH=\(path)", "ls"]), .developerID(name: ls.path), "\(options)")
+            XCTAssertEqual(signer("/usr/bin/env", options + ["nohup", "ls"], environmentPath: path), .developerID(name: "/bin/ls"), "\(options), and on")
+        }
+        XCTAssertEqual(signer("/usr/bin/env", ["-u", "HOME", "ls"], environmentPath: path), .developerID(name: ls.path))
+        XCTAssertEqual(signer("/usr/bin/env", ["-u", "HOME", "sysctl"]), .developerID(name: "/usr/sbin/sysctl"))
+    }
+
     /// Answers are kept under the identity a launch item's line gives: a line here that
     /// starts to give another loses them.
     func testAnOrdinaryLaunchItemKeepsTheIdentityItsAnswersAreUnder() throws {
