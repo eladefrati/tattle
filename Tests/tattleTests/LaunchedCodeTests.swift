@@ -1408,6 +1408,31 @@ final class LaunchedCodeTests: XCTestCase {
         XCTAssertEqual(snapshot.group(id: "pid:700")?.leader?.signerText, "zsh, unnamed code")
     }
 
+    /// What a lone "-" is differs by program: it ends a shell's options, as "--" does, and the
+    /// file after it runs; csh and tcsh open a file of that name; the others read their standard
+    /// input at it.
+    func testALoneDashIsReadAsEachProgramReadsIt() {
+        for shell in ["/bin/sh", "/bin/bash", "/bin/zsh", "/bin/ksh", "/bin/dash"] {
+            let name = URL(fileURLWithPath: shell).lastPathComponent
+            XCTAssertEqual(code(shell, ["-", "/x/run.sh", "/bin/ls"]), script("/x/run.sh", run: shell), shell)
+            XCTAssertEqual(code(shell, ["-e", "-", "/x/run.sh"]), script("/x/run.sh", run: shell), shell)
+            XCTAssertEqual(code(shell, ["-", "-c", "/x/run.sh"]), script("-c", run: shell), "\(shell) reads no option after it")
+            XCTAssertEqual(code(shell, ["-"]), .standardInput(interpreter: name), shell)
+        }
+        for shell in ["/bin/csh", "/bin/tcsh"] {
+            XCTAssertEqual(code(shell, ["-", "/x/run.csh"]), script("-", run: shell), shell)
+            XCTAssertEqual(code(shell, ["-f", "-"]), script("-", run: shell), shell)
+        }
+        for program in ["/opt/homebrew/bin/node", "/usr/bin/python3", "/usr/bin/perl", "/usr/bin/ruby", "/usr/bin/osascript"] {
+            let name = URL(fileURLWithPath: program).lastPathComponent
+            XCTAssertEqual(code(program, ["-", "/x/run"]), .standardInput(interpreter: name), program)
+        }
+        // The kernel starts a script that begins "#!/bin/sh -" with the dash before its path.
+        let less = ProcessEntry.name(path: "/bin/bash", arguments: ["/bin/sh", "-", "/usr/bin/zless", "/x/a.gz"], command: "sh")
+        XCTAssertEqual(less.name, "zless")
+        XCTAssertEqual(less.script, "/usr/bin/zless")
+    }
+
     /// Answers are kept under the identity a launch item's line gives: a line here that
     /// starts to give another loses them.
     func testAnOrdinaryLaunchItemKeepsTheIdentityItsAnswersAreUnder() throws {

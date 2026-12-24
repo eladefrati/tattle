@@ -835,17 +835,29 @@ enum LaunchedCode: Equatable, Sendable {
         var engine: [String: Bool] = [:]
         /// An underscore in an option's name reads as a dash ("--max_old_space_size").
         var underscoresAreDashes = false
-        /// "-" alone is an option (env's, for `-i`), not the standard input.
-        var dashIsAnOption = false
+        /// What "-" alone is.
+        var dash = Dash.standardInput
         /// Each long option is one after a single dash too ("-norc"), where no option of
         /// letters stands before it; after one, the word is letters.
         var longOptionsTakeOneDash = false
+
+        enum Dash {
+            /// The program reads its standard input.
+            case standardInput
+            /// An option of its own (env's, for `-i`).
+            case option
+            /// The end of the options, as "--" is: the shells'. A script that begins
+            /// "#!/bin/sh -" has its path after one.
+            case endOfOptions
+            /// An operand like any other, a file of that name (csh).
+            case operand
+        }
 
         /// `special` gives the options whose value no mark says, by name ("-l", "--lock").
         /// A program whose letters do not group (`isGrouped` false) has them in `words`.
         init(_ letters: String = "", words: String = "", special: [String: Value] = [:], plusOptions: Bool = false,
              anyWithValue: Bool = false, engine: [String: Bool] = [:], underscoresAreDashes: Bool = false,
-             dashIsAnOption: Bool = false, longOptionsTakeOneDash: Bool = false, isGrouped: Bool = true) {
+             dash: Dash = .standardInput, longOptionsTakeOneDash: Bool = false, isGrouped: Bool = true) {
             precondition(isGrouped || letters.isEmpty)
             var rest = Substring(letters)
             // A leading "+" has getopt stop at the first operand, as every reading here does.
@@ -871,7 +883,7 @@ enum LaunchedCode: Equatable, Sendable {
             self.anyWithValue = anyWithValue
             self.engine = engine
             self.underscoresAreDashes = underscoresAreDashes
-            self.dashIsAnOption = dashIsAnOption
+            self.dash = dash
             self.longOptionsTakeOneDash = longOptionsTakeOneDash
         }
 
@@ -910,7 +922,7 @@ enum LaunchedCode: Equatable, Sendable {
     private enum End {
         /// At the first operand, the word at this index.
         case operand(Int)
-        /// At "-", which stands for the standard input.
+        /// At "-", where it stands for the standard input.
         case standardInput
         /// At an option the table does not list.
         case unlisted
@@ -942,10 +954,17 @@ enum LaunchedCode: Equatable, Sendable {
         while index < arguments.count {
             let argument = arguments[index]
             index += 1
-            if argument == "--" { return index < arguments.count ? .operand(index) : .nothing }
+            let rest = index < arguments.count ? End.operand(index) : .nothing
+            if argument == "--" { return rest }
             if argument == "-" {
-                if options.dashIsAnOption { continue }
-                return .standardInput
+                switch options.dash {
+                case .standardInput: return .standardInput
+                case .endOfOptions: return rest
+                case .operand: return .operand(index - 1)
+                case .option:
+                    if each(argument, nil, index) { return .stopped }
+                    continue
+                }
             }
             let isPlus = options.plusOptions && argument.hasPrefix("+")
             guard argument.count > 1, argument.hasPrefix("-") || isPlus else { return .operand(index - 1) }
@@ -989,7 +1008,7 @@ enum LaunchedCode: Equatable, Sendable {
                 --debug --debugger --dump-po-strings --dump-strings --help --init-file: --rcfile: --login --noediting
                 --noprofile --norc --posix --protected --restricted --verbose --version
                 """,
-            plusOptions: true, longOptionsTakeOneDash: true),
+            plusOptions: true, dash: .endOfOptions, longOptionsTakeOneDash: true),
         decides: shellDecides, codeIsCommands: true)
 
     /// Every letter is one of zsh's options (zshoptions, "Single letter options"; `-O` is a
@@ -997,7 +1016,7 @@ enum LaunchedCode: Equatable, Sendable {
     private static let zsh = Interpreter(
         options: Options(
             "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghiklmnprstuvwxyo:", words: "--emulate: --help --version --*",
-            plusOptions: true),
+            plusOptions: true, dash: .endOfOptions),
         decides: shellDecides, codeIsCommands: true)
 
     /// Every program a command line is read by, under the name its identity gives. Each one's
@@ -1007,11 +1026,12 @@ enum LaunchedCode: Equatable, Sendable {
         // Options from ksh's own manual (`ksh --man`), where a long option is the name of one
         // of its options, with "no" before it to turn it off ("--globstar", "--noglob").
         "ksh": .interpreter(Interpreter(
-            options: Options("abcefhiklmnprstuvxBCDEGHo:R:T:", words: "--*", plusOptions: true), decides: shellDecides,
-            codeIsCommands: true)),
+            options: Options("abcefhiklmnprstuvxBCDEGHo:R:T:", words: "--*", plusOptions: true, dash: .endOfOptions),
+            decides: shellDecides, codeIsCommands: true)),
         "csh": .interpreter(tcsh), "tcsh": .interpreter(tcsh),
         "dash": .interpreter(Interpreter(
-            options: Options("aCefnuvxIimqVEbclso:", plusOptions: true), decides: shellDecides, codeIsCommands: true)),
+            options: Options("aCefnuvxIimqVEbclso:", plusOptions: true, dash: .endOfOptions), decides: shellDecides,
+            codeIsCommands: true)),
         // Letters from CPython's getopt string (`Python/getopt.c`).
         "python": .interpreter(Interpreter(
             options: Options(
@@ -1240,7 +1260,7 @@ enum LaunchedCode: Equatable, Sendable {
         // env's -P names where to look for the program, a search that is not followed, and
         // -S holds the command in its value.
         "env": .wrapper(Wrapper(
-            options: Options("+0C:iP:S:u:v", dashIsAnOption: true), stops: ["-P": .notFollowed, "-S": .notFollowed],
+            options: Options("+0C:iP:S:u:v", dash: .option), stops: ["-P": .notFollowed, "-S": .notFollowed],
             before: .assignments,
             runsItselfWithoutCommand: true)),
         "script": .wrapper(Wrapper(options: Options("adeFkpqrt:T:"), before: .oneOperand)),
@@ -1281,7 +1301,7 @@ enum LaunchedCode: Equatable, Sendable {
     ]
 
     private static let tcsh = Interpreter(
-        options: Options("bcdD::efFilmnqstvVxX", words: "--help --version"), decides: shellDecides, codeIsCommands: true)
+        options: Options("bcdD::efFilmnqstvVxX", words: "--help --version", dash: .operand), decides: shellDecides, codeIsCommands: true)
 
     /// The options of arch that name an architecture, from its manual page.
     private static let archNames = ["-32", "-64", "-i386", "-x86_64", "-x86_64h", "-arm64", "-arm64e"]
