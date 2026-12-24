@@ -267,6 +267,23 @@ final class FlowNamerTests: XCTestCase {
         XCTAssertEqual(other.expire(now: t0 + 1 + FlowNamer.finalizeAfter), [], "and it is not given up on twice")
     }
 
+    /// A SYN sent again after its flow was given up on starts the wait for the handshake
+    /// over. When that wait runs out too, the flow has said already that it timed out, and
+    /// says it once: a handshake that comes later still names it.
+    func testAFlowReadAgainFromASYNSentAgainReportsItsTimeoutOnce() {
+        let timedOut = FlowEvent(key: tcpKey, kind: .unnamed(.timeout), start: t0)
+        var n = namer()
+        _ = n.observe(tcp(flags: 0x02, seq: 1000), at: t0)
+        XCTAssertEqual(n.expire(now: t0 + FlowNamer.finalizeAfter), [timedOut])
+        XCTAssertEqual(n.observe(tcp(flags: 0x02, seq: 1000), at: t0 + 35), [])
+        XCTAssertEqual(n.expire(now: t0 + 35 + FlowNamer.finalizeAfter), [], "the second wait ran out, and the timeout is not said again")
+        XCTAssertEqual(n.observe(tcp(flags: 0x02, seq: 1000), at: t0 + 67), [])
+        XCTAssertEqual(n.expire(now: t0 + 67 + FlowNamer.finalizeAfter), [], "nor after the third")
+        XCTAssertEqual(n.observe(tcp(flags: 0x02, seq: 1000), at: t0 + 131), [])
+        XCTAssertEqual(n.observe(tcp(flags: 0x18, seq: 1001, clientHelloRecord), at: t0 + 131.1),
+                       [FlowEvent(key: tcpKey, kind: .named("example.com", .sni), start: t0)], "the flow is still read after each")
+    }
+
     func testNotAHandshakeAndTimeoutAreReported() {
         var n = namer()
         _ = n.observe(tcp(port: 22, flags: 0x02, seq: 1), at: t0)

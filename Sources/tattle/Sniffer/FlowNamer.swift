@@ -160,6 +160,9 @@ struct FlowNamer: Sendable {
         var synSentAgain: Double?
         /// Given up on because no handshake came in time, which a SYN sent again undoes.
         var timedOut = false
+        /// The flow's timeout has been reported. A SYN sent again does not undo that: when
+        /// the wait it starts over runs out too, the flow says nothing more.
+        var timeoutReported = false
         var nextSeq: UInt32 = 0
         var quicAssembly = QUICAssembly()
         var quicDone = false
@@ -548,7 +551,8 @@ struct FlowNamer: Sendable {
             }
             if !flow.named, !flow.finished, now - flow.awaitedSince >= Self.finalizeAfter {
                 flow.timedOut = true
-                if let event = giveUp(on: &flow, at: key, reason: .timeout) { events.append(event) }
+                if let event = giveUp(on: &flow, at: key, reason: .timeout), !flow.timeoutReported { events.append(event) }
+                flow.timeoutReported = true
             }
             if now - flow.lastSeen >= Self.idleAfter {
                 flows[key] = nil
