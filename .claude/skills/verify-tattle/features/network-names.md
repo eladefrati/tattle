@@ -16,8 +16,8 @@ there is no name. History keeps the outcome: `name` and `nameSource` (`sni`, `qu
   address>`; the rest are grouped by app under `Seen before`. `named`
   counts names from the connection's own packets; DNS names are counted apart.
 - `net-dns`: a name that came only from a DNS reply carries a grey `from DNS` tag after it
-  in the row and in the detail's title, and the detail says `Name from a DNS reply for the
-  address`.
+  in the row, a `First contact` row included, and in the detail's title, and the detail says
+  `Name from a DNS reply for the address`.
 - `net-group`: a group row per app, opening a detail with facts and its connections.
 - `net-named`: a connection detail with `Destination`, `Address`, and `Name from` (for
   example `what the program asked for in its HTTP request`): a name off the wire is the

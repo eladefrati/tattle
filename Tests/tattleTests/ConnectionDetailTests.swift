@@ -3,15 +3,20 @@ import SwiftUI
 import XCTest
 @testable import tattle
 
-/// A connection's page as the panel draws it, in a window that is never shown, read through
-/// its accessibility elements.
+/// A connection's page and its First contact row as the panel draws them, in a window that is
+/// never shown, read through their accessibility elements.
 @MainActor
 final class ConnectionDetailTests: XCTestCase {
     private func texts(of live: LiveConnection) async throws -> [String] {
         let state = try AppState(database: AppDatabase.inMemory(), socketTable: { [] })
+        return try await texts(of: ConnectionDetail(live: live, state: state), showing: live.title)
+    }
+
+    /// The texts of `view`, once `shown` is among them.
+    private func texts(of view: some View, showing shown: String) async throws -> [String] {
         // SwiftUI builds its accessibility elements only for an app that is being read.
         NSApplication.shared.accessibilitySetValue(true, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
-        let host = NSHostingView(rootView: ConnectionDetail(live: live, state: state).environment(PanelRouter()).frame(width: 432, height: 560))
+        let host = NSHostingView(rootView: view.environment(PanelRouter()).frame(width: 432, height: 560))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 432, height: 560), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
@@ -26,8 +31,8 @@ final class ConnectionDetailTests: XCTestCase {
         }
         let deadline = Date().addingTimeInterval(5)
         while true {
-            let shown = texts(under: host)
-            if shown.contains(live.title) || Date() >= deadline { return shown }
+            let texts = texts(under: host)
+            if texts.contains(where: { $0.contains(shown) }) || Date() >= deadline { return texts }
             try await Task.sleep(for: .milliseconds(20))
         }
     }
@@ -48,6 +53,27 @@ final class ConnectionDetailTests: XCTestCase {
 
         let stated = try await texts(of: live(.sni))
         XCTAssertTrue(stated.contains("example.com"), "\(stated)")
+        XCTAssertFalse(stated.contains("from DNS"), "the connection's own word for its name")
+    }
+
+    /// A First contact row is headed by the name too, so it carries the same mark.
+    func testANameFromDNSIsMarkedOnAFirstContactRow() async throws {
+        let opened = Date(timeIntervalSince1970: 1_700_000_000)
+        let connection = Connection(id: "1", proto: .tcp, pid: 700, uid: 501, localPort: 50000, remoteAddress: "203.0.113.5", remotePort: 443, isIPv6: false,
+                                    scope: .remote, tcpState: SocketEntry.tcpEstablished, firstSeen: opened, lastSeen: opened, ended: nil, preExisting: false,
+                                    direction: .outbound)
+        let state = try AppState(database: AppDatabase.inMemory(), socketTable: { [] })
+        func row(_ source: NameSource) async throws -> [String] {
+            let live = LiveConnection(connection: connection, owner: ConnectionOwner(processName: "tool"), isNew: true,
+                                      outcome: .named(ConnectionName(name: "example.com", source: source, kind: .destination)))
+            return try await texts(of: FirstContactRow(live: live, now: opened, state: state), showing: "example.com")
+        }
+        let guessed = try await row(.dns)
+        XCTAssertTrue(guessed.contains { $0.contains("tool to example.com") }, "\(guessed)")
+        XCTAssertTrue(guessed.contains("from DNS"), "\(guessed)")
+
+        let stated = try await row(.sni)
+        XCTAssertTrue(stated.contains { $0.contains("tool to example.com") }, "\(stated)")
         XCTAssertFalse(stated.contains("from DNS"), "the connection's own word for its name")
     }
 }

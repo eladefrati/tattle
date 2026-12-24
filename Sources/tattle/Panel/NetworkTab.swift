@@ -97,8 +97,9 @@ struct FirstContactLookup: Hashable {
 }
 
 /// A connection to an address this Mac has not reached before: who opened it, where to, and
-/// what is known of the destination.
-private struct FirstContactRow: View {
+/// what is known of the destination. A name that came only from a DNS reply is marked as it
+/// is in an app's list of connections (ADR-0001 decision 2).
+struct FirstContactRow: View {
     let live: LiveConnection
     let now: Date
     let state: AppState
@@ -108,9 +109,12 @@ private struct FirstContactRow: View {
         HStack(spacing: 10) {
             IconTile(name: live.owner.displayName, path: live.owner.app?.path, size: 28)
             VStack(alignment: .leading, spacing: 1) {
-                Text("\(Text("\(live.owner.displayName) to ").foregroundStyle(PanelColor.sub))\(Text(live.title).fontWeight(.medium))")
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                HStack(spacing: 6) {
+                    Text("\(Text("\(live.owner.displayName) to ").foregroundStyle(PanelColor.sub))\(Text(live.title).fontWeight(.medium))")
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if live.isFromDNS { Pill(text: "from DNS") }
+                }
                 if let known {
                     Text(known)
                         .font(PanelFont.small)
