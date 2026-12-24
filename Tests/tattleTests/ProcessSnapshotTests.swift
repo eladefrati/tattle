@@ -588,6 +588,60 @@ final class ProcessSnapshotTests: XCTestCase {
         XCTAssertNotNil(observer.snapshot?.item(pid: 701)?.cpu, "and the others keep a CPU share")
     }
 
+    /// A refresh asked for during a reading by a task that is cancelled before that reading
+    /// ends gets no reading of its own: the list that asked has closed by then, and nobody
+    /// waits for it. One asked for meanwhile by a task that still waits gets its reading.
+    @MainActor
+    func testARefreshAskedForDuringAReadingAndCancelledGetsNoReading() async throws {
+        let entry = ProcessEntry(pid: 700, parentPid: 1, uid: 501, name: "tool", path: "/x/tool", started: Date(timeIntervalSince1970: 1_700_000_000),
+                                 usage: ProcessUsage(memoryBytes: 1 << 20, cpuSeconds: 1, memoryIsFootprint: true))
+        let readings = OSAllocatedUnfairLock(initialState: 0)
+        let reached = DispatchSemaphore(value: 0), held = DispatchSemaphore(value: 0)
+        let holds = OSAllocatedUnfairLock(initialState: true)
+        let observer = ProcessesObserver(entries: { _ in
+            // A reading waits to be let go while readings are held.
+            readings.withLock { $0 += 1 }
+            if holds.withLock({ $0 }) {
+                reached.signal()
+                held.wait()
+            }
+            return [entry]
+        })
+        func underWay() async {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global().async {
+                    reached.wait()
+                    continuation.resume()
+                }
+            }
+        }
+        let running = Task { await observer.refresh() }
+        await underWay()
+        let asked = Task { await observer.refresh() }
+        // Long enough for it to be waiting on the reading, which is held.
+        try await Task.sleep(for: .milliseconds(50))
+        asked.cancel()
+        holds.withLock { $0 = false }
+        held.signal()
+        await running.value
+        await asked.value
+        XCTAssertEqual(readings.withLock { $0 }, 1, "the cancelled refresh made no reading")
+
+        holds.withLock { $0 = true }
+        let second = Task { await observer.refresh() }
+        await underWay()
+        let cancelled = Task { await observer.refresh() }
+        let waiting = Task { await observer.refresh() }
+        try await Task.sleep(for: .milliseconds(50))
+        cancelled.cancel()
+        holds.withLock { $0 = false }
+        held.signal()
+        await second.value
+        await cancelled.value
+        await waiting.value
+        XCTAssertEqual(readings.withLock { $0 }, 3, "the one that still waits got its reading")
+    }
+
     /// The clock is set back an hour between two readings, which dates the last one after
     /// now. The next refresh reads at once, with no CPU shares, and the one after it has them.
     @MainActor

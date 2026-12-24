@@ -7,10 +7,8 @@ import Observation
 final class ProcessesObserver {
     private(set) var snapshot: ProcessSnapshot?
     private(set) var error: String?
-    /// The last reading that began, running or done.
+    /// The reading under way.
     private var reading: Task<Void, Never>?
-    /// The reading that begins when that one is done, and answers every refresh asked for until then.
-    private var following: Task<Void, Never>?
     private let signatures = SignatureCache()
     private var isContinuingReadings = false
     private let entries: @Sendable ((Int32, String) -> SignatureCache.ProcessReading?) throws -> [ProcessEntry]
@@ -43,15 +41,20 @@ final class ProcessesObserver {
 
     /// Readings never overlap, so an older one cannot land after a newer one. A refresh asked
     /// for during a reading gets another after it: what it was asked for, a process that was
-    /// quit, may have changed since that reading read the table.
+    /// quit, may have changed since that reading read the table. It waits that reading out
+    /// in its own task, and gets none when that task was cancelled meanwhile: nobody waits
+    /// for it then, as when the list it was for has closed.
     func refresh() async {
-        let next = following ?? Task { [reading] in
-            await reading?.value
-            self.reading = following
-            following = nil
-            await read()
+        if let underWay = reading {
+            await underWay.value
+            guard !Task.isCancelled else { return }
         }
-        following = next
+        // The first that asked during that reading begins the next, and the others join it.
+        let next = reading ?? Task {
+            await read()
+            reading = nil
+        }
+        reading = next
         await next.value
     }
 
