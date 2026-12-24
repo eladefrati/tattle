@@ -17,7 +17,7 @@ by that name: Apple-signed, where only macOS installs programs, and named for it
 shipped rule with another publisher's name on it shows only for that publisher's program.
 The provider command runs answering for itself, so it holds none of Tattle's privacy grants
 (ADR-0004). The Claude Code preset keeps no transcript and starts none of the account's
-connectors.
+connectors. The Codex preset keeps no transcript and does not send the home path.
 
 ## Sub-features
 
@@ -53,9 +53,10 @@ connectors.
   written, and edited ones lose the login, the Mac's names and addresses.
 - `ex-no-grants`: the command is charged to itself, and cannot open what only Tattle's Full
   Disk Access opens.
-- `ex-preset`: the Claude Code preset works from the app and leaves nothing per call. A
-  command saved by an earlier version is moved to the current preset once; the same text
-  typed later stays the user's.
+- `ex-preset`: the Claude Code preset works from the app and leaves nothing per call. The
+  Codex preset as saved by 2026.12.1 or earlier is moved to the current one once, by the
+  `v3-codex-preset-flags` migration; an edited command, and the same text typed later, stay
+  the user's. No other saved command is moved.
 - `ex-login-path`: Settings says the command must work from a login shell, which does not
   read `~/.zshrc`.
 
@@ -354,7 +355,8 @@ Preconditions:
   in run `2026-11-08T170858`, Settings in run `2026-11-08T171037`, both copied to
   `build/verify/runs/test-mac-2026-11-08/`. Packet capture is off there, so the row was the
   connection's address.
-- The suspended start and the one-shot migration proven 2026-11-08 on the development Mac,
+- The suspended start and a one-shot migration of an earlier Claude Code preset, since
+  removed (`9628b59`), proven 2026-11-08 on the development Mac,
   signed dev copy at `a6d4f50`, on a database holding the earlier preset: the migrated row,
   Settings and one real request in run `2026-11-08T174405`; the same text staying after a
   relaunch in run `2026-11-08T174445`; the command charged to `/bin/zsh` and refused the
