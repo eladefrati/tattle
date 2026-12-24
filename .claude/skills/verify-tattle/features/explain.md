@@ -152,6 +152,10 @@ Preconditions:
     name>/` and `~/<a folder>/api/users/server`: the panel shows each as it is written, and
     `When` reads `when <home>/<folders>/Volumes/<volume>, <home>/Volumes/<volume>,
     <home>/<folders>/server change`;
+  - a plist running `/Users/<login>/../someone` and watching `/Volumes/Spare Disk/../Client
+    NAS` and `/Applications/../Users/someone/../../opt/tool`: the panel shows each as it is
+    written; `Runs` reads `<home>/<folders>/<other-user>`, and `When` `when
+    /Volumes/<volume>/<folders>/<volume>, /opt/tool change`;
   - a plist with 16,000 `WatchPaths` under the home: `Explain` is answered within seconds,
     and the prompt's `When` is the first 500 characters of the cut paths and ` <cut>`;
   - a plist labelled `proof for name@example.com`: the key reads `proof for <email>`; one

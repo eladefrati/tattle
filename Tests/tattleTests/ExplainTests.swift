@@ -131,7 +131,7 @@ final class RedactorTests: XCTestCase {
         XCTAssertEqual(cut("/Users/username/tool"), "<home>/tool")
         XCTAssertEqual(cut("/Users/username"), "<home>")
         XCTAssertEqual(cut("/USERS/Username/Clients/Acme/tool"), "<home>/<folders>/tool", "in any case, as APFS reads a path")
-        XCTAssertEqual(cut("/Users/username/../../Users/other/x"), "<home>/<folders>/x")
+        XCTAssertEqual(cut("/Users/username/../../Users/other/x"), "<home>/<folders>/x", "a file's own name, as it is written and where it leads")
 
         XCTAssertEqual(cut("/Users/other/Library/Application Support/Acme/tool"), "/Users/<other-user>/Library/Application Support/<folders>/tool")
         XCTAssertEqual(cut("/Users/Other User/bin/tool"), "/Users/<other-user>/<folders>/tool", "a name with a space goes whole")
@@ -194,10 +194,14 @@ final class RedactorTests: XCTestCase {
         XCTAssertEqual(cut("/System/Volumes/Data/../../../Users/other/dev/acme/x"), "/Users/<other-user>/<folders>/x")
         XCTAssertEqual(cut("/Applications/../Users/other/mnt//Volumes/ClientNAS"), "/Users/<other-user>/<folders>/Volumes/<volume>", "still read as it is written")
         XCTAssertEqual(cut("/Applications/../opt/acme/bin/tool"), "/Applications/../opt/acme/bin/tool", "where software is installed")
-        XCTAssertEqual(cut("/Users/other/a/../../../opt/acme/tool"), "/Users/<other-user>/<folders>/tool", "under an account as it is written")
+        XCTAssertEqual(cut("/Users/other/a/../../../opt/acme/tool"), "/Users/<other-user>/<folders>/tool", "acme is a folder in an account as it is written")
         // One that goes through an account, the home or a disk on its way to where software is
         // installed goes out as where it leads: the folders it left are still the user's.
         XCTAssertEqual(cut("/Applications/../Users/other/../../opt/tool"), "/opt/tool")
+        XCTAssertEqual(Redactor(home: "/home/username", username: "username", machineNames: []).cut(path: "/Applications/../Users/other/old//home/Username"),
+                       "/Users/<other-user>/<folders>/<user>", "a copy of the home, its name in another case")
+        XCTAssertEqual(cut("/Applications/../Users/other/../../opt//lib/../Users/alice/tool"), "/opt/Users/alice/tool", "a repeated slash names nothing")
+        XCTAssertEqual(cut("/Applications/../Users/other/../../opt/App (x)/../users/server"), "/opt/users/server", "in a folder of the name that holds no accounts")
         XCTAssertEqual(redactor.redact([.path("/Applications/../Users/other/../../opt/tool")], as: .launchItem), "/opt/tool")
         XCTAssertEqual(cut("/Applications/../Users/username/Clients/Acme/../../../../opt/acme/bin/tool"), "/opt/acme/bin/tool")
         XCTAssertEqual(cut("/Applications/../Volumes/Spare Disk/../../opt/tool"), "/opt/tool")
@@ -242,6 +246,159 @@ final class RedactorTests: XCTestCase {
         XCTAssertEqual(cut("/Applications/../Users/other/Client Acme/<home>/../../../../opt/tool"), "/opt/tool", "where the path leaves the account again")
         XCTAssertEqual(cut("/Applications/../Users/other/../../opt/<home>/..//Users/username/a/../../x"), "/opt/<home>/../x", "the home after such a folder still stays")
         XCTAssertEqual(Redactor.addressesOnly.cut(path: "/Users/someone/dev/acme/x"), "/Users/<other-user>/<folders>/x", "no home known")
+    }
+
+    /// A path with ".." is cut as it is written, and its last part is replaced where the path
+    /// leads to an account, a disk or the home by it.
+    func testALastPartThatIsANameWhereThePathLeadsIsReplaced() {
+        let elsewhere = Redactor(home: "/Volumes/Homes/staff/username", username: "username", machineNames: [])
+        let rows: [(Redactor, String, String)] = [
+            // Out of the home, an account, a disk.
+            (redactor, "/Users/username/../alice", "<home>/<folders>/<other-user>"),
+            (redactor, "/Users/username/../alice/", "<home>/<folders>/<other-user>"),
+            (redactor, "/Users/username/Clients/Acme/../../../Alice Smith", "<home>/<folders>/<other-user>"),
+            (redactor, "/Users/username/../../Users/alice", "<home>/<folders>/<other-user>"),
+            (redactor, "/users/Username/.././/alice", "<home>/<folders>/<other-user>"),
+            (redactor, "/Users/other/../alice", "/Users/<other-user>/<folders>/<other-user>"),
+            (redactor, "/Users/Shared/../alice", "/Users/Shared/<folders>/<other-user>"),
+            (redactor, "/Volumes/Spare Disk/../Client NAS", "/Volumes/<volume>/<folders>/<volume>"),
+            (redactor, "/Volumes/Spare/../../Users/alice", "/Volumes/<volume>/<folders>/<other-user>"),
+            (redactor, "/Volumes/Spare/Users/other/../alice", "/Volumes/<volume>/Users/<other-user>/<folders>/<other-user>"),
+            (redactor, "/System/Volumes/Data/Users/username/../alice", "/System/Volumes/Data<home>/<folders>/<other-user>"),
+            (redactor, "/System/Volumes/Data/Volumes/Spare/../Client NAS", "/System/Volumes/Data/Volumes/<volume>/<folders>/<volume>"),
+            // Onto a disk whose name no text pass reads.
+            (redactor, "/Users/username/../../Volumes/Spare\nDisk/Users/alice", "<home>/<folders>/<other-user>"),
+            // Within the home, where a Volumes folder holds disks.
+            (redactor, "/Users/username/dev/../Volumes/ClientNAS", "<home>/<folders>/<volume>"),
+            (redactor, "/Users/username/Volumes/Spare/../ClientNAS", "<home>/<folders>/<volume>"),
+            // Back to the home: its folder is named for the login.
+            (redactor, "/Users/username/../username", "<home>/<folders>/<user>"),
+            (redactor, "/Users/other/../Username", "/Users/<other-user>/<folders>/<user>"),
+            (elsewhere, "/Volumes/Homes/staff/username/../username", "<home>/<folders>/<user>"),
+            // None of these is a name where the path leads. A repeated slash names nothing.
+            (redactor, "/Users/username/mnt//Volumes/Spare/../ClientNAS", "<home>/<folders>/ClientNAS"),
+            (redactor, "/System/Volumes/..//Volumes/Spare/../ClientNAS", "/System/Volumes/../Volumes/<volume>/<folders>/ClientNAS"),
+            (redactor, "/Users/username/../Shared", "<home>/<folders>/Shared"),
+            (redactor, "/Users/username/dev/../tool", "<home>/<folders>/tool"),
+            (redactor, "/Users/username/../../opt/acme/tool", "<home>/<folders>/tool"),
+            (redactor, "/Users/username/dev/api/v1/../users/server", "<home>/<folders>/server"),
+            // The folder it leads to is no last part as it is written.
+            (redactor, "/Users/username/Clients/Acme/..", "<home>/<folders>/.."),
+            (redactor, "/Users/username/../alice/..", "<home>/<folders>/.."),
+            // As written this is where software is installed.
+            (redactor, "/Applications/../Users/other/../alice", "/Users/<other-user>"),
+            (redactor, "/opt/../Volumes/Spare/../../Users/username/../alice", "/Users/<other-user>"),
+        ]
+        for (redactor, path, expected) in rows {
+            XCTAssertEqual(redactor.cut(path: path), expected, path)
+            XCTAssertEqual(redactor.redact([.path(path)], as: .launchItem), expected, "\(path), redacted after")
+        }
+    }
+
+    /// In a text a path stays as it is written, and a name in it is replaced where ".." leads to
+    /// it, or can: a text does not show where a path in it starts.
+    func testANameAPathInATextLeadsToIsReplaced() {
+        let rows: [(String, String)] = [
+            ("ruby /Users/username/../alice/x.rb", "ruby <home>/../<other-user>/x.rb"),
+            ("ruby /Users/username/a b/../../alice/x.rb -v", "ruby <home>/a b/../../<other-user>/x.rb -v"),
+            ("ruby /Users/other/../alice", "ruby /Users/<other-user>/../<other-user>"),
+            ("(/Volumes/Spare/../ClientNAS)", "(/Volumes/<volume>/../<volume>)"),
+            ("/Applications/../Users/other/x", "/Applications/../Users/<other-user>/x"),
+            ("/opt/mnt//Volumes/Spare/../ClientNAS/x", "/opt/mnt//Volumes/<volume>/../<volume>/x"),
+            ("/Applications/../Users/Username/x and /Users/username/y", "/Applications/../Users/<user>/x and <home>/y"),
+            ("/Users/other/../Shared/x", "/Users/<other-user>/../Shared/x"),
+            ("/Users/username/../x/Volumes/Volumes/../Users/alice", "<home>/../<other-user>/Volumes/Volumes/../Users/<other-user>"),
+            ("ruby /Users/username/..///////alice/x.rb", "ruby <home>/..///////<other-user>/x.rb"),
+            ("ruby /opt/../Users/./././././././alice/x.rb", "ruby /opt/../Users/./././././././<other-user>/x.rb"),
+            ("sh ~/../alice/x.sh", "sh ~/../<other-user>/x.sh"),
+            ("sh ~other/../alice/x.sh", "sh ~other/../<other-user>/x.sh"),
+            ("../Users/alice/x", "../Users/<other-user>/x"),
+            ("cd /Users/username, ../Users/alice/x", "cd <home>, ../Users/<other-user>/x"),
+            // On a disk called Users, an account called Users.
+            ("/opt/Volumes/Volumes/../users/users/alice/x", "/opt/Volumes/Volumes/../Users/<other-user>/<other-user>/x"),
+            ("/opt/../Users/(alice)/x", "/opt/../Users/(<other-user>)/x"),
+            // Nothing is above the top of the second path either.
+            ("ruby /srv/app/x.rb /opt/../../Users/alice/y", "ruby /srv/app/x.rb /opt/../../Users/<other-user>/y"),
+            ("/srv/app/x.rb, /../Users/alice", "/srv/app/x.rb, /../Users/<other-user>"),
+            ("/opt/app/a/../users/server.js, ../x/../y", "/opt/app/a/../users/server.js, ../x/../y"),
+            ("/Applications/../opt/tool", "/Applications/../opt/tool"),
+            ("cd /Users/username/.. && /opt/bin/tool", "cd <home>/.. && /opt/bin/tool"),
+            ("/opt/lib/c++/../users/server.js", "/opt/lib/c++/../users/server.js"),
+            // "App" can be the start of a path of its own, and a Users folder at its top.
+            ("/opt/My App/../users/server", "/opt/My App/../users/<other-user>"),
+        ]
+        for (input, expected) in rows {
+            XCTAssertEqual(redactor.redact(input, as: .program), expected, input)
+        }
+        let elsewhere = Redactor(home: "/Volumes/Homes/staff/username", username: "username", machineNames: [])
+        XCTAssertEqual(elsewhere.redact("/opt/../Volumes/Homes/staff/username/x", as: .program), "/opt/../Volumes/<volume>/<folders>/<user>/x", "nor the folders the home is in")
+        XCTAssertEqual(elsewhere.redact("/Volumes/Homes/x/../staff/username/y", as: .program), "/Volumes/<volume>/x/../<folders>/<user>/y", "nor after a part already replaced")
+        XCTAssertEqual(elsewhere.redact("/Volumes/Homes/staff/x/../username/y", as: .program), "/Volumes/<volume>/<folders>/x/../<user>/y", "nor before the \"..\"")
+        XCTAssertEqual(elsewhere.redact("see /Volumes/Homes/staff/x/../Username.", as: .program), "see /Volumes/<volume>/<folders>/x/../<user>.")
+        XCTAssertEqual(elsewhere.redact("/Volumes/Volumes/Homes/staff/x/../Username/y", as: .program), "/Volumes/<volume>/<folders>/<folders>/x/../<user>/y", "on a disk called Volumes")
+        let onADisk = Redactor(home: "/Volumes/SSD/username", username: "username", machineNames: [])
+        XCTAssertEqual(onADisk.redact("see /Volumes/SSD/x/../Username.", as: .program), "see /Volumes/<volume>/x/../<user>.")
+        XCTAssertEqual(redactor.redact([.path("../Users/alice/x")], as: .launchItem), "../Users/<other-user>/x", "a path that is not absolute is not cut")
+        let mounted = Redactor(home: "/Users/username", username: "username", machineNames: [], volumeNames: ["Spare", "Client NAS"])
+        XCTAssertEqual(mounted.redact("ls /Volumes/Spare/../Client NAS/x", as: .program), "ls /Volumes/<volume>/../<volume>/x")
+        XCTAssertEqual(redactor.redact("see /Applications/../Users/other/x", as: .instructions), "see /Applications/../Users/other/x", "the user's own words")
+        // In a path held whole neither a repeated slash nor a Volumes folder in one starts a disk.
+        XCTAssertEqual(redactor.redact([.path("/opt/mnt//Volumes/Spare/../ClientNAS")], as: .launchItem), "/opt/mnt//Volumes/<volume>/../ClientNAS")
+    }
+
+    /// A folder named like the login says nothing of the folders beside it, unless it can be the
+    /// home's own.
+    func testAFolderNamedLikeTheLoginHoldsNoAccountsBesideIt() {
+        let build = Redactor(home: "/Users/build", username: "build", machineNames: [])
+        let admin = Redactor(home: "/Users/admin", username: "admin", machineNames: [])
+        XCTAssertEqual(build.redact("/opt/tool/build/../bin/tool", as: .program), "/opt/tool/<user>/../bin/tool")
+        XCTAssertEqual(build.redact("make build/../bin/tool", as: .program), "make <user>/../bin/tool")
+        XCTAssertEqual(build.redact("/opt/tool/build/../users/server.js", as: .program), "/opt/tool/<user>/../users/server.js")
+        XCTAssertEqual(build.redact("/Volumes/Volumes/build/Users/build/../alice", as: .program), "/Volumes/<volume>/<user><home>/../<other-user>")
+        XCTAssertEqual(admin.redact([.path("/opt/vendor/admin/../agentd")], as: .launchItem), "/opt/vendor/<user>/../agentd")
+        XCTAssertEqual(build.redact("/opt/../Users/build/../alice/x", as: .program), "/opt/../Users/<user>/../<other-user>/x")
+        XCTAssertEqual(build.redact("/opt/x/../../Users/build/x/../../alice", as: .program), "/opt/x/../../Users/<user>/x/../../<other-user>")
+    }
+
+    /// In a path held whole, accounts and disks stand only at the top, on a disk and in the home.
+    func testAWholePathToInstalledSoftwareIsSentAsBefore() {
+        for path in ["/opt//lib/../users/server.js", "/usr/lib/../Volumes/Users/tool", "/opt/Volumes/Volumes/x/../tool", "/opt/App (x)/../users/server"] {
+            XCTAssertEqual(redactor.redact([.path(path)], as: .launchItem), path)
+            XCTAssertEqual(redactor.redact([.text("when "), .path(path), .text(", "), .path("/opt/../Users/alice"), .text(", ../Users/bob change...")], as: .launchItem),
+                           "when \(path), /Users/<other-user>, ../Users/<other-user> change...")
+        }
+        XCTAssertEqual(redactor.redact([.path("/opt//users/a/../server.js")], as: .launchItem), "/opt//Users/<other-user>/../server.js")
+        // Whoever writes a plist picks how many dots a value holds, and they stay as they are.
+        for dots in [3, 15, 16, 40].map({ String(repeating: ".", count: $0) }) {
+            XCTAssertEqual(redactor.redact([.text(dots), .path("/opt/\(dots)/../lib/.."), .text(dots)], as: .launchItem), "\(dots)/opt/\(dots)/../lib/..\(dots)")
+        }
+    }
+
+    /// A file's own name stays in a folder of the name that holds no accounts.
+    func testAFilesOwnNameStaysInAPersonalPath() {
+        for path in ["/Users/other/users/server..js", "/Users/other/a/../users/server..js"] {
+            XCTAssertEqual(redactor.redact([.path(path)], as: .launchItem), "/Users/<other-user>/<folders>/server..js", path)
+        }
+        XCTAssertEqual(redactor.redact([.path("/Users/other/a/../users/server.js")], as: .launchItem), "/Users/<other-user>/<folders>/server.js")
+        let elsewhere = Redactor(home: "/Volumes/Homes/staff/username", username: "username", machineNames: [])
+        XCTAssertEqual(elsewhere.redact("/Volumes/Homes/staff/server..js", as: .program), "/Volumes/<volume>/staff/server..js", "a name with two dots goes nowhere")
+    }
+
+    /// A path that is followed is read after everything else is replaced, so what goes out
+    /// without a ".." in the text goes out with one too.
+    func testWhatIsReplacedStaysReplacedInAPathThatGoesUp() {
+        for (home, name) in [("/Volumes/SSD/username", "/Volumes/SSD/Username"), ("/home/username", "/home/Username"), ("/Volumes/Homes/staff/username", "/Volumes/Homes/staff/Username")] {
+            let elsewhere = Redactor(home: home, username: "username", machineNames: [])
+            XCTAssertEqual(elsewhere.redact("ruby \(name)/../username/x.rb", as: .program), "ruby <home>/../<user>/x.rb", home)
+            XCTAssertEqual(elsewhere.redact([.path("/opt/mnt/\(name)/../username/x")], as: .launchItem), "/opt/mnt/<home>/../<user>/x", home)
+        }
+        XCTAssertEqual(redactor.redact("/opt/../Users/fe80::abcd:1234/x", as: .launchItem), "/opt/../Users/<private-ip>/x")
+        XCTAssertEqual(redactor.redact("/Users/username/../fd12:3456:789a::1/x", as: .launchItem), "<home>/../<private-ip>/x")
+        let named = Redactor(home: "/Users/username", username: "username", machineNames: ["User's Computer"])
+        XCTAssertEqual(named.redact("/opt/../Users/com.User's Computer.helper/x", as: .launchItem), "/opt/../Users/<other-user>/x")
+        XCTAssertEqual(named.redact("/opt/../lib/com.User's Computer.helper/x", as: .launchItem), "/opt/../lib/com.<machine>.helper/x")
+        let disk = "a " + String(repeating: "b", count: 248)
+        XCTAssertEqual(redactor.redact("/Volumes/\(disk)/Users/Username/x /opt/../y", as: .program), "/Volumes/<volume> \(disk.dropFirst(2))<home>/x /opt/../y")
     }
 
     /// Each path a value holds whole is cut where it stands, and the rest of the value is
@@ -297,6 +454,48 @@ final class RedactorTests: XCTestCase {
         for (place, path) in inVolumes {
             let time = seconds(path)
             XCTAssertLessThan(time, ordinary * (place.hasSuffix("on a disk in the home") ? 2.5 : 3.5), "\(place): \(time / ordinary) times the \(ordinary) s of ordinary folders")
+        }
+    }
+
+    /// Whoever writes a plist picks how many ".." its paths hold, and how long a name stands
+    /// before them.
+    func testFollowingManyPartsTakesTimeInProportionToThem() {
+        assertTimeGrowsInProportion(from: 200, input: { count in
+            "/Volumes/\(String(repeating: "a", count: count * 50))/Users/x" + (0..<count).map { "/../item\($0)" }.joined()
+        }, { value in
+            XCTAssertFalse(redactor.redact(value, as: .launchItem).contains("item"))
+        })
+        assertTimeGrowsInProportion(from: 200, input: { count in
+            (0..<count).map { "/Users/username/../item\($0)" }.joined(separator: ", ")
+        }, { value in
+            XCTAssertFalse(redactor.redact(value, as: .launchItem).contains("item"))
+        })
+        assertTimeGrowsInProportion(from: 2000, input: { count in
+            String(repeating: "/Users/username:", count: count) + "/opt/../Users/item"
+        }, { value in
+            XCTAssertFalse(redactor.redact(value, as: .launchItem).contains("item"))
+        })
+    }
+
+    /// Following a path costs about what the rest of the redaction does, with disks mounted too.
+    func testFollowingAPathCostsAboutAsMuchAsRedactingIt() {
+        let disks = ["Spare Disk", "Client NAS", "Backup", "Photos", "Time Machine", "Music", "a", String(repeating: "Long disk ", count: 25)]
+        let redactor = Redactor(home: "/Users/username", username: "username", machineNames: [], volumeNames: disks)
+        func seconds(_ parts: [Fact.Part]) -> Double {
+            (0..<3).map { _ in
+                let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                _ = redactor.redact(parts, as: .launchItem)
+                return Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e9
+            }.min()!
+        }
+        let shapes: [(String, (String) -> [Fact.Part])] = [
+            ("400 watched paths", { up in (0..<400).flatMap { [.path("/opt/username/Users/x\($0)/\(up)/y"), .text(", ")] } }),
+            ("the home 2000 times", { up in [.text(String(repeating: "/Users/username", count: 2000) + "/" + up)] }),
+            ("a long folder and 1000 parts", { up in [.text("/Volumes/" + String(repeating: "a", count: 240) + "/Users/x" + String(repeating: "/\(up)/y", count: 1000))] }),
+        ]
+        for (name, parts) in shapes {
+            let (followed, ordinary) = (seconds(parts("..")), seconds(parts("up")))
+            XCTAssertLessThan(followed, ordinary * 6, "\(name): \(followed / ordinary) times the \(ordinary) s without \"..\"")
         }
     }
 
@@ -707,7 +906,7 @@ final class RedactionReviewTableTests: XCTestCase {
             (username, .launchItem, "/Volumes/Untitled 1/Users/other/x", "/Volumes/<volume> 1/Users/<other-user>/x"),
             (username, .launchItem, "/Volumes/Backup Drive/Users/other/bin/tool", "/Volumes/<volume> Drive/Users/<other-user>/bin/tool"),
             (username, .launchItem, "/Volumes/.timemachine/ABC/2026.backup/Macintosh HD - Data/Users/other/x", "/Volumes/<volume>/ABC/2026.backup/Macintosh HD - Data/Users/other/x"),
-            (username, .launchItem, "/Users/username/../../Users/other/x", "<home>/../../Users/other/x"),
+            (username, .launchItem, "/Users/username/../../Users/other/x", "<home>/../../Users/<other-user>/x"),
             (username, .program, "-I/Users/other/include", "-I/Users/other/include"),
             (username, .launchItem, "/Users/other(old)/x", "/Users/<other-user>(old)/x"),
             (username, .launchItem, "/Users/other user/x", "/Users/<other-user> user/x"),

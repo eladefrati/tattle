@@ -133,13 +133,24 @@ struct Redactor: Sendable {
     /// A value in parts as a prompt carries it: each path cut where it stands, then the whole
     /// redacted as any text.
     func redact(_ parts: [Fact.Part], as context: Context) -> String {
-        let text = parts.map { part in
-            switch part {
-            case .text(let text): text
-            case .path(let path): cut(path: path)
-            }
+        // A path that was cut holds no name its ".." leads to, which its text alone would not
+        // show. There ".." is written as a longer run of dots than any in the value: every pass
+        // reads one as it reads the other. A value with a long run of its own is read as text, so
+        // that it cannot make each ".." long.
+        var dots = 0, longest = 2
+        for byte in parts.lazy.flatMap(\.text.utf8) {
+            dots = byte == UInt8(ascii: ".") ? dots + 1 : 0
+            longest = max(longest, dots)
         }
-        return redact(text.joined(), as: context)
+        let up = longest < 16 ? String(repeating: ".", count: longest + 1) : ".."
+        let text = parts.map { part in
+            guard case .path(let path) = part, path.hasPrefix("/") else { return part.text }
+            let sent = cut(path: path)
+            guard sent.range(of: "/..", options: .literal) != nil else { return sent }
+            return sent.utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false)
+                .map { $0.elementsEqual("..".utf8) ? up[...] : Substring($0) }.joined(separator: "/")
+        }
+        return redact(text.joined(), as: context, up: up).replacingOccurrences(of: up, with: "..")
     }
 
     /// macOS's own folders in a home folder, and in its Library: the same on every Mac.
@@ -158,18 +169,29 @@ struct Redactor: Sendable {
     /// is where software is installed and goes out whole.
     ///
     /// The path's parts are the file system's: a repeated or a trailing slash and a "." part
-    /// name nothing. A ".." part is followed only where the path would go out whole with it
-    /// read as a folder's name: "/Applications/../Users/other/dev/x" is in an account. One that
-    /// leaves an account again for where software is installed goes out as where it leads,
-    /// without the folders it went through.
+    /// name nothing. A path with a ".." part is cut as it is written, with ".." as a folder's
+    /// name. One that would go out whole so is cut as where it leads:
+    /// "/Applications/../Users/other/dev/x" is in an account, and one that leaves an account
+    /// again for where software is installed goes out without the folders it went through.
+    /// The last part of one cut as it is written is replaced where the path leads to an account,
+    /// a disk or the home: "/Users/username/../other".
     func cut(path: String) -> String {
         guard path.hasPrefix("/") else { return path }
         let parts = Self.parts(of: path)
-        if let cut = cut(path, readAs: parts) { return cut }
+        if let cut = cut(path, readAs: parts) {
+            guard parts.contains(".."), let last = parts.last, cut.hasSuffix("/" + last), let name = nameLed(to: Self.follow(parts)) else { return cut }
+            return cut.dropLast(last.count) + name
+        }
         guard parts.contains("..") else { return path }
         var wasPersonal = false
         let followed = Self.follow(parts) { left in wasPersonal = wasPersonal || isPersonal(left) }
-        if let cut = cut(path, readAs: followed) { return cut }
+        if let cut = cut(path, readAs: followed) {
+            // As it is written, a home that stands further in is still the home to the passes.
+            let homeFolders = home.split(separator: "/")
+            guard let last = followed.last, !homeFolders.isEmpty, followed.count >= homeFolders.count, cut.hasSuffix("/" + last),
+                  zip(followed.suffix(homeFolders.count), homeFolders).allSatisfy(Self.isSame) else { return cut }
+            return cut.dropLast(last.count) + "<user>"
+        }
         guard wasPersonal else { return path }
         // The passes over text read a name by what is written before it, which is gone once the
         // path is followed: they read the path first. A folder whose own name holds the home's
@@ -177,6 +199,22 @@ struct Redactor: Sendable {
         // looked for.
         let read = redactFolders(redactHome(path.replacingOccurrences(of: "<home>", with: "\0")))
         return ("/" + Self.follow(Self.parts(of: read), homeStays: true).joined(separator: "/")).replacingOccurrences(of: "\0", with: "<home>")
+    }
+
+    /// The placeholder for a path's last part where that is an account's, a disk's or the home's
+    /// name. Those beside the home are accounts, wherever it is.
+    private func nameLed(to parts: [Substring]) -> String? {
+        guard let last = parts.last, last != ".." else { return nil }
+        let parent = parts.dropLast().last.map { Self.anyCase($0) }
+        let folder = "/" + parts.dropLast().map { $0 + "/" }.joined()
+        func cut(_ name: Substring) -> String? { self.cut(folder + name, readAs: Self.parts(of: folder + name)) }
+        let homeFolders = home.split(separator: "/")
+        if let name = homeFolders.last, parent == homeFolders.dropLast().last.map({ Self.anyCase($0) }), cut(name)?.hasSuffix("<home>") == true {
+            return Self.isSame(last, name) ? "<user>" : Self.isSame(last, "Shared") ? nil : Self.account
+        }
+        guard parent == "USERS" || parent == "VOLUMES" else { return nil }
+        let sent = cut(last)
+        return [Self.account, Self.disk].first { sent?.hasSuffix("/" + $0) == true }
     }
 
     private static func parts(of path: String) -> [Substring] {
@@ -359,6 +397,11 @@ struct Redactor: Sendable {
     }
 
     func redact(_ text: String, as context: Context) -> String {
+        redact(text, as: context, up: "..")
+    }
+
+    /// `up` is how a ".." is written in a path that was cut.
+    private func redact(_ text: String, as context: Context, up: String) -> String {
         let captured = context != .instructions
         var out = text
         // Home path before username: the path contains the username.
@@ -378,7 +421,181 @@ struct Redactor: Sendable {
         }
         if context == .host { out = redactPrivateHosts(out) }
         out = redactUsername(out, in: context)
-        return Self.redactAddresses(out, spelledWithHyphens: captured)
+        out = Self.redactAddresses(out, spelledWithHyphens: captured)
+        // Last: it can only replace more than the passes before it did.
+        return captured ? followed(out, up: up) : out
+    }
+
+    private static let account = "<other-user>", disk = "<volume>"
+
+    /// A folder a path goes through.
+    private struct Folder {
+        /// The placeholder for a name straight in it, where accounts or disks can be.
+        var names: String?
+        /// Whether a Users or a Volumes folder in it can be macOS's own.
+        var isTop = false
+        /// Whether it is called Volumes. Wherever one is, the passes take a folder in it for a disk.
+        var isVolumes = false
+        /// How many of the home's folders lead here, itself one of them.
+        var homeDepth = 0
+    }
+
+    /// The names a path leads to by "..", which the passes before take for names in a folder
+    /// called "..". Each path is followed, and past a ".." a name straight in a folder that can
+    /// hold accounts or disks is replaced, and so is each of the home's folders.
+    ///
+    /// A text does not show where a path in it starts. After a space or a punctuation mark one
+    /// can start or go on, and it is read as both: an ordinary word is lost there sooner than a
+    /// name is sent. Past a ".." written as `up`, another run of dots, nothing is replaced.
+    private func followed(_ text: String, up: String) -> String {
+        guard text.range(of: "..", options: .literal) != nil else { return text }
+        let homeFolders = home.isEmpty ? ["Users", "<user>"] : home.split(separator: "/")
+        var folders = [Folder(isTop: true)]
+        // A path can start in the folder this deep, and in any that one is left for by "..".
+        var start = 1
+        var wentUp = false, hasGoneUp = false
+        typealias Name = (range: Range<Substring.Index>, placeholder: String, isInHome: Bool)
+
+        /// Goes into a folder. Returns what to replace of its name.
+        func enter(_ part: Substring) -> Name? {
+            let parent = folders[folders.count - 1]
+            let word = Self.lastWord(of: part)
+            let isOneWord = word.startIndex == part.startIndex
+            let isTop = parent.isTop || parent.isVolumes || folders.count == start || !isOneWord
+            let called = (5...9).contains(word.utf8.count) && "UuVv".utf8.contains(word.utf8.first ?? 0) ? Self.anyCase(word) : ""
+            var folder = Folder(isTop: parent.isVolumes || parent.names != nil || Self.endsInMark(part), isVolumes: called == "VOLUMES")
+            if isTop, !called.isEmpty { folder.names = called == "USERS" ? Self.account : called == "VOLUMES" ? Self.disk : nil }
+            var homeEnd: Substring.Index?
+            for depth in [parent.homeDepth, parent.isVolumes ? 1 : 0, 0] where homeEnd == nil && depth < homeFolders.count && (depth > 0 || isTop) {
+                homeEnd = Self.end(of: homeFolders[depth], in: part)
+                if homeEnd != nil { folder.homeDepth = depth + 1 }
+            }
+            let isHome = folder.homeDepth == homeFolders.count
+            // The folders beside the home can be accounts, wherever it is.
+            if folder.homeDepth > 0, folder.homeDepth == homeFolders.count - 1 { folder.names = folder.names ?? Self.account }
+            folder.isTop = folder.isTop || isHome
+            folders.append(folder)
+            if !isOneWord { start = folders.count }
+
+            if isOneWord, called == "USERS" || called == "VOLUMES" { return nil }
+            if let homeEnd, isHome { return (part.startIndex..<homeEnd, "<user>", true) }
+            if let names = parent.names {
+                guard let range = name(in: part, isDisk: names == Self.disk),
+                      names == Self.disk || !Self.isSame(part[range], "Shared") else { return nil }
+                return (range, names, folder.homeDepth > 1)
+            }
+            return homeEnd.flatMap { folder.homeDepth > 1 ? (part.startIndex..<$0, "<folders>", true) : nil }
+        }
+
+        /// Goes where a part between two slashes leads.
+        func step(_ part: Substring) -> Name? {
+            switch part {
+            case "": folders[folders.count - 1].isTop = true
+            case ".": break
+            case "..", up:
+                wentUp = part == ".."
+                if folders.count > 1 { folders.removeLast() }
+                start = min(start, folders.count)
+            default: return enter(part)
+            }
+            return nil
+        }
+
+        func enterHome() {
+            _ = step("")
+            for folder in homeFolders { _ = enter(folder) }
+        }
+
+        /// Goes into what a text holds between two slashes, or before the first one.
+        func read(_ part: Substring, isFirst: Bool) -> Name? {
+            let home = part.utf8.contains(UInt8(ascii: "<")) ? part.range(of: "<home>", options: [.backwards, .literal]) : nil
+            let before = home.map { part[..<$0.lowerBound] } ?? part
+            let word = Self.lastWord(of: before)
+            let startsPath = isFirst || word.startIndex > part.startIndex
+            let end = home == nil ? word : Self.lastWord(of: part)
+            if end == ".." { wentUp = true }
+            // A placeholder tells what the folder it stands in holds. It can itself stand for a
+            // folder called Volumes, for one of the home's or, on a disk called Users, for one
+            // that holds accounts.
+            let isDisk = before.hasPrefix(Self.disk), isAccount = before.hasPrefix(Self.account)
+            let parent = folders.count - 1
+            let isOthersHome = startsPath && word.hasPrefix("~") && word != "~"
+            if isDisk || isAccount || isOthersHome { folders[parent].names = isDisk ? Self.disk : Self.account }
+            var name: Name?
+            // The login can name any folder: it is the home's where the home can stand.
+            if before == "<user>" { _ = step(username[...]) } else { name = step(before) }
+            if isDisk || isAccount {
+                (folders[parent + 1].isVolumes, folders[parent + 1].homeDepth) = (true, folders[parent].homeDepth + 1)
+                if folders[parent].isTop { folders[parent + 1].names = Self.account }
+            }
+            if startsPath, word == "~" { enterHome() }
+            if let home {
+                enterHome()
+                if end.startIndex > home.upperBound { start = folders.count }
+            }
+            return name
+        }
+
+        var out = ""
+        for (index, bytes) in text.utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false).enumerated() {
+            let part = Substring(bytes)
+            let name = read(part, isFirst: index == 0)
+            hasGoneUp = hasGoneUp || wentUp
+            if index > 0 { out += "/" }
+            // The home's own folders can stand before the ".." that leads to it.
+            if index > 0, let name, wentUp || name.isInHome {
+                out += part[..<name.range.lowerBound] + name.placeholder + part[name.range.upperBound...]
+            } else {
+                out += part
+            }
+        }
+        return hasGoneUp ? out : text
+    }
+
+    /// Where the name of a folder or a disk ends in a part that starts with it, in any case.
+    private static func end(of name: Substring, in part: Substring) -> Substring.Index? {
+        // Most are told apart by a letter, many times faster. Only "s" and "k" have a case that
+        // is not ASCII.
+        func differ(_ a: UInt8, _ b: UInt8) -> Bool { a < 128 && a | 0x20 != b | 0x20 && (b < 128 || !"sSkK".utf8.contains(a)) }
+        guard !part.isEmpty, !zip(name.utf8, part.utf8).contains(where: differ) else { return nil }
+        if part == name { return part.endIndex }
+        guard let end = part.range(of: name, options: [.anchored, .caseInsensitive])?.upperBound else { return nil }
+        // A dot that ends a sentence is no part of the name.
+        return part[end...].unicodeScalars.first { $0 != "." }.map(isInName) == true ? nil : end
+    }
+
+    /// The first word of a part, or the mounted disk's name it starts with. Nil where a pass
+    /// before replaced it.
+    private func name(in part: Substring, isDisk: Bool) -> Range<Substring.Index>? {
+        if isDisk, let end = volumeNames.compactMap({ Self.end(of: $0[...], in: part) }).max() { return part.startIndex..<end }
+        let scalars = part.unicodeScalars
+        func isInWord(_ scalar: Unicode.Scalar) -> Bool { Self.isInName(scalar) || scalar == "<" || scalar == ">" }
+        guard let first = scalars.firstIndex(where: { isInWord($0) || $0.properties.isWhitespace }) else { return nil }
+        let word = scalars[first...].prefix(while: isInWord)
+        // A dot that ends a sentence stays.
+        guard let last = word.lastIndex(where: { $0 != "." }), word.first != "<" || word.firstIndex(of: ">") != last else { return nil }
+        return first..<scalars.index(after: last)
+    }
+
+    /// What follows the last character of a part that a name rarely holds.
+    private static func lastWord(of part: Substring) -> Substring {
+        let scalars = part.unicodeScalars
+        return part[(scalars.lastIndex { !isInName($0) }.map(scalars.index(after:)) ?? part.startIndex)...]
+    }
+
+    private static let lettersAndDigits = CharacterSet.alphanumerics
+
+    /// Whether `pathName` holds a character.
+    private static func isInName(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar {
+        case "a"..."z", "A"..."Z", "0"..."9", "_", ".", "-", "~", "@", "+", "%": true
+        default: !scalar.isASCII && lettersAndDigits.contains(scalar)
+        }
+    }
+
+    /// Whether a path can start straight after a part, as `afterMark` reads it.
+    private static func endsInMark(_ part: Substring) -> Bool {
+        part.unicodeScalars.last.map { !isInName($0) || "~@+%".unicodeScalars.contains($0) } ?? true
     }
 
     /// On a path boundary: home "/Users/u" must not take the front off "/Users/user/...".

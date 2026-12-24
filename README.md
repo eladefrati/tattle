@@ -284,17 +284,21 @@ A name is replaced only where Tattle can tell it from an ordinary word, so some 
   written and as the file system reads it, without its repeated slashes and `.` parts, and
   the last part is replaced whatever it holds, so `~/Users/Shared Stuff` and
   `~/Volumes/(Backup)` go out as placeholders too.
-- A `..` part is followed only in a path that would otherwise be sent whole:
-  `/Applications/../Users/other/dev/x` goes out as `/Users/<other-user>/<folders>/x`, and
-  `/Applications/../Users/other/../../opt/tool`, which leaves the account again, as
-  `/opt/tool`. Under your home, another account's or another disk it is read as a folder's
-  name, so the last part of `~/../other` is sent as it is.
+- A path with a `..` part is cut as it is written, with `..` as a folder's name, and its last
+  part is replaced where the path leads to an account, a disk or your home: `~/../other` goes
+  out as `<home>/<folders>/<other-user>`. One that would go out whole so is cut as where it
+  leads: `/Applications/../Users/other/dev/x` goes out as `/Users/<other-user>/<folders>/x`,
+  and `/Applications/../Users/other/../../opt/tool`, which leaves the account again, as
+  `/opt/tool`.
 - A path loses its folders only where Tattle holds it whole: a program's, a plist's, a file a
   startup item watches. A path inside other text, such as a reason macOS gave, keeps them.
   There, a disk's name with spaces or punctuation is replaced whole only while the disk is
   mounted, and another account's folder is replaced only at the start of a path or straight
   after a disk's root, and only up to the first space or punctuation a name rarely holds, so
   `/Users/Other User` keeps `User`.
+- After a `..` in such text, each word that can be the name of an account, a disk or your home
+  is replaced. Text does not show where a path in it starts, so an ordinary word can go too:
+  `/opt/My App/../users/server` loses `server`.
 
 </details>
 
