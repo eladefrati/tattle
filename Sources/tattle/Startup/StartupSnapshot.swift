@@ -360,6 +360,7 @@ struct StartupSnapshot: Equatable, Sendable {
                 }
             }
             let runsNamedFile = started?.runsNamedFile ?? (job?.root != .another)
+            let itemState = loginItemState(item, job: job, recordJobs: recordJobs[index] ?? [], state: state)
             // The id the row has once the plist is read and the record joins it. A second record
             // for the plist keeps its own.
             let plistPath = item.legacy ? plist?.path : nil
@@ -372,8 +373,8 @@ struct StartupSnapshot: Equatable, Sendable {
                 name: item.name,
                 program: program,
                 arguments: job?.arguments ?? [],
-                trigger: trigger(for: item),
-                state: loginItemState(item, job: job, recordJobs: recordJobs[index] ?? [], state: state),
+                trigger: trigger(for: item, place: job.flatMap { place(of: $0, in: itemState) }),
+                state: itemState,
                 signature: started?.signature,
                 codeVersion: started?.version ?? .unknown,
                 developer: runsNamedFile ? item.developerName ?? container?.developerName : nil,
@@ -534,7 +535,8 @@ struct StartupSnapshot: Equatable, Sendable {
             if !item.enabled { return .notTurnedOn }
             if !item.allowed { return .off }
             // An agent launchd has loaded and is not running reads as any such job does.
-            return loaded.map { .idle(lastExitStatus: $0.lastExitStatus) } ?? .enabled
+            if let loaded { return .idle(lastExitStatus: loaded.lastExitStatus) }
+            return job?.sessionLimit.map { .limited(to: $0) } ?? .enabled
         // No record has shown what the enabled bit does for the other kinds: they keep to the
         // allowed bit.
         default:
@@ -542,10 +544,11 @@ struct StartupSnapshot: Equatable, Sendable {
         }
     }
 
-    private static func trigger(for item: LoginItem) -> String? {
+    /// `place` is where an agent loads that is limited to sessions other than the user's own.
+    private static func trigger(for item: LoginItem, place: String?) -> String? {
         switch item.kind {
         case .app, .loginItemHelper: "at login"
-        case .agent: "at login, by its app"
+        case .agent: (place ?? "at login") + ", by its app"
         case .daemon: "at boot, by its app"
         case .backgroundRefresh: "in the background"
         case .spotlightImporter: "when Spotlight indexes its files"

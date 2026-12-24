@@ -653,14 +653,15 @@ final class StartupSnapshotTests: XCTestCase {
             return try XCTUnwrap(StartupSnapshot.build(launchd: .init(items: [item], appleCount: 0, unreadable: []), loginItems: [], state: state,
                                                        signature: { _ in nil }).items.first)
         }
+        let limited = [["LoginWindow"]: "login window only", ["StandardIO"]: "ssh sessions only", ["LoginWindow", "StandardIO"]: "login window and ssh only"]
         let cases: [(sessions: [String], load: LaunchDomain?)] = [
-            (["LoginWindow"], nil), (["LoginWindow", "StandardIO"], nil),
+            (["LoginWindow"], nil), (["StandardIO"], nil), (["LoginWindow", "StandardIO"], nil),
             ([], .gui), (["Aqua"], .gui), (["Background"], .user), (["Aqua", "Background"], .gui),
             (["LoginWindow", "Aqua"], .gui), (["LoginWindow", "Background"], .user),
         ]
         for (sessions, load) in cases {
             let row = try row(sessions)
-            XCTAssertEqual(row.state.text, sessions == ["LoginWindow"] ? "login window only" : "not loaded", "\(sessions)")
+            XCTAssertEqual(row.state.text, limited[sessions] ?? "not loaded", "\(sessions)")
             XCTAssertEqual(row.offersLoad, load != nil, "\(sessions)")
             if let load { XCTAssertEqual(row.launchDomain, load, "\(sessions)") }
         }
@@ -672,10 +673,11 @@ final class StartupSnapshotTests: XCTestCase {
         XCTAssertFalse(try row([], state: state).offersLoad, "loaded already")
     }
 
-    /// An agent limited to the login window alone says so and why nothing more is known, in
-    /// place of `not loaded`, which is all launchd's answer for the user's domains can say of
-    /// it. What launchd does say of it comes first: loaded, disabled, or a domain not read.
-    func testAnAgentLimitedToTheLoginWindowSaysSo() throws {
+    /// An agent limited to the login window, to ssh sessions or to both says so and why nothing
+    /// more is known, in place of `not loaded`, which is all launchd's answer for the user's
+    /// domains can say of it. What launchd does say of it comes first: loaded, disabled, or a
+    /// domain not read.
+    func testAnAgentLimitedToSessionsTattleCannotSeeSaysSo() throws {
         func row(_ sessions: [String], scope: LaunchdItem.Scope = .globalAgent, disabled: Bool = false,
                  state: LaunchctlState = LaunchctlState()) throws -> StartupItem {
             var item = job("com.acme.agent", scope: scope, disabled: disabled)
@@ -684,21 +686,32 @@ final class StartupSnapshotTests: XCTestCase {
                                                        signature: { _ in nil }).items.first)
         }
         func reason(_ row: StartupItem) -> String? { row.facts.first { $0.name == "Reason" }?.value }
+        let limits = [
+            (["LoginWindow"], "login window only", "It loads only at the login window, where Tattle cannot see whether it is running"),
+            (["StandardIO"], "ssh sessions only", "It loads only in ssh sessions, where Tattle cannot see whether it is running"),
+            (["StandardIO", "LoginWindow"], "login window and ssh only",
+             "It loads only at the login window and in ssh sessions, where Tattle cannot see whether it is running"),
+        ]
         for scope in [LaunchdItem.Scope.globalAgent, .userAgent] {
-            let limited = try row(["LoginWindow"], scope: scope)
-            XCTAssertEqual(limited.state.text, "login window only")
-            XCTAssertEqual(reason(limited), "It loads only at the login window, where Tattle cannot see whether it is running")
-            XCTAssertFalse(limited.state.isActive)
-            XCTAssertFalse(limited.offersLoad)
+            for (sessions, text, why) in limits {
+                let limited = try row(sessions, scope: scope)
+                XCTAssertEqual(limited.state.text, text)
+                XCTAssertEqual(reason(limited), why)
+                XCTAssertFalse(limited.state.isActive)
+                XCTAssertFalse(limited.offersLoad)
+            }
         }
-        for sessions in [[], ["Aqua"], ["Background"], ["StandardIO"], ["LoginWindow", "Aqua"], ["LoginWindow", "StandardIO"]] {
+        for sessions in [[], ["Aqua"], ["Background"], ["LoginWindow", "Aqua"], ["StandardIO", "Background"]] {
             let other = try row(sessions)
             XCTAssertEqual(other.state, .notLoaded, "\(sessions)")
             XCTAssertNil(reason(other), "\(sessions)")
         }
         XCTAssertEqual(try row(["LoginWindow"], scope: .daemon).state, .notLoaded, "the key is an agent's")
 
+        XCTAssertEqual(try row(["StandardIO"], scope: .daemon).state, .notLoaded, "the key is an agent's")
+
         XCTAssertEqual(try row(["LoginWindow"], disabled: true).state, .disabled)
+        XCTAssertEqual(try row(["StandardIO"], disabled: true).state, .disabled)
         XCTAssertEqual(try row(["LoginWindow"], state: .init(gui: .init(overrides: ["com.acme.agent": true]))).state, .disabled)
         XCTAssertEqual(try row(["LoginWindow"], state: .init(gui: .init(unread: "x"))).state, .unknown(reason: "x"))
         for service in [LaunchctlState.Service(pid: 5, lastExitStatus: nil), .init(pid: nil, lastExitStatus: 0)] {
@@ -706,6 +719,38 @@ final class StartupSnapshotTests: XCTestCase {
             XCTAssertEqual(loaded.state, service.pid.map { .running(pid: $0) } ?? .idle(lastExitStatus: 0))
             let held = try row(["LoginWindow"], state: .init(gui: .init(services: ["com.acme.agent": service], jobPaths: ["com.acme.agent": "/x/other.plist"])))
             XCTAssertEqual(held.state.text, "login window only", "another plist's job is not this one")
+        }
+    }
+
+    /// An agent an app registered whose plist limits it so reads as any such agent does, not
+    /// `on`. Its switches and what launchd has loaded come first.
+    func testARegisteredAgentLimitedToSessionsTattleCannotSeeSaysSo() throws {
+        let limits = [(["LoginWindow"], "login window only", "at the login window"), (["StandardIO"], "ssh sessions only", "in ssh sessions"),
+                      (["LoginWindow", "StandardIO"], "login window and ssh only", "at the login window and in ssh sessions")]
+        for (sessions, text, place) in limits {
+            let plist: [String: Any] = ["Label": "com.example.launcher", "BundleProgram": "Contents/Resources/ExampleLauncher", "LimitLoadToSessionType": sessions]
+            let records = try registered(plist: plist).records
+            let limited = try row(records)
+            XCTAssertEqual(limited.state.text, text)
+            XCTAssertEqual(limited.facts.first { $0.name == "Reason" }?.value, "It loads only \(place), where Tattle cannot see whether it is running")
+            XCTAssertEqual(limited.trigger, "\(place), by its app")
+            XCTAssertEqual(limited.whyHere(gone: false), "It runs \(place), by its app. It belongs to Example.")
+            XCTAssertFalse(limited.state.isActive)
+
+            for (enabled, allowed, expected) in [(true, false, StartupItem.State.off), (false, true, .notTurnedOn)] {
+                var off = records
+                (off[1].enabled, off[1].allowed) = (enabled, allowed)
+                XCTAssertEqual(try row(off).state, expected)
+                XCTAssertEqual(try row(off).trigger, "\(place), by its app")
+            }
+            for (pid, expected) in [(5, StartupItem.State.running(pid: 5)), (nil, .idle(lastExitStatus: nil))] as [(Int32?, StartupItem.State)] {
+                let loaded = try row(records, state: .init(gui: .init(services: ["com.example.launcher": .init(pid: pid, lastExitStatus: nil)])))
+                XCTAssertEqual(loaded.state, expected)
+                XCTAssertEqual(loaded.trigger, "at login, by its app")
+                XCTAssertEqual(loaded.whyHere(gone: false), "It runs at login, by its app. It belongs to Example.")
+            }
+            let daemon = try registered(.daemon, plist: plist).records
+            XCTAssertEqual(try row(daemon).state, .enabled, "the key is an agent's")
         }
     }
 
@@ -720,7 +765,8 @@ final class StartupSnapshotTests: XCTestCase {
             return try XCTUnwrap(StartupSnapshot.build(launchd: .init(items: [item], appleCount: 0, unreadable: []), loginItems: [], state: state,
                                                        signature: { _ in nil }).items.first)
         }
-        let limits = [(["LoginWindow"], "at the login window")]
+        let limits = [(["LoginWindow"], "at the login window"), (["StandardIO"], "in ssh sessions"),
+                      (["LoginWindow", "StandardIO"], "at the login window and in ssh sessions")]
         let january = Calendar.current.monthSymbols[0]
         let listed = Trigger.CalendarEntry(minute: 0, hour: 3, month: 1), daily = Trigger.CalendarEntry(minute: 30, hour: 10)
         // What follows the place in the row, and in the sentence.

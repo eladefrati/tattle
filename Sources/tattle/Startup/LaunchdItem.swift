@@ -93,12 +93,14 @@ struct LaunchdItem: Equatable, Sendable {
     /// Sessions other than the user's own that an agent can be limited to: it loads in none of
     /// the domains Tattle reads.
     enum SessionLimit: Equatable, Sendable {
-        case loginWindow
+        case loginWindow, ssh, loginWindowAndSSH
 
         /// What the row says in place of the job's state.
         var text: String {
             switch self {
             case .loginWindow: "login window only"
+            case .ssh: "ssh sessions only"
+            case .loginWindowAndSSH: "login window and ssh only"
             }
         }
 
@@ -106,6 +108,8 @@ struct LaunchdItem: Equatable, Sendable {
         var place: String {
             switch self {
             case .loginWindow: "at the login window"
+            case .ssh: "in ssh sessions"
+            case .loginWindowAndSSH: "at the login window and in ssh sessions"
             }
         }
     }
@@ -116,6 +120,8 @@ struct LaunchdItem: Equatable, Sendable {
         guard scope != .daemon else { return nil }
         return switch Set(sessionTypes) {
         case ["LoginWindow"]: .loginWindow
+        case ["StandardIO"]: .ssh
+        case ["LoginWindow", "StandardIO"]: .loginWindowAndSSH
         default: nil
         }
     }
