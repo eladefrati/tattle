@@ -1,3 +1,4 @@
+import os
 import XCTest
 @testable import tattle
 
@@ -540,6 +541,51 @@ final class ProcessSnapshotTests: XCTestCase {
         XCTAssertEqual(try rules.lookup(kind: .process, key: "claude")?.owner, "Anthropic")
         XCTAssertNil(try rules.lookup(kind: .process, key: "Slack Helper (GPU)"))
         XCTAssertNil(try rules.lookup(kind: .process, key: "mdnsresponder"), "process names are case-sensitive")
+    }
+
+    /// A refresh asked for while a reading runs is for something that changed since that
+    /// reading read it, a process that was just quit: it gets a reading of its own after that
+    /// one, late enough after it that its rows still have their CPU shares.
+    @MainActor
+    func testARefreshAskedForDuringAReadingGetsAnotherAfterIt() async throws {
+        let started = Date(timeIntervalSince1970: 1_700_000_000)
+        func process(_ pid: Int32, cpuSeconds: Double) -> ProcessEntry {
+            ProcessEntry(pid: pid, parentPid: 1, uid: 501, name: "tool\(pid)", path: "/x/tool\(pid)", started: started,
+                         usage: ProcessUsage(memoryBytes: 1 << 20, cpuSeconds: cpuSeconds, memoryIsFootprint: true))
+        }
+        let table = OSAllocatedUnfairLock(initialState: [process(700, cpuSeconds: 1), process(701, cpuSeconds: 1)])
+        let readings = OSAllocatedUnfairLock(initialState: 0)
+        let reached = DispatchSemaphore(value: 0), held = DispatchSemaphore(value: 0)
+        let observer = ProcessesObserver(entries: { _ in
+            // The second reading waits, having read the table.
+            let entries = table.withLock { $0 }
+            if readings.withLock({ count in count += 1; return count }) == 2 {
+                reached.signal()
+                held.wait()
+            }
+            return entries
+        })
+        await observer.refresh()
+        try await Task.sleep(for: .milliseconds(600))
+
+        let running = Task { await observer.refresh() }
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                reached.wait()
+                continuation.resume()
+            }
+        }
+        // The process quits after that reading read the table, and its detail asks for a refresh.
+        let left = [process(701, cpuSeconds: 2)]
+        table.withLock { $0 = left }
+        let asked = Task { await observer.refresh() }
+        await Task.yield()
+        held.signal()
+        await running.value
+        await asked.value
+        XCTAssertEqual(readings.withLock { $0 }, 3, "the refresh asked for meanwhile made a reading of its own")
+        XCTAssertNil(observer.snapshot?.item(pid: 700), "the process that quit is gone from the list")
+        XCTAssertNotNil(observer.snapshot?.item(pid: 701)?.cpu, "and the others keep a CPU share")
     }
 
     @MainActor

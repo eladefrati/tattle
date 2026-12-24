@@ -7,9 +7,18 @@ import Observation
 final class ProcessesObserver {
     private(set) var snapshot: ProcessSnapshot?
     private(set) var error: String?
-    private(set) var isLoading = false
+    /// The last reading that began, running or done.
+    private var reading: Task<Void, Never>?
+    /// The reading that begins when that one is done, and answers every refresh asked for until then.
+    private var following: Task<Void, Never>?
     private let signatures = SignatureCache()
     private var isContinuingReadings = false
+    private let entries: @Sendable ((Int32, String) -> SignatureCache.ProcessReading?) throws -> [ProcessEntry]
+
+    /// `entries` lists every process, reading each one's executable with what it is given.
+    init(entries: @escaping @Sendable ((Int32, String) -> SignatureCache.ProcessReading?) throws -> [ProcessEntry] = { try ProcessTable.read(reading: $0) }) {
+        self.entries = entries
+    }
 
     /// Said above the list while the last reading failed and the list is an older one.
     var staleNotice: String? { StaleNotice.text(for: "processes", from: snapshot?.takenAt, error: error) }
@@ -28,16 +37,33 @@ final class ProcessesObserver {
         }
     }
 
+    /// Readings never overlap, so an older one cannot land after a newer one. A refresh asked
+    /// for during a reading gets another after it: what it was asked for, a process that was
+    /// quit, may have changed since that reading read the table.
     func refresh() async {
-        guard !isLoading else { return }
-        isLoading = true
-        defer { isLoading = false }
-        let signatures = signatures
+        let next = following ?? Task { [reading] in
+            await reading?.value
+            self.reading = following
+            following = nil
+            await read()
+        }
+        following = next
+        await next.value
+    }
+
+    /// One reading. One that continues the last waits until a CPU share can be worked out
+    /// over the time since it, so a reading made right after another does not blank them.
+    private func read() async {
+        if isContinuingReadings, let last = snapshot?.takenAt {
+            let wait = ProcessSnapshot.shortestCPUGap - Date().timeIntervalSince(last)
+            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+        }
+        let (signatures, entries) = (signatures, entries)
         let previous = snapshot
         let continuesPrevious = isContinuingReadings
         let result = await Task.detached(priority: .userInitiated) { () -> Result<ProcessSnapshot, Error> in
             do {
-                let entries = try ProcessTable.read(reading: signatures.reading(of:at:))
+                let entries = try entries(signatures.reading(of:at:))
                 return .success(ProcessSnapshot.build(
                     entries: entries, previous: previous, continuesPrevious: continuesPrevious,
                     bundleSignature: signatures.signature(at:), runningApp: Self.runningAppBundle(pid:)))

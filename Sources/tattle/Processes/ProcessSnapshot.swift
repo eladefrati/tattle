@@ -332,6 +332,9 @@ struct ProcessSnapshot: Equatable, Sendable {
     /// The longest gap a CPU share is worked out over. The list is read every few seconds, so a
     /// longer one means the Mac slept or a read stalled, and the share would be an average over it.
     private static let longestCPUGap: TimeInterval = 10
+    /// The gap a CPU share is worked out over is longer than this. A reading made sooner after
+    /// the last has no shares.
+    static let shortestCPUGap: TimeInterval = 0.5
 
     func groups(sortedBy sort: Sort) -> [ProcessGroup] {
         switch sort {
@@ -365,7 +368,7 @@ struct ProcessSnapshot: Equatable, Sendable {
     ) -> ProcessSnapshot {
         let byPid = Dictionary(entries.map { ($0.pid, $0) }, uniquingKeysWith: { a, _ in a })
         let elapsed = previous.map { takenAt.timeIntervalSince($0.takenAt) } ?? 0
-        let comparesWithPrevious = continuesPrevious && elapsed > 0.5 && elapsed <= longestCPUGap
+        let comparesWithPrevious = continuesPrevious && elapsed > shortestCPUGap && elapsed <= longestCPUGap
         let earlier = comparesWithPrevious ? Dictionary((previous?.items ?? []).map { ($0.pid, $0) }, uniquingKeysWith: { a, _ in a }) : [:]
 
         var items: [ProcessItem] = []
