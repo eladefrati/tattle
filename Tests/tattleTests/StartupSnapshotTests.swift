@@ -914,6 +914,85 @@ final class StartupSnapshotTests: XCTestCase {
         XCTAssertEqual(rows(deleted), 1)
     }
 
+    /// The row of a deleted plist whose job still runs says so, whatever System Settings allows:
+    /// the job is found by the label that keeps the row, which a legacy record has only in its
+    /// identifier. A job launchd loaded from another plist is that plist's.
+    func testTheRecordOfADeletedPlistReadsAsItsRunningJob() {
+        let plist = "/Library/LaunchAgents/\(UUID().uuidString).plist"
+        func state(_ kind: LoginItem.Kind = .agent, bundle: String? = nil, allowed: Bool = true, in state: LaunchctlState) -> StartupItem.State? {
+            let record = login("8.com.acme.agent", name: "Acme", kind: kind, url: "file://" + plist, bundle: bundle, allowed: allowed, legacy: true)
+            return StartupSnapshot.build(launchd: .init(items: [], appleCount: 0, unreadable: []), loginItems: [record], state: state,
+                                         signature: { _ in nil }).items.first?.state
+        }
+        let domain = LaunchctlState.Domain(services: ["com.acme.agent": .init(pid: 5, lastExitStatus: nil)])
+        for allowed in [true, false] {
+            XCTAssertEqual(state(allowed: allowed, in: .init(gui: domain)), .running(pid: 5), "allowed \(allowed)")
+            XCTAssertEqual(state(allowed: allowed, in: .init(user: domain)), .running(pid: 5), "allowed \(allowed)")
+            XCTAssertEqual(state(.daemon, allowed: allowed, in: .init(system: domain)), .running(pid: 5), "allowed \(allowed)")
+        }
+        XCTAssertEqual(state(bundle: "com.acme.agent", in: .init(gui: domain)), .running(pid: 5), "a label the record names")
+
+        var loadedFrom = domain
+        loadedFrom.jobPaths = ["com.acme.agent": plist]
+        XCTAssertEqual(state(in: .init(gui: loadedFrom)), .running(pid: 5))
+        loadedFrom.jobPaths = ["com.acme.agent": "/Library/LaunchAgents/com.acme.other.plist"]
+        XCTAssertEqual(state(in: .init(gui: loadedFrom)), .running(pid: 5), "a plist with no row of its own")
+    }
+
+    /// The rows a snapshot has when launchd's one job of `com.acme.agent`, with pid 5, came from
+    /// `path`: each as its plist's file name, or its label, and its state.
+    private func rows(_ records: [LoginItem], listed: [LaunchdItem] = [], unreadable: [LaunchdReader.Unreadable] = [], path: String?,
+                      in domain: WritableKeyPath<LaunchctlState, LaunchctlState.Domain> = \.gui,
+                      _ change: (inout LaunchctlState) -> Void = { _ in }) -> [String] {
+        var state = LaunchctlState()
+        state[keyPath: domain].services = ["com.acme.agent": .init(pid: 5, lastExitStatus: nil)]
+        state[keyPath: domain].jobPaths = path.map { ["com.acme.agent": $0] } ?? [:]
+        change(&state)
+        return StartupSnapshot.build(launchd: .init(items: listed, appleCount: 0, unreadable: unreadable), loginItems: records, state: state,
+                                     signature: { _ in nil }).items.map { "\($0.plistURL?.lastPathComponent ?? $0.label): \($0.state.text)" }
+    }
+
+    /// macOS's record of a plist of the label `com.acme.agent`.
+    private func record(_ plist: String, _ kind: LoginItem.Kind = .agent, identifier: String = "8.com.acme.agent") -> LoginItem {
+        login(identifier, name: "Acme", kind: kind, url: URL(fileURLWithPath: plist).absoluteString, bundle: "com.acme.agent", legacy: true)
+    }
+
+    /// One row at most shows a job. Where launchd does not name the plist it came from, a listed
+    /// plist of the label comes first, then an item an app registered under it, then a plist
+    /// that is there, then the first of the deleted ones.
+    func testOneRowAtMostShowsTheJobOfALabelDeletedPlistsHad() throws {
+        let gone = record("/Library/LaunchAgents/gone.plist"), second = record("/Library/LaunchAgents/second.plist", identifier: "8.com.acme.second")
+        let here = job("com.acme.agent", plist: "/Library/LaunchAgents/here.plist"), other = job("com.acme.agent", plist: "/Library/LaunchAgents/other.plist")
+        for path in [nil, "(submitted by Acme[42])"] {
+            XCTAssertEqual(rows([gone, second], path: path), ["gone.plist: running, pid 5", "second.plist: on"])
+            XCTAssertEqual(rows([second, gone], path: path), ["second.plist: running, pid 5", "gone.plist: on"])
+        }
+        XCTAssertEqual(rows([gone], listed: [here], path: nil), ["here.plist: running, pid 5", "gone.plist: on"])
+        XCTAssertEqual(rows([gone, second], listed: [here], path: nil), ["here.plist: running, pid 5", "gone.plist: on", "second.plist: on"])
+        XCTAssertEqual(rows([gone], listed: [here], path: "(submitted by Acme[42])"), ["here.plist: not loaded", "gone.plist: on"])
+        XCTAssertEqual(rows([gone], listed: [here, other], path: nil), ["here.plist: state not known", "other.plist: state not known", "gone.plist: on"])
+        let daemon = job("com.acme.agent", scope: .daemon, plist: "/Library/LaunchDaemons/here.plist")
+        XCTAssertEqual(rows([record("/Library/LaunchDaemons/gone.plist", .daemon)], listed: [daemon], path: nil, in: \.system), ["here.plist: running, pid 5", "gone.plist: on"])
+        XCTAssertEqual(rows([gone], listed: [daemon], path: nil), ["here.plist: not loaded", "gone.plist: running, pid 5"], "a daemon's label is another job's")
+
+        // launchd says of an agent its app registered only that the system submitted it.
+        let registered = login("8.com.acme.registered", name: "Acme", kind: .agent, bundle: "com.acme.agent")
+        let helper = login("4.com.acme.agent", name: "Acme", kind: .loginItemHelper, bundle: "com.acme.agent")
+        for item in [registered, helper] {
+            for path in [nil, "(submitted by smd.1)"] {
+                XCTAssertEqual(rows([gone, item], path: path), ["gone.plist: on", "com.acme.agent: running, pid 5"])
+            }
+        }
+
+        // A plist that is there, in no folder Tattle lists.
+        let there = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".plist")
+        try Data().write(to: there)
+        defer { try? FileManager.default.removeItem(at: there) }
+        let kept = record(there.path, identifier: "8.com.acme.there")
+        XCTAssertEqual(rows([gone, kept], path: nil), ["gone.plist: on", "\(there.lastPathComponent): running, pid 5"])
+        XCTAssertEqual(rows([kept], listed: [here], path: nil), ["here.plist: running, pid 5", "\(there.lastPathComponent): on"])
+    }
+
     /// A legacy record of a kind Tattle does not list gives no row of its own.
     func testARecordOfAnUnknownKindDoesNotHideAnUnreadablePlist() {
         let url = URL(fileURLWithPath: "/Library/LaunchAgents/com.acme.agent.plist")

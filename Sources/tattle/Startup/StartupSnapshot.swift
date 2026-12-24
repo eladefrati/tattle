@@ -303,16 +303,19 @@ struct StartupSnapshot: Equatable, Sendable {
         }
 
         var ids = Set(items.map(\.id))
-        for item in loginItems where (item.isStartupItem || item.isExtension) && !joined.contains(item.identifier) {
-            // An app record without the enabled bit is only the container for its helpers
-            // and extensions; System Settings does not list it under Open at Login.
-            if item.kind == .app && !item.enabled { continue }
-            let plist = item.url.flatMap(URL.init(string:)).flatMap { $0.isFileURL && $0.pathExtension == "plist" ? $0 : nil }
+        // An app record without the enabled bit is only the container for its helpers
+        // and extensions; System Settings does not list it under Open at Login.
+        let unlisted = loginItems.filter {
+            ($0.isStartupItem || $0.isExtension) && !joined.contains($0.identifier) && ($0.kind != .app || $0.enabled)
+        }
+        let recordJobs = recordJobs(of: unlisted, byIdentifier: byIdentifier, launchd: launchd, state: state)
+        for (index, item) in unlisted.enumerated() {
+            let plist = plist(of: item)
             if item.legacy, item.isLaunchItem, let plist, isGone(plist), !mayBeLoaded(item, state: state) { continue }
             let container = item.container.flatMap { byIdentifier[$0] }
             let path = executablePath(of: item, container: container)
             // An agent or daemon its app registered runs what the plist inside the app says.
-            let bundle = container?.url.flatMap(URL.init(string:)).flatMap { $0.isFileURL ? $0 : nil }
+            let bundle = bundle(of: container)
             let job = registeredJob(of: item, in: bundle)
             let program = job.flatMap { job in job.bundleProgram.flatMap { bundle?.appending(path: $0).path } ?? job.program } ?? path
             let started: (signature: CodeSignature?, version: LaunchedVersion, runsNamedFile: Bool)?
@@ -340,7 +343,7 @@ struct StartupSnapshot: Equatable, Sendable {
                 program: program,
                 arguments: job?.arguments ?? [],
                 trigger: trigger(for: item),
-                state: loginItemState(item, job: job, state: state),
+                state: loginItemState(item, job: job, recordJobs: recordJobs[index] ?? [], state: state),
                 signature: started?.signature,
                 codeVersion: started?.version ?? .unknown,
                 developer: runsNamedFile ? item.developerName ?? container?.developerName : nil,
@@ -402,19 +405,85 @@ struct StartupSnapshot: Equatable, Sendable {
         return domains.contains { domain in domain.unread != nil || item.jobLabel.map { domain.services[$0] != nil } ?? true }
     }
 
+    /// The jobs launchd has that macOS's records of plists show, by the record's place in
+    /// `items`, which are the login items that get rows of their own. One row at most shows a
+    /// job, and a deleted plist's record comes last: a job that no other row shows is still
+    /// running, and would otherwise be in none.
+    private static func recordJobs(
+        of items: [LoginItem], byIdentifier: [String: LoginItem], launchd: LaunchdReader.Result, state: LaunchctlState
+    ) -> [Int: [LaunchctlState.Service]] {
+        var jobs: [Int: [LaunchctlState.Service]] = [:]
+        let records = items.indices.filter { items[$0].legacy && items[$0].isLaunchItem && items[$0].jobLabel != nil }
+        let deleted = Set(records.filter { plist(of: items[$0]).map(isGone) ?? false })
+        // What the rows of the items apps registered look their jobs up by.
+        lazy var registered = items.filter { !$0.legacy }.map { item in
+            lookup(of: item, job: registeredJob(of: item, in: bundle(of: item.container.flatMap { byIdentifier[$0] })))
+        }
+        for domain in [LaunchDomain.gui, .user, .system] {
+            let here = records.filter { (items[$0].kind == .daemon) == (domain == .system) }
+            for (label, sharing) in Dictionary(grouping: here, by: { items[$0].jobLabel ?? "" }) {
+                guard let service = state[domain].services[label],
+                      !registered.contains(where: { $0?.label == label && $0?.domains.contains(domain) == true }) else { continue }
+                // What submitted a job that came from no plist is no path.
+                let source = state[domain].jobPaths[label], path = source.flatMap { $0.hasPrefix("/") ? $0 : nil }
+                let shows: Int?
+                if let path {
+                    shows = sharing.first { plist(of: items[$0]).map { Launchctl.isSameFile(path, $0.path) } ?? false }
+                        ?? (hasRow(path, among: items, launchd: launchd) ? nil : sharing.first(where: deleted.contains))
+                } else if launchd.labels[domain]?.contains(label) == true {
+                    shows = nil
+                } else {
+                    shows = (source == nil ? sharing.first { !deleted.contains($0) } : nil) ?? sharing.first(where: deleted.contains)
+                }
+                if let shows { jobs[shows, default: []].append(service) }
+            }
+        }
+        return jobs
+    }
+
+    /// Whether the plist launchd names has a row of its own: a listed one, or one macOS has a
+    /// record of that is there.
+    private static func hasRow(_ path: String, among items: [LoginItem], launchd: LaunchdReader.Result) -> Bool {
+        launchd.items.contains { Launchctl.isSameFile(path, $0.plistURL.path) }
+            || launchd.unreadable.contains { !$0.isFolder && Launchctl.isSameFile(path, $0.url.path) }
+            || items.contains { item in
+                item.legacy && item.isLaunchItem && plist(of: item).map { !isGone($0) && Launchctl.isSameFile(path, $0.path) } ?? false
+            }
+    }
+
+    /// The plist a record names by its own path.
+    private static func plist(of item: LoginItem) -> URL? {
+        item.url.flatMap(URL.init(string:)).flatMap { $0.isFileURL && $0.pathExtension == "plist" ? $0 : nil }
+    }
+
+    private static func bundle(of container: LoginItem?) -> URL? {
+        container?.url.flatMap(URL.init(string:)).flatMap { $0.isFileURL ? $0 : nil }
+    }
+
+    /// The label and the domains an item an app registered has its job under; nil for an app,
+    /// whose jobs' labels launchd makes. `job` is as in `loginItemState`.
+    private static func lookup(of item: LoginItem, job: LaunchdItem?) -> (label: String, domains: [LaunchDomain])? {
+        switch item.kind {
+        case .app: nil
+        case .agent, .daemon:
+            (job?.label ?? item.registeredLabel).map { ($0, job?.domains ?? (item.kind == .daemon ? [.system] : [.gui, .user])) }
+        default: item.bundleIdentifier.map { ($0, [.gui]) }
+        }
+    }
+
     /// `job` is the plist inside its app of an agent or daemon the app registered, when it
     /// was read: it says the label, and which of the user's domains an agent loads in. Without
-    /// it an agent is looked for in both.
-    private static func loginItemState(_ item: LoginItem, job: LaunchdItem?, state: LaunchctlState) -> StartupItem.State {
+    /// it an agent is looked for in both. `recordJobs` are the jobs a record of a plist shows.
+    private static func loginItemState(
+        _ item: LoginItem, job: LaunchdItem?, recordJobs: [LaunchctlState.Service], state: LaunchctlState
+    ) -> StartupItem.State {
         let pid: Int32?
         // The job launchd has of an agent or daemon.
         var loaded: LaunchctlState.Service?
         switch item.kind {
         case .app: pid = item.bundleIdentifier.flatMap { state.gui.appPID(bundleIdentifier: $0) }
         case .agent, .daemon:
-            let domains = job?.domains ?? (item.kind == .daemon ? [.system] : [.gui, .user])
-            let label = job?.label ?? item.registeredLabel ?? item.bundleIdentifier
-            let services = label.map { label in domains.compactMap { state[$0].services[label] } } ?? []
+            let services = item.legacy ? recordJobs : lookup(of: item, job: job).map { label, domains in domains.compactMap { state[$0].services[label] } } ?? []
             loaded = services.first { $0.pid != nil } ?? services.first
             pid = loaded?.pid
         default: pid = item.bundleIdentifier.flatMap { state.gui.services[$0]?.pid }
