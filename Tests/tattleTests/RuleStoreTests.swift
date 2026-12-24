@@ -1,4 +1,5 @@
 import GRDB
+import os
 import XCTest
 @testable import tattle
 
@@ -131,6 +132,42 @@ final class RuleStoreTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTAssertEqual(try state.rules.rules(kind: .host).map(\.pattern), ["fresh.example"])
+    }
+
+    /// At quit the database is closed under a prune that has passed its cancel check, and its
+    /// write then fails. That is the quit, not a prune that failed; one that fails while the
+    /// app runs is still said.
+    func testAPruneThatFailsAsTheAppQuitsIsNotReported() async throws {
+        struct Closed: Error {}
+        let reached = DispatchSemaphore(value: 0), closed = DispatchSemaphore(value: 0)
+        let failures = OSAllocatedUnfairLock(initialState: 0)
+        func wait(for semaphore: DispatchSemaphore) async {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global().async {
+                    semaphore.wait()
+                    continuation.resume()
+                }
+            }
+        }
+        let quitting = AppState.pruning(every: .zero, prune: {
+            reached.signal()
+            closed.wait()
+            throw Closed()
+        }, failed: { _ in failures.withLock { $0 += 1 } })
+        await wait(for: reached)
+        quitting.cancel()
+        closed.signal()
+        await quitting.value
+        XCTAssertEqual(failures.withLock { $0 }, 0, "the prune failed after the app began to quit")
+
+        let running = AppState.pruning(every: .milliseconds(10), prune: { throw Closed() }, failed: { _ in
+            failures.withLock { $0 += 1 }
+            reached.signal()
+        })
+        await wait(for: reached)
+        running.cancel()
+        await running.value
+        XCTAssertGreaterThanOrEqual(failures.withLock { $0 }, 1, "a prune that fails while the app runs")
     }
 
     func testSaveReplacesSameKindPatternSource() throws {
