@@ -14,10 +14,14 @@ final class ProcessesObserver {
     private let signatures = SignatureCache()
     private var isContinuingReadings = false
     private let entries: @Sendable ((Int32, String) -> SignatureCache.ProcessReading?) throws -> [ProcessEntry]
+    private let now: @Sendable () -> Date
 
     /// `entries` lists every process, reading each one's executable with what it is given.
-    init(entries: @escaping @Sendable ((Int32, String) -> SignatureCache.ProcessReading?) throws -> [ProcessEntry] = { try ProcessTable.read(reading: $0) }) {
+    /// `now` is the time a reading is dated with.
+    init(entries: @escaping @Sendable ((Int32, String) -> SignatureCache.ProcessReading?) throws -> [ProcessEntry] = { try ProcessTable.read(reading: $0) },
+         now: @escaping @Sendable () -> Date = { Date() }) {
         self.entries = entries
+        self.now = now
     }
 
     /// Said above the list while the last reading failed and the list is an older one.
@@ -53,12 +57,16 @@ final class ProcessesObserver {
 
     /// One reading. One that continues the last waits until a CPU share can be worked out
     /// over the time since it, so a reading made right after another does not blank them.
+    /// The last one is dated after now once the clock has been set back: no share is worked
+    /// out over that, so the reading waits for none.
     private func read() async {
         if isContinuingReadings, let last = snapshot?.takenAt {
-            let wait = ProcessSnapshot.shortestCPUGap - Date().timeIntervalSince(last)
-            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+            let since = now().timeIntervalSince(last)
+            if since >= 0, since < ProcessSnapshot.shortestCPUGap {
+                try? await Task.sleep(for: .seconds(ProcessSnapshot.shortestCPUGap - since))
+            }
         }
-        let (signatures, entries) = (signatures, entries)
+        let (signatures, entries, now) = (signatures, entries, now)
         let previous = snapshot
         let continuesPrevious = isContinuingReadings
         let result = await Task.detached(priority: .userInitiated) { () -> Result<ProcessSnapshot, Error> in
@@ -66,7 +74,7 @@ final class ProcessesObserver {
                 let entries = try entries(signatures.reading(of:at:))
                 return .success(ProcessSnapshot.build(
                     entries: entries, previous: previous, continuesPrevious: continuesPrevious,
-                    bundleSignature: signatures.signature(at:), runningApp: Self.runningAppBundle(pid:)))
+                    bundleSignature: signatures.signature(at:), runningApp: Self.runningAppBundle(pid:), takenAt: now()))
             } catch {
                 return .failure(error)
             }

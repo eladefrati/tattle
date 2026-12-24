@@ -588,6 +588,35 @@ final class ProcessSnapshotTests: XCTestCase {
         XCTAssertNotNil(observer.snapshot?.item(pid: 701)?.cpu, "and the others keep a CPU share")
     }
 
+    /// The clock is set back an hour between two readings, which dates the last one after
+    /// now. The next refresh reads at once, with no CPU shares, and the one after it has them.
+    @MainActor
+    func testARefreshAfterTheClockWasSetBackDoesNotWaitForTheLastReadingsTime() async throws {
+        let started = Date(timeIntervalSince1970: 1_700_000_000)
+        let cpuSeconds = OSAllocatedUnfairLock(initialState: 1.0)
+        let clock = OSAllocatedUnfairLock(initialState: Date(timeIntervalSince1970: 1_800_000_000))
+        let observer = ProcessesObserver(
+            entries: { _ in
+                [ProcessEntry(pid: 700, parentPid: 1, uid: 501, name: "tool", path: "/x/tool", started: started,
+                              usage: ProcessUsage(memoryBytes: 1 << 20, cpuSeconds: cpuSeconds.withLock { $0 }, memoryIsFootprint: true))]
+            },
+            now: { clock.withLock { $0 } })
+        await observer.refresh()
+        let first = try XCTUnwrap(observer.snapshot?.takenAt)
+
+        clock.withLock { $0 = first.addingTimeInterval(-3600) }
+        let began = ContinuousClock.now
+        await observer.refresh()
+        XCTAssertLessThan(ContinuousClock.now - began, .seconds(5), "the refresh did not sleep until the last reading's time")
+        XCTAssertEqual(observer.snapshot?.takenAt, first.addingTimeInterval(-3600), "it made a reading")
+        XCTAssertNil(observer.snapshot?.item(pid: 700)?.cpu, "with no share over a time that runs backwards")
+
+        clock.withLock { $0 = first.addingTimeInterval(-3598) }
+        cpuSeconds.withLock { $0 = 2 }
+        await observer.refresh()
+        XCTAssertNotNil(observer.snapshot?.item(pid: 700)?.cpu, "the reading after it has its shares")
+    }
+
     @MainActor
     func testTheFirstReadingOfARunIsABaselineWithNoCPU() async throws {
         let observer = ProcessesObserver()
