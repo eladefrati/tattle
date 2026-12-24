@@ -56,88 +56,43 @@ final class ProcessTableTests: XCTestCase {
         XCTAssertEqual(launchd.name, "launchd")
     }
 
-    /// A shell with no script and no terminal reads its commands from whatever its standard
-    /// input is, as "curl … | bash" does under cron: a script, and not Apple's code.
-    func testAShellReadingAPipeRunsAScript() throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/bash")
-        let input = Pipe()
-        process.standardInput = input
-        try process.run()
-        defer {
-            try? input.fileHandleForWriting.close()
-            process.terminate()
-        }
-        let apple = CodeSignature(signer: .apple, identifier: "com.apple.bash")
-        let entries = try ProcessTable.list(signature: { $0 == "/bin/bash" ? apple : nil })
-        let entry = try XCTUnwrap(entries.first { $0.pid == process.processIdentifier })
-        XCTAssertEqual(entry.name, "bash")
-        XCTAssertEqual(entry.standardInputIsTerminal, false)
-        XCTAssertEqual(entry.runs, .script(interpreter: "bash"))
-        XCTAssertEqual(entry.codeSignature(executable: apple)?.summary, "script, not signed")
-        XCTAssertNil(entry.identity(executable: apple))
-        XCTAssertEqual(entry.named(signature: apple).runs, .script(interpreter: "bash"), "named again, as Network and Ports do")
-
-        // On a terminal a person may be typing: the shell reads as itself.
-        var (terminal, device) = (Int32(0), Int32(0))
-        try XCTSkipUnless(openpty(&terminal, &device, nil, nil, nil) == 0, "no terminal to open")
-        defer { close(terminal) }
-        let typed = Process()
-        typed.executableURL = URL(fileURLWithPath: "/bin/bash")
-        typed.standardInput = FileHandle(fileDescriptor: device, closeOnDealloc: true)
-        try typed.run()
-        defer { typed.terminate() }
-        let shell = try XCTUnwrap(try ProcessTable.list(signature: { _ in apple }).first { $0.pid == typed.processIdentifier })
-        XCTAssertEqual(shell.standardInputIsTerminal, true)
-        XCTAssertEqual(shell.runs, .itsOwnCode)
-        XCTAssertNil(try ProcessTable.list(signature: { _ in nil }).first { $0.pid == 1 }?.standardInputIsTerminal, "another user's is not known")
-    }
-
-    /// Someone types a loop that reads a file into a shell at a terminal. While it runs the
-    /// shell's standard input is the file, and the terminal is on a descriptor the shell
-    /// keeps: it still reads as the shell, with Apple's signature and identity.
-    func testAShellAtATerminalInALoopOverAFileReadsAsItself() throws {
-        // Apple's shells are known by their signing identifiers; `/bin/sh` runs one of them.
-        let apple: @Sendable (String) -> CodeSignature = { CodeSignature(signer: .apple, identifier: "com.apple." + ($0 as NSString).lastPathComponent) }
-        for (shell, arguments) in [("/bin/bash", ["--norc", "--noprofile", "-i"]), ("/bin/zsh", ["-f", "-i"]), ("/bin/sh", [])] {
-            // `script` gives the shell a terminal of its own, and types what it is given.
-            let process = Process(), input = Pipe()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/script")
-            process.arguments = ["-q", "/dev/null", shell] + arguments
-            process.standardInput = input
-            process.standardOutput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
-            try process.run()
-            defer {
-                process.terminate()
-                process.waitUntilExit()
-            }
-            func child(of pid: Int32, named name: String? = nil) throws -> ProcessEntry? {
-                try ProcessTable.list(signature: apple).first { $0.parentPid == pid && (name == nil || $0.name == name) }
-            }
-            func waitFor(_ what: String, _ found: () throws -> ProcessEntry?) throws -> ProcessEntry {
-                let deadline = Date().addingTimeInterval(10)
-                while Date() < deadline {
-                    if let entry = try found() { return entry }
-                    Thread.sleep(forTimeInterval: 0.05)
+    /// A shell with no script reads its commands from its standard input, here a file and a
+    /// pipe: it reads as the shell, with Apple's signature and identity.
+    func testAShellFedAFileOrAPipeReadsAsItself() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "tattle-shells-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        // Its one command stops the shell that reads it, so the shell is still there to be read.
+        let commands = folder.appending(path: "commands")
+        try Data("kill -STOP $$\n".utf8).write(to: commands)
+        // Apple's shells are known by their signing identifiers. tcsh and csh are one file.
+        let signatures = [
+            "/bin/bash": CodeSignature(signer: .apple, identifier: "com.apple.bash"), "/bin/zsh": CodeSignature(signer: .apple, identifier: "com.apple.zsh"),
+            "/bin/tcsh": CodeSignature(signer: .apple, identifier: "com.apple.csh"), "/bin/csh": CodeSignature(signer: .apple, identifier: "com.apple.csh"),
+        ]
+        for (shell, arguments) in [("/bin/bash", ["--norc", "--noprofile"]), ("/bin/zsh", ["-f"]), ("/bin/tcsh", ["-f"])] {
+            for input in [try FileHandle(forReadingFrom: commands), Pipe()] as [Any] {
+                let fed = "\(shell) fed a \(input is Pipe ? "pipe" : "file")"
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: shell)
+                process.arguments = arguments
+                process.standardInput = input
+                process.standardOutput = FileHandle.nullDevice
+                process.standardError = FileHandle.nullDevice
+                try process.run()
+                defer {
+                    kill(process.processIdentifier, SIGKILL)
+                    process.waitUntilExit()
                 }
-                throw XCTSkip("\(shell): no \(what) after 10 s")
+                let entry = try XCTUnwrap(try ProcessTable.list(signature: { signatures[$0] }).first { $0.pid == process.processIdentifier }, fed)
+                let signature = try XCTUnwrap(signatures[try XCTUnwrap(entry.path)], fed)
+                XCTAssertEqual(entry.name, (shell as NSString).lastPathComponent, fed)
+                XCTAssertEqual(entry.runs, .itsOwnCode, fed)
+                XCTAssertEqual(entry.codeSignature(executable: signature)?.signer, .apple, fed)
+                XCTAssertEqual(entry.identity(executable: signature), CodeIdentity.of(signature, path: entry.path), fed)
+                XCTAssertNotNil(entry.identity(executable: signature), fed)
+                XCTAssertEqual(entry.named(signature: signature).runs, .itsOwnCode, "\(fed), named again, as Network and Ports do")
             }
-            let idle = try waitFor("shell") { try child(of: process.processIdentifier) }
-            defer { kill(idle.pid, SIGKILL) }
-            XCTAssertEqual(idle.standardInputIsTerminal, true, shell)
-            XCTAssertEqual(idle.runs, .itsOwnCode, shell)
-
-            input.fileHandleForWriting.write(Data("while read line; do /bin/sleep 20; done < /etc/shells\n".utf8))
-            let sleeping = try waitFor("command of the loop") { try child(of: idle.pid, named: "sleep") }
-            defer { kill(sleeping.pid, SIGKILL) }
-            let looping = try XCTUnwrap(try ProcessTable.list(signature: apple).first { $0.pid == idle.pid })
-            XCTAssertEqual(looping.standardInputIsTerminal, true, "\(shell): the terminal it set aside")
-            XCTAssertEqual(looping.runs, .itsOwnCode, shell)
-            let signature = apple(try XCTUnwrap(looping.path))
-            XCTAssertEqual(looping.codeSignature(executable: signature)?.signer, .apple, shell)
-            XCTAssertNotNil(looping.identity(executable: signature), shell)
-            XCTAssertEqual(looping.identity(executable: signature), idle.identity(executable: signature), shell)
         }
     }
 
