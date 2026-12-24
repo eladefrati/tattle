@@ -209,6 +209,35 @@ final class LaunchedCodeTests: XCTestCase {
         XCTAssertEqual(code("/usr/bin/osascript", ["-i", "/x/a.scpt"]), .standardInput(interpreter: "osascript"), "it asks for its script")
     }
 
+    /// bash takes each of its long options after one dash too, where it stands before the
+    /// first option of letters: `-debug`, `-rcfile <file>`. A line is read past one there.
+    /// After an option of letters bash reads the same word as letters, so `-rcfile` there
+    /// holds `-c`. Each was checked against the bash of macOS 26 (3.2), also as sh.
+    func testBashTakesALongOptionAfterOneDashBeforeItsLetters() {
+        for shell in ["/bin/bash", "/bin/sh"] {
+            let name = URL(fileURLWithPath: shell).lastPathComponent
+            for word in ["-debug", "-debugger", "-dump-po-strings", "-dump-strings", "-help", "-login", "-noediting", "-noprofile",
+                         "-norc", "-posix", "-protected", "-restricted", "-verbose", "-version"] {
+                XCTAssertEqual(code(shell, [word, "/x/run.sh"]), script("/x/run.sh", run: shell), "\(shell) \(word)")
+            }
+            for word in ["-init-file", "-rcfile"] {
+                XCTAssertEqual(code(shell, [word, "/x/rc", "/x/run.sh"]), script("/x/run.sh", run: shell), "\(shell) \(word)")
+            }
+            XCTAssertEqual(code(shell, ["-debug", "--norc", "-restricted", "-ex", "/x/run.sh"]), script("/x/run.sh", run: shell), "one dash and two, then letters")
+            XCTAssertEqual(code(shell, ["-debug", "--norc"]), .standardInput(interpreter: name), "with no script it reads its standard input")
+            XCTAssertEqual(code(shell, ["-debugger", "-c", "payload", "/x/run.sh"]), .inline(interpreter: name), "what decides still decides")
+            // After letters the word is letters: `-rcfile` holds `-c`, `-restricted` holds `-s`, and `-debug` a letter bash has none of.
+            XCTAssertEqual(code(shell, ["-x", "-rcfile", "payload", "/x/run.sh"]), .inline(interpreter: name), "\(shell) -x -rcfile")
+            XCTAssertEqual(code(shell, ["-x", "-restricted", "/x/run.sh"]), .standardInput(interpreter: name), "\(shell) -x -restricted")
+            XCTAssertEqual(code(shell, ["-x", "-debug", "/x/run.sh"]), .unnamed(interpreter: name), "\(shell) -x -debug")
+            XCTAssertEqual(code(shell, ["+x", "-debug", "/x/run.sh"]), .unnamed(interpreter: name), "\(shell) +x -debug")
+            XCTAssertEqual(code(shell, ["-wordexp", "/x/run.sh"]), .unnamed(interpreter: name), "it expands the words and runs no script")
+        }
+        // The other shells take no long option after one dash.
+        XCTAssertEqual(code("/bin/ksh", ["-debug", "/x/run.sh"]), .unnamed(interpreter: "ksh"))
+        XCTAssertEqual(code("/bin/dash", ["-debug", "/x/run.sh"]), .unnamed(interpreter: "dash"))
+    }
+
     /// On this machine: every option the node here lists for V8 is one the table has, when
     /// its V8 is the one the table is from.
     func testEveryOptionNodeListsForV8IsReadPast() throws {

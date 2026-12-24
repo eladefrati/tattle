@@ -832,12 +832,15 @@ enum LaunchedCode: Equatable, Sendable {
         var underscoresAreDashes = false
         /// "-" alone is an option (env's, for `-i`), not the standard input.
         var dashIsAnOption = false
+        /// Each long option is one after a single dash too ("-norc"), where no option of
+        /// letters stands before it; after one, the word is letters.
+        var longOptionsTakeOneDash = false
 
         /// `special` gives the options whose value no mark says, by name ("-l", "--lock").
         /// A program whose letters do not group (`isGrouped` false) has them in `words`.
         init(_ letters: String = "", words: String = "", special: [String: Value] = [:], plusOptions: Bool = false,
              anyWithValue: Bool = false, engine: [String: Bool] = [:], underscoresAreDashes: Bool = false,
-             dashIsAnOption: Bool = false, isGrouped: Bool = true) {
+             dashIsAnOption: Bool = false, longOptionsTakeOneDash: Bool = false, isGrouped: Bool = true) {
             precondition(isGrouped || letters.isEmpty)
             var rest = Substring(letters)
             // A leading "+" has getopt stop at the first operand, as every reading here does.
@@ -864,6 +867,7 @@ enum LaunchedCode: Equatable, Sendable {
             self.engine = engine
             self.underscoresAreDashes = underscoresAreDashes
             self.dashIsAnOption = dashIsAnOption
+            self.longOptionsTakeOneDash = longOptionsTakeOneDash
         }
 
         /// The whole-word option `argument` is, with the value it holds after "=".
@@ -918,6 +922,7 @@ enum LaunchedCode: Equatable, Sendable {
         _ arguments: [String], _ options: Options, from start: Int = 0, each: (_ option: String, _ value: String?, _ next: Int) -> Bool
     ) -> End {
         var index = start
+        var lettersRead = false
         func value(_ takes: Options.Value, attached: Substring?) -> String? {
             if let attached { return takes == .none ? nil : String(attached) }
             switch takes {
@@ -939,11 +944,13 @@ enum LaunchedCode: Equatable, Sendable {
             }
             let isPlus = options.plusOptions && argument.hasPrefix("+")
             guard argument.count > 1, argument.hasPrefix("-") || isPlus else { return .operand(index - 1) }
-            if !isPlus, let word = options.word(argument) {
+            let afterOneDash = options.longOptionsTakeOneDash && !lettersRead && !argument.hasPrefix("--")
+            if !isPlus, let word = options.word(argument) ?? (afterOneDash ? options.word("-" + argument) : nil) {
                 if each(word.name, value(word.takes, attached: word.attached), index) { return .stopped }
                 continue
             }
             guard !argument.hasPrefix("--") else { return .unlisted }
+            lettersRead = true
             var letters = argument.dropFirst()
             while let letter = letters.popFirst() {
                 guard let takes = options.letters[letter] else { return .unlisted }
@@ -969,7 +976,7 @@ enum LaunchedCode: Equatable, Sendable {
 
     /// bash's letters are those of its `set`, and its own; `-O` takes a shell option. `-I`,
     /// `--debug` and `--protected` are in no manual page: macOS's bash (3.2) takes them, and
-    /// runs its script.
+    /// runs its script. It takes each long option after one dash as well, before its letters.
     private static let bash = Interpreter(
         options: Options(
             "abefhkmnptuvxBCEHIPTcilrsDo:O:",
@@ -977,7 +984,7 @@ enum LaunchedCode: Equatable, Sendable {
                 --debug --debugger --dump-po-strings --dump-strings --help --init-file: --rcfile: --login --noediting
                 --noprofile --norc --posix --protected --restricted --verbose --version
                 """,
-            plusOptions: true),
+            plusOptions: true, longOptionsTakeOneDash: true),
         decides: shellDecides, codeIsCommands: true)
 
     /// Every letter is one of zsh's options (zshoptions, "Single letter options"; `-O` is a
