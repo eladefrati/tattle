@@ -42,7 +42,7 @@ struct PanelView: View {
         }
     }
 
-    let state: AppState
+    let state: PanelState
     @State private var tab = Tab.network
     @State private var router = PanelRouter()
     @Namespace private var tabSelection
@@ -67,12 +67,12 @@ struct PanelView: View {
         .foregroundStyle(PanelColor.text)
         .frame(width: 480, height: 636)
         .background(PanelColor.background)
-        .background(WindowOnScreenReader { state.panelIsShowing = $0 })
+        .background(WindowOnScreenReader { state.isShowing = $0 })
     }
 
     private var list: some View {
         VStack(spacing: 0) {
-            ResourcesLine(sample: state.panelSample)
+            ResourcesLine(sample: state.sample)
                 .padding(.horizontal, 12)
                 .padding(.top, 16)
             tabs
@@ -94,7 +94,7 @@ struct PanelView: View {
         HStack(spacing: 0) {
             ForEach(Tab.allCases) { item in
                 let selected = item == tab
-                let fresh = item == .network ? state.panelNetworkSnapshot?.newCount ?? 0 : 0
+                let fresh = item == .network ? state.networkSnapshot?.newCount ?? 0 : 0
                 Button {
                     tab = item
                 } label: {
@@ -177,13 +177,13 @@ struct PanelView: View {
             }
             Spacer()
             if tab == .network, router.path.isEmpty {
-                let capturing = if case .capturing = state.network.captureStatus { true } else { false }
+                let capturing = if case .capturing = state.captureStatus { true } else { false }
                 Button {
                     router.push(.packetAccess)
                 } label: {
                     HStack(spacing: 5) {
                         Circle().fill(capturing ? PanelColor.ok : PanelColor.newDot).frame(width: 7, height: 7).accessibilityHidden(true)
-                        Text(PacketAccessView.linkTitle(state.network.broker.installation, capturing: capturing)).font(PanelFont.small)
+                        Text(PacketAccessView.linkTitle(state.broker.installation, capturing: capturing)).font(PanelFont.small)
                     }
                     .contentShape(Rectangle())
                 }
@@ -222,7 +222,7 @@ private struct FooterButtonStyle: ButtonStyle {
 /// VoiceOver. A view of its own, so that a new reading redraws these words and not the panel.
 private struct FooterSummary: View {
     let tab: PanelView.Tab
-    let state: AppState
+    let state: PanelState
 
     var body: some View {
         if let summary {
@@ -237,10 +237,10 @@ private struct FooterSummary: View {
 
     private var summary: ListSummary? {
         switch tab {
-        case .network: state.panelNetworkSnapshot.map { ListSummary(network: $0, observer: state.network) }
-        case .processes: state.processes.snapshot.map { ListSummary(processes: $0) }
-        case .ports: state.ports.snapshot.map { ListSummary(ports: $0) }
-        case .startup: state.startup.snapshot.map { ListSummary(startup: $0) }
+        case .network: state.networkSnapshot.map { ListSummary(network: $0, state: state) }
+        case .processes: state.processesSnapshot.map { ListSummary(processes: $0) }
+        case .ports: state.portsSnapshot.map { ListSummary(ports: $0) }
+        case .startup: state.startupSnapshot.map { ListSummary(startup: $0) }
         }
     }
 }

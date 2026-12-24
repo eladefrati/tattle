@@ -8,7 +8,7 @@ struct ExplainSection: View {
     let request: ExplainRequest
     /// The app's own sentence that opens "Why it is probably here", from the facts.
     let whyHere: String?
-    let state: AppState
+    let state: PanelState
     @State private var rule: Rule?
     /// What `rule` was the answer to, when it was the model's in this view.
     @State private var answered: ExplainRequest?
@@ -66,7 +66,7 @@ struct ExplainSection: View {
                 }
                 .onChange(of: controls) { changed = ProcessInfo.processInfo.systemUptime }
                 .frame(minHeight: 22)
-                if rule == nil && !providerConfigured {
+                if rule == nil && !state.isProviderConfigured {
                     Text("Choose a provider in Settings to ask a model.")
                         .font(PanelFont.small)
                         .foregroundStyle(PanelColor.sub)
@@ -131,11 +131,11 @@ struct ExplainSection: View {
         case .explain:
             Button("Explain") { press { ask() } }
                 .buttonStyle(.panelPrimary)
-                .disabled(busy || !providerConfigured)
+                .disabled(busy || !state.isProviderConfigured)
         case .askAgain:
             Button("Ask again") { press { ask() } }
                 .buttonStyle(.panel)
-                .disabled(busy || !providerConfigured)
+                .disabled(busy || !state.isProviderConfigured)
         case .confirm:
             Button("Confirm") { press { if let rule { confirm(rule) } } }
                 .buttonStyle(.panelPrimary)
@@ -198,18 +198,14 @@ struct ExplainSection: View {
         return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
-    private var providerConfigured: Bool {
-        !state.settings.providerCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
     private func load() async {
         // Another item, or other code under the name: the press was about the answer before.
         if shown?.isAboutSameItem(as: request) != true { forgetting = false }
         shown = request
         // Asked for before this view opened, or in another open detail.
-        if !busy, let call = state.explainer.call(for: request) { show(call) }
+        if !busy, let call = state.call(for: request) { show(call) }
         let unkept = Self.unkept(rule, givenFor: answered, request: request)
-        let found = try? await state.explainer.lookup(request)
+        let found = try? await state.lookup(request)
         guard !Task.isCancelled else { return }
         // The answer the first press was about is gone or replaced: the second would be
         // about another rule.
@@ -234,7 +230,7 @@ struct ExplainSection: View {
         return rule
     }
 
-    private func ask() { show(state.explainer.startCall(request)) }
+    private func ask() { show(state.startCall(request)) }
 
     /// Waits for a call about the item and shows its answer.
     private func show(_ call: Task<Rule, Error>) {

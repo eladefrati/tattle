@@ -24,19 +24,19 @@ final class PanelVisibilityTests: XCTestCase {
         let state = try AppState(database: try AppDatabase.inMemory(), socketTable: { [] })
         await state.network.poll()
         let first = try XCTUnwrap(state.network.snapshot?.takenAt)
-        XCTAssertEqual(state.panelNetworkSnapshot?.takenAt, first, "an open panel sees the latest reading")
+        XCTAssertEqual(state.panel.networkSnapshot?.takenAt, first, "an open panel sees the latest reading")
 
-        state.panelIsShowing = false
-        let changed = watching { _ = state.panelNetworkSnapshot }
+        state.panel.isShowing = false
+        let changed = watching { _ = state.panel.networkSnapshot }
         await state.network.poll()
         let later = try XCTUnwrap(state.network.snapshot?.takenAt)
         XCTAssertFalse(changed.isSet, "a reading must not redraw a closed panel")
-        XCTAssertEqual(state.panelNetworkSnapshot?.takenAt, first)
+        XCTAssertEqual(state.panel.networkSnapshot?.takenAt, first)
         XCTAssertGreaterThan(later, first, "the readings themselves go on")
 
-        state.panelIsShowing = true
+        state.panel.isShowing = true
         XCTAssertTrue(changed.isSet, "opening redraws")
-        XCTAssertEqual(state.panelNetworkSnapshot?.takenAt, later, "and shows the latest reading")
+        XCTAssertEqual(state.panel.networkSnapshot?.takenAt, later, "and shows the latest reading")
     }
 
     func testAFailedNetworkReadingDoesNotReachAClosedPanel() async throws {
@@ -46,16 +46,16 @@ final class PanelVisibilityTests: XCTestCase {
             return []
         })
         await state.network.poll()
-        state.panelIsShowing = false
-        let changed = watching { _ = state.panelNetworkStaleNotice }
+        state.panel.isShowing = false
+        let changed = watching { _ = state.panel.networkStaleNotice }
         fails.withLock { $0 = true }
         await state.network.poll()
         XCTAssertFalse(changed.isSet, "a reading must not redraw a closed panel")
-        XCTAssertNil(state.panelNetworkStaleNotice)
+        XCTAssertNil(state.panel.networkStaleNotice)
 
-        state.panelIsShowing = true
-        XCTAssertNotNil(state.panelNetworkStaleNotice)
-        XCTAssertEqual(state.panelNetworkStaleNotice, state.network.staleNotice)
+        state.panel.isShowing = true
+        XCTAssertNotNil(state.panel.networkStaleNotice)
+        XCTAssertEqual(state.panel.networkStaleNotice, state.network.staleNotice)
     }
 
     func testSamplesDoNotReachAClosedPanel() async throws {
@@ -65,18 +65,18 @@ final class PanelVisibilityTests: XCTestCase {
         defer { sampler.stop() }
         await nextSample(of: sampler)
         await nextSample(of: sampler)
-        XCTAssertEqual(state.panelSample, sampler.sample, "an open panel sees the latest sample")
+        XCTAssertEqual(state.panel.sample, sampler.sample, "an open panel sees the latest sample")
 
-        state.panelIsShowing = false
-        let held = state.panelSample
-        let changed = watching { _ = state.panelSample }
+        state.panel.isShowing = false
+        let held = state.panel.sample
+        let changed = watching { _ = state.panel.sample }
         await nextSample(of: sampler)
         await nextSample(of: sampler)
         XCTAssertFalse(changed.isSet, "a sample must not redraw a closed panel")
-        XCTAssertEqual(state.panelSample, held)
+        XCTAssertEqual(state.panel.sample, held)
 
-        state.panelIsShowing = true
+        state.panel.isShowing = true
         XCTAssertTrue(changed.isSet, "opening redraws")
-        XCTAssertEqual(state.panelSample, sampler.sample, "and shows the latest sample")
+        XCTAssertEqual(state.panel.sample, sampler.sample, "and shows the latest sample")
     }
 }

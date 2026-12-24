@@ -26,7 +26,7 @@ struct TattleApp: App {
     var body: some Scene {
         MenuBarExtra {
             if let state {
-                PanelView(state: state)
+                PanelView(state: state.panel)
             } else {
                 StartupFailureView(message: startupError ?? "Unknown error.")
             }

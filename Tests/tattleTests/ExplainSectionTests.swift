@@ -37,7 +37,7 @@ private final class HeldProvider: ExplainProvider, @unchecked Sendable {
 private final class HostedSection {
     private struct Page: View {
         var request: ExplainRequest
-        let state: AppState
+        let state: PanelState
 
         var body: some View { ExplainSection(request: request, whyHere: nil, state: state).frame(width: 432) }
     }
@@ -48,7 +48,7 @@ private final class HostedSection {
     init(_ request: ExplainRequest, state: AppState) {
         // SwiftUI builds its accessibility elements only for an app that is being read.
         NSApplication.shared.accessibilitySetValue(true, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
-        host = NSHostingView(rootView: Page(request: request, state: state))
+        host = NSHostingView(rootView: Page(request: request, state: state.panel))
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 432, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host

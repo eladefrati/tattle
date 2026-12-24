@@ -5,13 +5,12 @@ import SwiftUI
 /// Pushed inside the panel; the work and its outcome live in the observer, so that they do
 /// not depend on the panel being open.
 struct PacketAccessView: View {
-    let state: AppState
+    let state: PanelState
     @Environment(PanelRouter.self) private var router
 
     var body: some View {
-        let network = state.network
-        let broker = network.broker
-        let capturing = if case .capturing = network.captureStatus { true } else { false }
+        let broker = state.broker
+        let capturing = if case .capturing = state.captureStatus { true } else { false }
         DetailPage(title: "Packet access") {
             Card {
                 VStack(alignment: .leading, spacing: 6) {
@@ -20,21 +19,21 @@ struct PacketAccessView: View {
                             .fill(capturing ? PanelColor.ok : broker.installation == .absent ? PanelColor.track : PanelColor.newDot)
                             .frame(width: 8, height: 8)
                             .accessibilityHidden(true)
-                        Text(statusText(network.captureStatus)).fixedSize(horizontal: false, vertical: true)
+                        Text(statusText(state.captureStatus)).fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 0)
-                        if network.accessBusy { ProgressView().controlSize(.small) }
+                        if state.accessBusy { ProgressView().controlSize(.small) }
                         if broker.installation != .absent {
-                            Button("Remove") { run(network.removeBroker) }
+                            Button("Remove") { run { await state.removeBroker().done } }
                                 .buttonStyle(.panel)
                         }
                         if let label = Self.installLabel(broker.installation) {
-                            Button(label) { run(network.installBroker) }
+                            Button(label) { run(state.installBroker) }
                                 .buttonStyle(.panelPrimary)
                                 .disabled((try? broker.proposed.get()) == nil)
                         }
                     }
-                    .disabled(network.accessBusy)
-                    if let error = network.accessError {
+                    .disabled(state.accessBusy)
+                    if let error = state.accessError {
                         Text(error)
                             .font(PanelFont.small)
                             .foregroundStyle(PanelColor.bad)
@@ -66,7 +65,7 @@ struct PacketAccessView: View {
         } bar: {
             EmptyView()
         }
-        .onAppear { network.refreshBroker() }
+        .onAppear { state.refreshBroker() }
     }
 
     private func paragraph(_ text: String) -> some View {
@@ -105,7 +104,7 @@ struct PacketAccessView: View {
     private func run(_ action: @escaping () async -> Bool) {
         Task {
             let done = await action()
-            await state.startup.refresh()
+            await state.refreshStartup()
             if done { router.pop() }
         }
     }

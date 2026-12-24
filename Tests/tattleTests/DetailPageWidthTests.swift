@@ -94,7 +94,7 @@ final class DetailPageWidthTests: XCTestCase {
         let item = try XCTUnwrap(state.processes.snapshot?.item(pid: pid))
         XCTAssertEqual(item.name, title)
 
-        let page = open(ProcessDetail(item: item, state: state).environment(PanelRouter()))
+        let page = open(ProcessDetail(item: item, state: state.panel).environment(PanelRouter()))
         try await wait(for: "Quit", { page.hasButton("Quit \(title)") })
         XCTAssertLessThanOrEqual(page.width, Self.panel.width, "with Quit")
 
@@ -111,7 +111,7 @@ final class DetailPageWidthTests: XCTestCase {
         let item = try XCTUnwrap(PortsSnapshot.build(entries: [socket], services: .empty, processes: { _ in process }, signature: { _ in nil }).items.first)
         XCTAssertEqual(item.processName, title)
 
-        let page = open(PortDetail(item: item, state: state).environment(PanelRouter()))
+        let page = open(PortDetail(item: item, state: state.panel).environment(PanelRouter()))
         try await wait(for: "Quit", { page.hasButton("Quit \(title)") })
         XCTAssertLessThanOrEqual(page.width, Self.panel.width)
     }

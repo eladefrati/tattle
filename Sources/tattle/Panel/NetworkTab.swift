@@ -1,20 +1,20 @@
 import SwiftUI
 
 struct NetworkTab: View {
-    let state: AppState
+    let state: PanelState
 
     var body: some View {
-        if let snapshot = state.panelNetworkSnapshot {
+        if let snapshot = state.networkSnapshot {
             ConnectionsList(snapshot: snapshot, state: state)
         } else {
-            ListPlaceholder(loading: "Reading connections", error: state.network.error ?? state.network.historyError)
+            ListPlaceholder(loading: "Reading connections", error: state.networkError)
         }
     }
 }
 
 private struct ConnectionsList: View {
     let snapshot: NetworkSnapshot
-    let state: AppState
+    let state: PanelState
 
     var body: some View {
         let fresh = snapshot.connections.filter(\.isNew).sorted { $0.connection.firstSeen > $1.connection.firstSeen }
@@ -22,7 +22,7 @@ private struct ConnectionsList: View {
         VStack(alignment: .leading, spacing: 0) {
             // The summary is at the bottom of the panel; only what went wrong with packet access
             // stays above the list, where it does not scroll away.
-            if let error = state.network.accessError {
+            if let error = state.accessError {
                 Text(error)
                     .font(PanelFont.small)
                     .foregroundStyle(PanelColor.sub)
@@ -32,7 +32,7 @@ private struct ConnectionsList: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    if let notice = state.panelNetworkStaleNotice { StaleNotice(text: notice) }
+                    if let notice = state.networkStaleNotice { StaleNotice(text: notice) }
                     if !fresh.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
                             SectionTitle(title: "First contact", marked: true)
@@ -60,13 +60,13 @@ private struct ConnectionsList: View {
 
 extension ListSummary {
     @MainActor
-    init(network snapshot: NetworkSnapshot, observer network: NetworkObserver) {
+    init(network snapshot: NetworkSnapshot, state: PanelState) {
         let groups = snapshot.groups.count
         let apps = "\(groups) \(groups == 1 ? "app" : "apps")"
         var parts = ["\(snapshot.connections.count) open from \(apps)"]
         var few = ["\(snapshot.connections.count) open", apps]
         if snapshot.preExistingCount > 0 { parts.append("\(snapshot.preExistingCount) open since before Tattle started") }
-        switch network.captureStatus {
+        switch state.captureStatus {
         case .capturing:
             var named: [String] = []
             if snapshot.namedCount > 0 { named.append("\(snapshot.namedCount) named") }
@@ -75,9 +75,9 @@ extension ListSummary {
             if snapshot.hiddenCount > 0 { named.append("\(snapshot.hiddenCount) with the name hidden") }
             parts.append(named.isEmpty ? "Names appear as connections open" : named.joined(separator: ", "))
             if snapshot.namedCount > 0 { few.append("\(snapshot.namedCount) named") }
-            if let error = network.accessError { parts.append(error) }
+            if let error = state.accessError { parts.append(error) }
         case .unavailable, .stopped:
-            parts.append(PacketAccessView.namesOff(network.broker.installation))
+            parts.append(PacketAccessView.namesOff(state.broker.installation))
         }
         self.init(short: few.joined(separator: " \u{00B7} "), full: parts.joined(separator: " \u{00B7} "))
     }
@@ -102,7 +102,7 @@ struct FirstContactLookup: Hashable {
 struct FirstContactRow: View {
     let live: LiveConnection
     let now: Date
-    let state: AppState
+    let state: PanelState
     @State private var rule: Rule?
 
     var body: some View {
@@ -131,7 +131,7 @@ struct FirstContactRow: View {
         .padding(.vertical, 7)
         .frame(minHeight: 44)
         .task(id: FirstContactLookup(live, rules: state.rules)) {
-            rule = try? await state.explainer.lookup(ExplainRequest(kind: .host, key: live.explainKey, facts: []))
+            rule = try? await state.lookup(ExplainRequest(kind: .host, key: live.explainKey, facts: []))
         }
     }
 
@@ -212,15 +212,15 @@ private struct ConnectionRow: View {
 
 struct ConnectionGroupDetail: View {
     let group: ConnectionGroup
-    let state: AppState
+    let state: PanelState
 
     /// The group as it is now; gone once its last connection closed.
-    private var current: ConnectionGroup? { state.panelNetworkSnapshot?.group(id: group.id) }
+    private var current: ConnectionGroup? { state.networkSnapshot?.group(id: group.id) }
 
     var body: some View {
         let group = current ?? self.group
         let gone = current == nil
-        let now = state.panelNetworkSnapshot?.takenAt ?? Date()
+        let now = state.networkSnapshot?.takenAt ?? Date()
         let facts = group.facts(gone: gone)
         let path = group.connections.first?.owner.app?.path ?? group.connections.first?.owner.path
         DetailPage(title: group.name) {
@@ -271,14 +271,14 @@ private struct CountsCard: View {
 
 struct ConnectionDetail: View {
     let live: LiveConnection
-    let state: AppState
+    let state: PanelState
 
     /// The connection as it is now; the one opened stays readable once it has closed.
-    private var current: LiveConnection? { state.panelNetworkSnapshot?.connection(id: live.id) }
+    private var current: LiveConnection? { state.networkSnapshot?.connection(id: live.id) }
 
     var body: some View {
         let live = current ?? self.live
-        let now = state.panelNetworkSnapshot?.takenAt ?? Date()
+        let now = state.networkSnapshot?.takenAt ?? Date()
         DetailPage(title: live.title) {
             if let path = live.owner.app?.path ?? live.owner.path { RevealButton(path: path) }
         } content: {

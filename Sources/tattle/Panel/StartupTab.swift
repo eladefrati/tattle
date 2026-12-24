@@ -1,29 +1,29 @@
 import SwiftUI
 
 struct StartupTab: View {
-    let state: AppState
+    let state: PanelState
 
     var body: some View {
         Group {
-            if let snapshot = state.startup.snapshot {
+            if let snapshot = state.startupSnapshot {
                 StartupList(snapshot: snapshot, state: state)
             } else {
                 ListPlaceholder(loading: "Reading startup items")
             }
         }
-        .task(id: state.panelIsShowing) {
+        .task(id: state.isShowing) {
             // Read each time the list comes on screen, like Ports and Processes; the last
             // reading stays up meanwhile. Startup items rarely change under it, so not again
             // while it is watched.
-            guard state.panelIsShowing else { return }
-            await state.startup.refresh()
+            guard state.isShowing else { return }
+            await state.refreshStartup()
         }
     }
 }
 
 private struct StartupList: View {
     let snapshot: StartupSnapshot
-    let state: AppState
+    let state: PanelState
 
     var body: some View {
         ScrollView {
@@ -68,7 +68,7 @@ private struct StartupList: View {
                 HStack {
                     Spacer()
                     Button {
-                        Task { await state.startup.refresh() }
+                        Task { await state.refreshStartup() }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                             .foregroundStyle(PanelColor.sub)
@@ -77,7 +77,7 @@ private struct StartupList: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Refresh")
-                    .disabled(state.startup.isLoading)
+                    .disabled(state.startupIsLoading)
                 }
                 .padding(.horizontal, 4)
             }
@@ -128,7 +128,7 @@ private struct StartupRow: View {
 
 struct StartupDetail: View {
     let item: StartupItem
-    let state: AppState
+    let state: PanelState
     @State private var actionError: String?
 
     /// Said by the line under the name.
@@ -137,7 +137,7 @@ struct StartupDetail: View {
     /// The row as it is after a refresh, so an action's effect shows without going back; the
     /// one opened stays readable once it is gone.
     private var current: StartupItem? {
-        state.startup.snapshot?.items.first { $0.id == item.id }
+        state.startupSnapshot?.items.first { $0.id == item.id }
     }
 
     var body: some View {
@@ -191,11 +191,12 @@ struct StartupDetail: View {
                 Button("Remove") {
                     actionError = nil
                     Task {
-                        if await !state.network.removeBroker() { actionError = state.network.accessError }
-                        await state.startup.refresh()
+                        let removal = await state.removeBroker()
+                        if !removal.done { actionError = removal.error }
+                        await state.refreshStartup()
                     }
                 }
-                .disabled(state.network.accessBusy)
+                .disabled(state.accessBusy)
             } else if Launchctl.canControl(scope) {
                 switch item.state {
                 case .notLoaded where item.offersLoad:
@@ -215,7 +216,7 @@ struct StartupDetail: View {
         Task {
             do {
                 try await Task.detached { try action() }.value
-                await state.startup.refresh()
+                await state.refreshStartup()
             } catch Launchctl.ControlError.failed(_, let message) {
                 actionError = message
             } catch {

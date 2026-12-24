@@ -1,8 +1,7 @@
 import AppKit
-import Observation
 
 /// Everything that lives for the whole run: the database and what is built on it.
-@MainActor @Observable
+@MainActor
 final class AppState {
     let sampler = ResourceSampler()
     let startup = StartupObserver()
@@ -13,32 +12,13 @@ final class AppState {
     let rules: RuleStore
     let connections: ConnectionStore
     let explainer: Explainer
+    /// All the panel's views are given of the above.
+    let panel: PanelState
 
-    /// Whether the panel is on screen. MenuBarExtra keeps the panel's views alive when it
-    /// closes, so what they do while open follows this rather than their lifetime. True
-    /// until the first close: nothing reads it before the panel first opens.
-    var panelIsShowing = true {
-        didSet {
-            guard !panelIsShowing else { return }
-            heldSample = sampler.sample
-            heldNetworkSnapshot = network.snapshot
-            heldNetworkStaleNotice = network.staleNotice
-        }
-    }
-    @ObservationIgnored private var heldSample = ResourceSample.zero
-    @ObservationIgnored private var heldNetworkSnapshot: NetworkSnapshot?
-    @ObservationIgnored private var heldNetworkStaleNotice: String?
     /// Deletes expired unconfirmed answers while the app runs, which can be weeks: a lookup
     /// ignores one, but until it is deleted its text stays in the database.
     private let pruning: Task<Void, Never>
     private let database: AppDatabase
-
-    /// The sampler and the network readings keep running with the panel closed, for the menu
-    /// bar label and the history. The panel reads them through these, which do not touch the
-    /// sources while it is closed, so a new reading leaves its views nothing to update for.
-    var panelSample: ResourceSample { panelIsShowing ? sampler.sample : heldSample }
-    var panelNetworkSnapshot: NetworkSnapshot? { panelIsShowing ? network.snapshot : heldNetworkSnapshot }
-    var panelNetworkStaleNotice: String? { panelIsShowing ? network.staleNotice : heldNetworkStaleNotice }
 
     init(
         database: AppDatabase, socketTable: @escaping @Sendable () throws -> [SocketEntry] = { try SocketTable.read() },
@@ -50,6 +30,8 @@ final class AppState {
         settings = try AppSettings(store: SettingsStore(database: database))
         explainer = Explainer(store: rules, settings: settings)
         network = NetworkObserver(store: connections, rules: rules, settings: settings, socketTable: socketTable)
+        panel = PanelState(sampler: sampler, network: network, processes: processes, ports: ports, startup: startup,
+                           settings: settings, rules: rules, explainer: explainer)
         if let resources = Bundle.main.resourceURL {
             SeedLoader(rules: rules).load(from: resources.appending(path: "knowledge"))
         }

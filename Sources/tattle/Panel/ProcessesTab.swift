@@ -1,20 +1,20 @@
 import SwiftUI
 
 struct ProcessesTab: View {
-    let state: AppState
+    let state: PanelState
     @State private var sort = ProcessSnapshot.Sort.memory
 
     var body: some View {
         Group {
-            if let snapshot = state.processes.snapshot {
+            if let snapshot = state.processesSnapshot {
                 ProcessesList(snapshot: snapshot, sort: $sort, state: state)
             } else {
-                ListPlaceholder(loading: "Reading processes", error: state.processes.error)
+                ListPlaceholder(loading: "Reading processes", error: state.processesError)
             }
         }
-        .task(id: state.panelIsShowing) {
-            guard state.panelIsShowing else { return }
-            await state.processes.keepCurrent()
+        .task(id: state.isShowing) {
+            guard state.isShowing else { return }
+            await state.keepProcessesCurrent()
         }
     }
 }
@@ -22,7 +22,7 @@ struct ProcessesTab: View {
 private struct ProcessesList: View {
     let snapshot: ProcessSnapshot
     @Binding var sort: ProcessSnapshot.Sort
-    let state: AppState
+    let state: PanelState
 
     var body: some View {
         ScrollView {
@@ -38,7 +38,7 @@ private struct ProcessesList: View {
                 .foregroundStyle(.secondary)
                 .padding(.leading, 10)
                 .padding(.trailing, PanelMeasures.figuresInset)
-                if let notice = state.processes.staleNotice { StaleNotice(text: notice) }
+                if let notice = state.processesStaleNotice { StaleNotice(text: notice) }
                 ListRows(items: snapshot.groups(sortedBy: sort)) { group in
                     NavRow(route: group.members.count == 1 ? .process(group.members[0]) : .processGroup(group)) { GroupRow(group: group) }
                 }
@@ -166,12 +166,12 @@ private struct TreeEntry: Identifiable {
 
 struct ProcessGroupDetail: View {
     let group: ProcessGroup
-    let state: AppState
+    let state: PanelState
     @State private var actionError: String?
     @State private var armed = false
 
     /// The group as it is now; the one opened stays readable once it is gone.
-    private var current: ProcessGroup? { state.processes.snapshot?.group(id: group.id) }
+    private var current: ProcessGroup? { state.processesSnapshot?.group(id: group.id) }
 
     var body: some View {
         let group = current ?? self.group
@@ -198,7 +198,7 @@ struct ProcessGroupDetail: View {
 
 struct ProcessDetail: View {
     let item: ProcessItem
-    let state: AppState
+    let state: PanelState
     @State private var actionError: String?
     @State private var armed = false
 
@@ -208,7 +208,7 @@ struct ProcessDetail: View {
     /// The process as it is now, so memory and CPU move; a pid reused by a new process
     /// counts as gone.
     private var current: ProcessItem? {
-        guard let now = state.processes.snapshot?.item(pid: item.pid),
+        guard let now = state.processesSnapshot?.item(pid: item.pid),
               abs(now.started.timeIntervalSince(item.started)) < 1 else { return nil }
         return now
     }
@@ -233,7 +233,7 @@ private struct QuitBar: View {
     let path: String?
     let item: ProcessItem?
     let name: String
-    let state: AppState
+    let state: PanelState
     @Binding var error: String?
     @Binding var armed: Bool
 
@@ -278,7 +278,7 @@ private struct QuitBar: View {
         // Show the result sooner than the three-second cycle would.
         Task {
             try? await Task.sleep(for: .milliseconds(500))
-            await state.processes.refresh()
+            await state.refreshProcesses()
         }
     }
 }

@@ -9,7 +9,7 @@ import XCTest
 final class ConnectionDetailTests: XCTestCase {
     private func texts(of live: LiveConnection) async throws -> [String] {
         let state = try AppState(database: AppDatabase.inMemory(), socketTable: { [] })
-        return try await texts(of: ConnectionDetail(live: live, state: state), showing: live.title)
+        return try await texts(of: ConnectionDetail(live: live, state: state.panel), showing: live.title)
     }
 
     /// The texts of `view`, once `shown` is among them.
@@ -66,7 +66,7 @@ final class ConnectionDetailTests: XCTestCase {
         func row(_ source: NameSource) async throws -> [String] {
             let live = LiveConnection(connection: connection, owner: ConnectionOwner(processName: "tool"), isNew: true,
                                       outcome: .named(ConnectionName(name: "example.com", source: source, kind: .destination)))
-            return try await texts(of: FirstContactRow(live: live, now: opened, state: state), showing: "example.com")
+            return try await texts(of: FirstContactRow(live: live, now: opened, state: state.panel), showing: "example.com")
         }
         let guessed = try await row(.dns)
         XCTAssertTrue(guessed.contains { $0.contains("tool to example.com") }, "\(guessed)")

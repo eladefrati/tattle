@@ -1,21 +1,21 @@
 import SwiftUI
 
 struct PortsTab: View {
-    let state: AppState
+    let state: PanelState
 
     var body: some View {
         Group {
-            if let snapshot = state.ports.snapshot {
-                PortsList(snapshot: snapshot, staleNotice: state.ports.staleNotice)
+            if let snapshot = state.portsSnapshot {
+                PortsList(snapshot: snapshot, staleNotice: state.portsStaleNotice)
             } else {
-                ListPlaceholder(loading: "Reading listening ports", error: state.ports.error)
+                ListPlaceholder(loading: "Reading listening ports", error: state.portsError)
             }
         }
-        .task(id: state.panelIsShowing) {
-            guard state.panelIsShowing else { return }
+        .task(id: state.isShowing) {
+            guard state.isShowing else { return }
             // Ports come and go; keep the list current while it is on screen.
             while !Task.isCancelled {
-                await state.ports.refresh()
+                await state.refreshPorts()
                 try? await Task.sleep(for: .seconds(5))
             }
         }
@@ -89,7 +89,7 @@ private struct PortRow: View {
 
 struct PortDetail: View {
     let item: PortItem
-    let state: AppState
+    let state: PanelState
     @State private var actionError: String?
 
     /// Said by the line under the name.
@@ -98,7 +98,7 @@ struct PortDetail: View {
     /// Whether the port is still in the latest snapshot. The facts shown are the ones
     /// from when the row was opened; a port that closed stays readable.
     private var isGone: Bool {
-        guard let snapshot = state.ports.snapshot else { return false }
+        guard let snapshot = state.portsSnapshot else { return false }
         return !snapshot.items.contains { $0.id == item.id }
     }
 
@@ -135,7 +135,7 @@ struct PortDetail: View {
         // Show the result sooner than the five-second cycle would.
         Task {
             try? await Task.sleep(for: .milliseconds(500))
-            await state.ports.refresh()
+            await state.refreshPorts()
         }
     }
 }
