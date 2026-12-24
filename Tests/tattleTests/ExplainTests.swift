@@ -2103,6 +2103,28 @@ final class ShellProviderTests: XCTestCase {
         }
     }
 
+    /// Codex ends at a switch it does not know, which is how the preset stays strict. The error
+    /// says so in plain words, with Codex's own message kept.
+    func testACodexThatDoesNotKnowAPresetsSwitchIsToldInPlainWords() async throws {
+        func text(_ message: String) async throws -> String {
+            do {
+                _ = try await ShellProvider(command: "echo \(ShellProvider.shellQuote(message)) >&2; exit 1").explain("")
+            } catch {
+                return ExplainSection.describe(error)
+            }
+            return try XCTUnwrap(nil as String?, "expected failure")
+        }
+        let unknown = try await text("Error: Unknown feature flag: sleep_tool")
+        XCTAssertEqual(unknown, "This version of Codex does not know a switch the Codex preset uses. Try updating Codex first. "
+                       + "The provider failed (exit 1). Error: Unknown feature flag: sleep_tool")
+        let after = try await text("WARNING: something\nError: Unknown feature flag: goals\n")
+        XCTAssertTrue(after.hasPrefix("This version of Codex"), after)
+        for other in ["Error: Unknown feature flag: my_own_flag", "Error: Unknown feature flag: sleep_tools", "Not logged in", ""] {
+            let shown = try await text(other)
+            XCTAssertEqual(shown, "The provider failed (exit 1). \(other)", "not a switch of the preset's")
+        }
+    }
+
     func testFailureMessageFromEnvelopeWhenStderrIsEmpty() async {
         do {
             _ = try await ShellProvider(command: #"echo '{"type":"result","is_error":true,"result":"Not logged in"}'; exit 1"#).explain("")

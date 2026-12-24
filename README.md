@@ -207,6 +207,10 @@ Nothing is sent until you choose a command and click **Explain** on an item.
        alt="Tattle's Settings window: the menu bar and appearance options, the Claude Code preset and its command under Explain with, and the prompt instructions">
 </p>
 
+The Codex preset's switches were tried with Codex 0.172.0 and 0.180.0. Codex stops at a
+switch it does not know, so that no tool stays on unnoticed: 0.150.0 does not know
+`sleep_tool`. The error then says so; try updating Codex first.
+
 To use another tool, edit **Command** so it reads the prompt on standard input and prints
 the answer on standard output; the picker then shows **Custom**. Tattle replaces `{schema}`
 in the command with the JSON schema the answer must match. **Output contract** in Settings

@@ -56,7 +56,8 @@ connectors. The Codex preset keeps no transcript and does not send the home path
 - `ex-preset`: the Claude Code preset works from the app and leaves nothing per call. The
   Codex preset as saved by 2026.12.1 or earlier is moved to the current one once, by the
   `v3-codex-preset-flags` migration; an edited command, and the same text typed later, stay
-  the user's. No other saved command is moved.
+  the user's. No other saved command is moved. A Codex that ends at a switch of the preset's
+  it does not know gives an error that says so in plain words, with Codex's own message.
 - `ex-login-path`: Settings says the command must work from a login shell, which does not
   read `~/.zshrc`.
 
@@ -262,6 +263,10 @@ Preconditions:
   `Explain` gives `Model answer, unconfirmed`,
   and the three counts do not change. Without `--no-session-persistence --strict-mcp-config --system-prompt ""`, a signed-in call adds a
   folder to each of the first two.
+- **A Codex that does not know a switch.** With a command of the run's own, `echo "Error:
+  Unknown feature flag: sleep_tool" >&2; exit 1`, `Explain` on any row shows `This version of
+  Codex does not know a switch the Codex preset uses. Try updating Codex first. The provider
+  failed (exit 1). Error: Unknown feature flag: sleep_tool` in red, in full, and stores nothing.
 - **Settings.** `tattle-ax` reaches only the panel. Walk the app's `AXWindows` whose subrole
   is not `AXSystemDialog`, after `$V tab Network` and `$V ax press "Settings…"`. The `AXPopUpButton` reads `Claude Code` and the command field holds the current
   flags. Put another command's text in the row with the app quit, and relaunch: the row

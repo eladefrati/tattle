@@ -55,7 +55,9 @@ struct ShellProvider: ExplainProvider {
                // code_mode_host off, every call to it is refused. Codex would also send the home
                // path, in the list of installed skills, and the folder, shell, date and time
                // zone, report usage and keep a transcript. Its own instructions and the user's
-               // ~/.codex/AGENTS.md are still sent.
+               // ~/.codex/AGENTS.md are still sent. Each tool is switched off with --disable, at
+               // which a version that does not know the name ends (`isUnknownToCodex`). It would
+               // pass over the same name given with -c, and the tool could stay on.
                command: "codex exec --skip-git-repo-check --ephemeral --ignore-user-config --disable shell_tool --disable view_image --disable multi_agent --disable apps --disable plugins --disable image_generation --disable code_mode_host --disable goals --disable sleep_tool -c web_search=disabled -c agents.enabled=false -c skills.include_instructions=false -c include_environment_context=false -c include_permissions_instructions=false -c include_collaboration_mode_instructions=false -c analytics.enabled=false --sandbox read-only -"),
         Preset(id: "ollama", name: "Ollama",
                command: "ollama run llama3.2 --format json"),
@@ -300,6 +302,14 @@ struct ShellProvider: ExplainProvider {
         while waitpid(pid, &status, 0) == -1 && errno == EINTR {}
         let signal = status & 0x7f
         return signal == 0 ? (status >> 8) & 0xff : signal
+    }
+
+    /// Whether a failed command's message is Codex's own about a feature it does not know, one
+    /// the preset switches off: "Error: Unknown feature flag: sleep_tool".
+    static func isUnknownToCodex(_ message: String) -> Bool {
+        guard let told = message.range(of: "Unknown feature flag: "), let codex = presets.first(where: { $0.id == "codex" }) else { return false }
+        let feature = message[told.upperBound...].prefix { !$0.isWhitespace }
+        return codex.command.contains(" --disable \(feature) ")
     }
 
     /// Agent CLIs report errors on stdout inside their JSON envelope ("Not logged in").

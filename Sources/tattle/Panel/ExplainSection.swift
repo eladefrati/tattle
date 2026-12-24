@@ -249,7 +249,7 @@ struct ExplainSection: View {
                 guard let shown, asked.isAboutSameItem(as: shown) else { return }
                 await load()
             } catch {
-                self.error = describe(error)
+                self.error = Self.describe(error)
             }
         }
     }
@@ -260,7 +260,7 @@ struct ExplainSection: View {
             try state.rules.confirm(id: id)
             Task { await load() }
         } catch {
-            self.error = describe(error)
+            self.error = Self.describe(error)
         }
     }
 
@@ -274,7 +274,7 @@ struct ExplainSection: View {
             answered = nil
             Task { await load() }
         } catch {
-            self.error = describe(error)
+            self.error = Self.describe(error)
         }
     }
 
@@ -286,13 +286,15 @@ struct ExplainSection: View {
         return parts.joined(separator: " \u{00B7} ")
     }
 
-    private func describe(_ error: Error) -> String {
+    nonisolated static func describe(_ error: Error) -> String {
         switch error {
         case ProviderError.notConfigured: "No provider configured."
         case ProviderError.timedOut: "The provider did not answer in time."
         case ProviderError.tooMuchOutput: "The provider wrote more than an answer could hold, so it was stopped."
         case ProviderError.cannotDisclaim: "The command was not run, because this version of macOS would give it Tattle's permissions."
-        case ProviderError.failed(let status, let stderr): "The provider failed (exit \(status)). \(stderr)"
+        case ProviderError.failed(let status, let stderr):
+            (ShellProvider.isUnknownToCodex(stderr) ? "This version of Codex does not know a switch the Codex preset uses. Try updating Codex first. " : "")
+                + "The provider failed (exit \(status)). \(stderr)"
         case let parse as LLMAnswer.ParseError: "The answer was not in the expected shape (\(parse))."
         default: String(describing: error)
         }
