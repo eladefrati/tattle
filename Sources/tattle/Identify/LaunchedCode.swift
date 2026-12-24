@@ -786,10 +786,11 @@ enum LaunchedCode: Equatable, Sendable {
         "xcrun": Grammar(options: ["-sdk": .value, "--sdk": .value, "-toolchain": .value, "--toolchain": .value], grouped: false),
         // sudo's -R changes the root folder before it runs the command, so the file that runs
         // is the one at the command's path under that folder; -l runs nothing, and says
-        // whether the command is allowed.
+        // whether the command is allowed; -v, -K, -V and --help run no command either.
         "sudo": Grammar(options: [
             "-C": .value, "-D": .value, "-g": .value, "-h": .value, "-p": .value, "-R": .code, "-r": .value,
             "-T": .value, "-t": .value, "-U": .value, "-u": .value, "-e": .code, "-i": .code, "-l": .code, "-s": .code,
+            "-v": .code, "-K": .code, "-V": .code, "--validate": .code, "--remove-timestamp": .code, "--version": .code, "--help": .code,
             "--close-from": .value, "--chdir": .value, "--group": .value, "--host": .value, "--prompt": .value,
             "--chroot": .code, "--command-timeout": .value, "--other-user": .value, "--user": .value,
             "--edit": .code, "--list": .code, "--login": .code, "--shell": .code,

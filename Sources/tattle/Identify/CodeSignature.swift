@@ -173,7 +173,8 @@ struct CodeSignature: Equatable, Sendable {
 
     /// Whether the sudo at `path`, one of the words of `line`, has an option by which it runs no
     /// file named after it: it changes the root folder first (`-R`), lists (`-l`) or edits
-    /// (`-e`). Only the words up to the command are sudo's. From its manual page.
+    /// (`-e`), or runs no command (`-v`, `-K`, `-V`, `--help`). Only the words up to the command
+    /// are sudo's. From its manual page.
     private static func sudoRunsNoNamedFile(at path: String, in line: [String]) -> Bool {
         line.indices.contains { index in
             guard line[index] == path || path.hasSuffix("/" + line[index]) else { return false }
@@ -181,14 +182,14 @@ struct CodeSignature: Equatable, Sendable {
             while let word = words.popFirst(), word != "--" {
                 if word.hasPrefix("--") {
                     let parts = word.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
-                    if ["--list", "--edit"].contains(parts[0]) { return true }
+                    if sudoLongStops.contains(parts[0]) { return true }
                     guard sudoLongValues.contains(parts[0]) else { continue }
                     let value = parts.count > 1 ? parts[1] : words.popFirst()
                     if parts[0] == "--chroot", LaunchdItem.Root(at: value) == .another { return true }
                 } else if word.hasPrefix("-") {
                     var letters = word.dropFirst()
                     while let letter = letters.popFirst() {
-                        if letter == "l" || letter == "e" { return true }
+                        if "leKVv".contains(letter) { return true }
                         guard "CDRTUghpu".contains(letter) else { continue }
                         let value = letters.isEmpty ? words.popFirst() : String(letters)
                         if letter == "R", LaunchdItem.Root(at: value) == .another { return true }
@@ -202,6 +203,7 @@ struct CodeSignature: Equatable, Sendable {
         }
     }
 
+    private static let sudoLongStops: Set<String> = ["--list", "--edit", "--validate", "--remove-timestamp", "--version", "--help"]
     private static let sudoLongValues: Set<String> = [
         "--chdir", "--chroot", "--close-from", "--command-timeout", "--group", "--host", "--other-user", "--prompt", "--user",
     ]

@@ -463,8 +463,8 @@ final class LaunchedCodeTests: XCTestCase {
 
     /// macOS's record of the plist names the developer and the team of the file at the plist's
     /// path, the same file that was read: under another root folder it is not the one that runs
-    /// either, and sudo runs no file the line names when it changes the root folder, lists or
-    /// edits. Neither is shown or sent then.
+    /// either, and sudo runs no file the line names when it changes the root folder, lists,
+    /// edits or runs no command. Neither is shown or sent then.
     func testALaunchItemThatDoesNotRunTheFileItNamesShowsNoDeveloperOrTeamFromMacOSsRecord() throws {
         func facts(_ line: [String] = ["/x/daemon"], root: String? = nil) throws -> [String: String] {
             var job = LaunchdItem(label: "local.rooted", scope: .daemon, plistURL: URL(fileURLWithPath: "/Library/LaunchDaemons/local.rooted.plist"),
@@ -488,6 +488,8 @@ final class LaunchedCodeTests: XCTestCase {
             ["-R", "/x/root", "/x/daemon"], ["-R/x/root", "/x/daemon"], ["-nR", "/x/root", "/x/daemon"], ["-u", "nobody", "-R", "/x/root", "/x/daemon"],
             ["--chroot", "/x/root", "/x/daemon"], ["--user=nobody", "--chroot=/x/root", "/x/daemon"], ["A=1", "-R", "/x/root", "/x/daemon"],
             ["-l", "/x/daemon"], ["-nl", "/x/daemon"], ["--list", "/x/daemon"], ["-R", "/", "-l", "/x/daemon"], ["-e", "/x/daemon"], ["--edit", "/x/daemon"],
+            ["-v", "/x/daemon"], ["-nv", "/x/daemon"], ["--validate", "/x/daemon"], ["-K", "/x/daemon"], ["--remove-timestamp", "/x/daemon"],
+            ["-V", "/x/daemon"], ["--version", "/x/daemon"], ["--help", "/x/daemon"],
         ]
         for arguments in elsewhere {
             for line in [["/usr/bin/sudo"] + arguments, ["/usr/bin/nohup", "sudo"] + arguments] {
@@ -577,6 +579,13 @@ final class LaunchedCodeTests: XCTestCase {
         for arguments in [["-l", "/x/agent"], ["-nl", "/x/agent"], ["--list", "/x/agent"]] {
             XCTAssertNil(signer("/usr/bin/sudo", arguments), "sudo only says whether the command is allowed: \(arguments)")
         }
+        for arguments in [
+            ["-v", "/x/agent"], ["-nv", "/x/agent"], ["--validate", "/x/agent"], ["-K", "/x/agent"], ["--remove-timestamp", "/x/agent"],
+            ["-V", "/x/agent"], ["--version", "/x/agent"], ["--help", "/x/agent"], ["-u", "root", "-v", "/x/agent"],
+        ] {
+            XCTAssertNil(signer("/usr/bin/sudo", arguments), "sudo runs no command: \(arguments)")
+        }
+        XCTAssertEqual(signer("/usr/bin/sudo", ["-k", "/x/agent"]), .developerID(name: "/x/agent"), "-k only forgets the password first")
         XCTAssertNil(signer("/usr/bin/screen", ["-S", "name", "-X", "stuff", "/x/agent"]), "a command to a running session")
     }
 
