@@ -255,6 +255,24 @@ final class StartupSnapshotTests: XCTestCase {
         }
     }
 
+    /// Nor does its developer stand for the file that runs, whether macOS's record of the item
+    /// names it or the record of its app.
+    func testARegisteredItemThatChangesItsRootShowsNoDeveloper() throws {
+        for kind in [LoginItem.Kind.agent, .daemon] {
+            for named in [0, 1] {
+                func facts(_ plist: [String: Any]) throws -> [String] {
+                    var records = try registered(kind, plist: plist.merging(["Label": "com.example.launcher", "Program": "/x/tool"]) { a, _ in a }).records
+                    records[named].developerName = "EXAMPLE DEVELOPER"
+                    records[1].teamIdentifier = "EXAMPLE123"
+                    return try row(records).facts.map(\.name).filter { ["Developer", "Team"].contains($0) }
+                }
+                XCTAssertEqual(try facts([:]), ["Team", "Developer"], "\(kind)")
+                XCTAssertEqual(try facts(["RootDirectory": "/.."]), ["Team", "Developer"], "\(kind)")
+                XCTAssertEqual(try facts(["RootDirectory": "/x"]), [], "\(kind)")
+            }
+        }
+    }
+
     /// Under another root folder the path names another file, for a registered agent or
     /// daemon as for any launch item.
     func testARegisteredItemThatChangesItsRootDoesNotNameTheProgram() throws {

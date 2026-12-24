@@ -51,16 +51,19 @@ struct LaunchdItem: Equatable, Sendable {
         /// Another folder, so that the file at a path in the plist is not the file that runs.
         /// One that is not there, or that this user cannot follow, counts as another.
         case another
+
+        /// The root folder `path` leads to now; with none, this Mac's.
+        init(at path: String?) {
+            self = .own
+            guard let path else { return }
+            guard path.hasPrefix("/") else { self = .another; return }
+            if path.split(separator: "/").allSatisfy({ $0 == "." }) { return }
+            guard let resolved = realpath(path, nil) else { self = .another; return }
+            defer { free(resolved) }
+            self = String(cString: resolved) == "/" ? .ownByAnotherPath : .another
+        }
     }
-    /// The root folder `rootDirectory` leads to now.
-    var root: Root {
-        guard let rootDirectory else { return .own }
-        guard rootDirectory.hasPrefix("/") else { return .another }
-        if rootDirectory.split(separator: "/").allSatisfy({ $0 == "." }) { return .own }
-        guard let resolved = realpath(rootDirectory, nil) else { return .another }
-        defer { free(resolved) }
-        return String(cString: resolved) == "/" ? .ownByAnotherPath : .another
-    }
+    var root: Root { Root(at: rootDirectory) }
     /// The account the plist has a daemon run as (`UserName`), nil for root.
     var account: LaunchedCode.Account? = nil
     var triggers: [Trigger]

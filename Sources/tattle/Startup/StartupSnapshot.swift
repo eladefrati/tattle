@@ -91,10 +91,11 @@ struct StartupItem: Equatable, Sendable, Identifiable {
     var signature: CodeSignature?
     /// What says which version of the code its command line reaches this is.
     var codeVersion: LaunchedVersion = .unknown
+    /// The developer macOS's record names. Nil, as the team is, for a job whose line runs no
+    /// file it names (`CodeSignature.started`): the record is of the file at that path.
     var developer: String?
     /// The team macOS's record names: a fact only when no signature was read, which would say
-    /// whose code it is itself. Nil for a job that changes its root folder: the record's team
-    /// is that of the file at the plist's path, which is not the one that runs.
+    /// whose code it is itself.
     var teamIdentifier: String?
     /// The app this item belongs to, for helpers and registered agents.
     var parent: String?
@@ -253,6 +254,7 @@ struct StartupSnapshot: Equatable, Sendable {
                                       asRoot: job.scope == .daemon, account: job.account, root: job.root,
                                       reading: signature)
             }
+            let runsNamedFile = started?.runsNamedFile ?? (job.root != .another)
             items.append(StartupItem(
                 id: job.plistURL.path,
                 label: job.label,
@@ -265,8 +267,8 @@ struct StartupSnapshot: Equatable, Sendable {
                 state: jobState,
                 signature: started?.signature,
                 codeVersion: started?.version ?? .unknown,
-                developer: registered?.developerName,
-                teamIdentifier: job.root == .another ? nil : registered?.teamIdentifier,
+                developer: runsNamedFile ? registered?.developerName : nil,
+                teamIdentifier: runsNamedFile ? registered?.teamIdentifier : nil,
                 parent: nil,
                 plistURL: job.plistURL,
                 isLoginItem: registered != nil,
@@ -313,7 +315,7 @@ struct StartupSnapshot: Equatable, Sendable {
             let bundle = container?.url.flatMap(URL.init(string:)).flatMap { $0.isFileURL ? $0 : nil }
             let job = registeredJob(of: item, in: bundle)
             let program = job.flatMap { job in job.bundleProgram.flatMap { bundle?.appending(path: $0).path } ?? job.program } ?? path
-            let started: (signature: CodeSignature?, version: LaunchedVersion)?
+            let started: (signature: CodeSignature?, version: LaunchedVersion, runsNamedFile: Bool)?
             if let job, let program {
                 started = CodeSignature.started(program: program, arguments: job.arguments, environmentPath: job.environmentPath,
                                                 asRoot: item.kind == .daemon, account: job.account, root: job.root,
@@ -321,9 +323,10 @@ struct StartupSnapshot: Equatable, Sendable {
             } else {
                 started = path.map {
                     let signed = registeredSignature(of: item, at: $0, reading: signature)
-                    return (signed, .of(program: $0, signature: signed))
+                    return (signed, .of(program: $0, signature: signed), true)
                 }
             }
+            let runsNamedFile = started?.runsNamedFile ?? (job?.root != .another)
             // The id the row has once the plist is read and the record joins it. A second record
             // for the plist keeps its own.
             let plistPath = item.legacy ? plist?.path : nil
@@ -340,8 +343,8 @@ struct StartupSnapshot: Equatable, Sendable {
                 state: loginItemState(item, job: job, state: state),
                 signature: started?.signature,
                 codeVersion: started?.version ?? .unknown,
-                developer: item.developerName ?? container?.developerName,
-                teamIdentifier: job?.root == .another ? nil : item.teamIdentifier,
+                developer: runsNamedFile ? item.developerName ?? container?.developerName : nil,
+                teamIdentifier: runsNamedFile ? item.teamIdentifier : nil,
                 parent: container.map { $0.name } ?? item.container,
                 plistURL: plist,
                 isLoginItem: true,

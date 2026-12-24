@@ -127,15 +127,33 @@ struct CodeSignature: Equatable, Sendable {
     /// Under this Mac's root folder by another path, the file read is the one that runs. Its
     /// version is still said as it was when any such path counted as another root folder,
     /// where that said one: answers are kept under the identities that gives.
+    ///
+    /// `runsNamedFile` is false when no file the line names runs, as this Mac's root folder has
+    /// it: under another root folder, or by sudo's options (`sudoRunsNoNamedFile`). What
+    /// macOS's record says of such a file is then not about the code that runs.
     static func started(
         program: String, arguments: [String], environmentPath: String? = nil, asRoot: Bool = false,
         account: LaunchedCode.Account? = nil, root: LaunchdItem.Root = .own, reading: (String) -> CodeSignature? = { read(path: $0) }
-    ) -> (signature: CodeSignature?, version: LaunchedVersion) {
-        let identify = {
-            LaunchedCode.Identity(path: $0, signature: reading($0), realPath: URL(fileURLWithPath: $0).resolvingSymlinksInPath().path)
+    ) -> (signature: CodeSignature?, version: LaunchedVersion, runsNamedFile: Bool) {
+        var last: (path: String, identity: LaunchedCode.Identity)?
+        let identify = { (path: String) in
+            let identity = LaunchedCode.Identity(path: path, signature: reading(path), realPath: URL(fileURLWithPath: path).resolvingSymlinksInPath().path)
+            last = (path, identity)
+            return identity
         }
         let code = LaunchedCode.started(
             program: program, arguments: arguments, environmentPath: environmentPath, asRoot: asRoot, account: account, identify: identify)
+        let (signature, version) = read(code, root: root, reading: reading)
+        var runsNamedFile = root != .another
+        // A line that sudo's options stop at leads to nothing, with sudo the last program on the way.
+        if code == .undetermined, let last, last.identity.isApples, last.identity.name == "sudo",
+           sudoRunsNoNamedFile(at: last.path, in: [program] + arguments) { runsNamedFile = false }
+        return (signature, version, runsNamedFile)
+    }
+
+    private static func read(
+        _ code: LaunchedCode, root: LaunchdItem.Root, reading: (String) -> CodeSignature?
+    ) -> (signature: CodeSignature?, version: LaunchedVersion) {
         switch code {
         case .program(let path):
             let signature = launchItem(running: path, signature: reading(path), changesRoot: root == .another)
@@ -152,6 +170,41 @@ struct CodeSignature: Equatable, Sendable {
         case .undetermined: return (nil, .unknown)
         }
     }
+
+    /// Whether the sudo at `path`, one of the words of `line`, has an option by which it runs no
+    /// file named after it: it changes the root folder first (`-R`), lists (`-l`) or edits
+    /// (`-e`). Only the words up to the command are sudo's. From its manual page.
+    private static func sudoRunsNoNamedFile(at path: String, in line: [String]) -> Bool {
+        line.indices.contains { index in
+            guard line[index] == path || path.hasSuffix("/" + line[index]) else { return false }
+            var words = line[(index + 1)...]
+            while let word = words.popFirst(), word != "--" {
+                if word.hasPrefix("--") {
+                    let parts = word.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+                    if ["--list", "--edit"].contains(parts[0]) { return true }
+                    guard sudoLongValues.contains(parts[0]) else { continue }
+                    let value = parts.count > 1 ? parts[1] : words.popFirst()
+                    if parts[0] == "--chroot", LaunchdItem.Root(at: value) == .another { return true }
+                } else if word.hasPrefix("-") {
+                    var letters = word.dropFirst()
+                    while let letter = letters.popFirst() {
+                        if letter == "l" || letter == "e" { return true }
+                        guard "CDRTUghpu".contains(letter) else { continue }
+                        let value = letters.isEmpty ? words.popFirst() : String(letters)
+                        if letter == "R", LaunchdItem.Root(at: value) == .another { return true }
+                        break
+                    }
+                } else if !word.contains("=") {
+                    return false
+                }
+            }
+            return false
+        }
+    }
+
+    private static let sudoLongValues: Set<String> = [
+        "--chdir", "--chroot", "--close-from", "--command-timeout", "--group", "--host", "--other-user", "--prompt", "--user",
+    ]
 
     /// `signature`, the signature of `program`, as a launch item that is not Apple's shows it.
     /// A copy of one of Apple's programs outside the folders macOS installs into reads as

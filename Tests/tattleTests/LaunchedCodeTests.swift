@@ -461,24 +461,50 @@ final class LaunchedCodeTests: XCTestCase {
         XCTAssertEqual(try item(["/bin/sh", "-c", "echo"], root: "/x").identity, CodeIdentity.command("/bin/sh -c echo"), "the line holds the code")
     }
 
-    /// macOS's record of the plist names the team of the file at the plist's path, the same
-    /// file that was read: under another root folder it is not the one that runs either.
-    func testALaunchItemThatChangesItsRootShowsNoTeamFromMacOSsRecord() throws {
-        func facts(root: String?) throws -> [String: String] {
+    /// macOS's record of the plist names the developer and the team of the file at the plist's
+    /// path, the same file that was read: under another root folder it is not the one that runs
+    /// either, and sudo runs no file the line names when it changes the root folder, lists or
+    /// edits. Neither is shown or sent then.
+    func testALaunchItemThatDoesNotRunTheFileItNamesShowsNoDeveloperOrTeamFromMacOSsRecord() throws {
+        func facts(_ line: [String] = ["/x/daemon"], root: String? = nil) throws -> [String: String] {
             var job = LaunchdItem(label: "local.rooted", scope: .daemon, plistURL: URL(fileURLWithPath: "/Library/LaunchDaemons/local.rooted.plist"),
-                                  program: "/x/daemon", arguments: [], triggers: [.atLoad], disabled: false, associatedBundleIdentifiers: [], isPlaceholder: false)
+                                  program: line[0], arguments: Array(line.dropFirst()), triggers: [.atLoad], disabled: false, associatedBundleIdentifiers: [], isPlaceholder: false)
             job.rootDirectory = root
             let record = LoginItem(identifier: "16.local.rooted", name: "daemon", kind: .daemon, developerName: "EXAMPLE DEVELOPER", teamIdentifier: "EXAMPLE123",
                                    bundleIdentifier: nil, executablePath: "/x/daemon", url: job.plistURL.absoluteString, container: nil,
                                    enabled: true, allowed: true, hidden: false, notified: false, legacy: true)
             let snapshot = StartupSnapshot.build(
                 launchd: LaunchdReader.Result(items: [job], appleCount: 0, unreadable: []), loginItems: [record], state: LaunchctlState(),
-                signature: { _ in nil })
+                signature: { Self.applesWrappers.contains($0) ? CodeSignature(signer: .apple) : nil })
             return Dictionary(try XCTUnwrap(snapshot.items.first).facts.map { ($0.name, $0.value) }, uniquingKeysWith: { a, _ in a })
         }
-        XCTAssertEqual(try facts(root: nil)["Team"], "EXAMPLE123", "the record's team, where no signature was read")
-        XCTAssertNil(try facts(root: "/x/root")["Team"])
-        XCTAssertNil(try facts(root: "/x/root")["Signed by"])
+        for root in [nil, "/", "/.."] {
+            XCTAssertEqual(try facts(root: root)["Developer"], "EXAMPLE DEVELOPER")
+            XCTAssertEqual(try facts(root: root)["Team"], "EXAMPLE123", "the record's team, where no signature was read")
+        }
+        for name in ["Developer", "Team", "Signed by"] { XCTAssertNil(try facts(root: "/x/root")[name], name) }
+
+        let elsewhere = [
+            ["-R", "/x/root", "/x/daemon"], ["-R/x/root", "/x/daemon"], ["-nR", "/x/root", "/x/daemon"], ["-u", "nobody", "-R", "/x/root", "/x/daemon"],
+            ["--chroot", "/x/root", "/x/daemon"], ["--user=nobody", "--chroot=/x/root", "/x/daemon"], ["A=1", "-R", "/x/root", "/x/daemon"],
+            ["-l", "/x/daemon"], ["-nl", "/x/daemon"], ["--list", "/x/daemon"], ["-R", "/", "-l", "/x/daemon"], ["-e", "/x/daemon"], ["--edit", "/x/daemon"],
+        ]
+        for arguments in elsewhere {
+            for line in [["/usr/bin/sudo"] + arguments, ["/usr/bin/nohup", "sudo"] + arguments] {
+                let facts = try facts(line)
+                for name in ["Developer", "Team", "Signed by"] { XCTAssertNil(facts[name], "\(name), \(line)") }
+            }
+        }
+        // The file the line names does run, or what runs is not known to be another.
+        let named = [
+            ["/x/daemon"], ["-n", "/x/daemon", "-l"], ["-u", "-l", "/x/daemon"], ["-g", "R", "/x/daemon", "-R", "/x"], ["--", "/x/daemon", "--list"],
+            ["-R", "/", "/x/daemon"], ["-R", "/..", "/x/daemon"], ["-s", "/x/daemon"], ["-i", "/x/daemon"],
+        ]
+        for arguments in named {
+            XCTAssertEqual(try facts(["/usr/bin/sudo"] + arguments)["Developer"], "EXAMPLE DEVELOPER", "\(arguments)")
+        }
+        XCTAssertEqual(try facts(["/usr/bin/open", "-a", "Example"])["Team"], "EXAMPLE123")
+        XCTAssertEqual(try facts(["/x/sudo", "-l"])["Developer"], "EXAMPLE DEVELOPER", "a program of another's that is called sudo")
     }
 
     /// A root folder of "/", under any name, is the one the job would have without the key: the
