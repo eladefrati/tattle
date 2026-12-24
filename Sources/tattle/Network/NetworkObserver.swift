@@ -236,7 +236,7 @@ final class NetworkObserver {
         } catch {
             Log.app.error("connection name write failed: \(error, privacy: .public)")
         }
-        for event in events where event.kind == .opened { confirmOutbound(event.key, openedAt: now) }
+        for event in events where event.kind == .opened { confirmOutbound(event.key, openedAt: Date(timeIntervalSince1970: event.start)) }
         for event in events where event.kind == .accepted { confirmInbound(event.key, acceptedAt: Date(timeIntervalSince1970: event.start)) }
         if events.contains(where: { $0.kind == .opened }) { schedulePromptPoll() }
     }

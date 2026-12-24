@@ -1052,6 +1052,43 @@ final class NetworkSnapshotTests: XCTestCase {
         XCTAssertEqual(try store.history(remoteAddress: "17.1.1.1").first?.direction, .outbound)
     }
 
+    /// An opening's event can be handled long after its SYN left: the mailbox holds what a
+    /// flood delivers faster than it is handled. The connection it settles is the one first
+    /// seen around the SYN, which the event's own time tells, not the time it was handled.
+    @MainActor
+    func testAnOpeningHandledLateSettlesTheRowAlreadyShown() async throws {
+        let database = try AppDatabase.inMemory()
+        let store = ConnectionStore(database: database)
+        // A port below the ephemeral range, so the table alone claims no direction.
+        let socket = SocketEntry(proto: .tcp, isIPv6: false, localAddress: "192.168.1.5", localPort: 2000, remoteAddress: "17.1.1.1", remotePort: 443,
+                                 tcpState: SocketEntry.tcpEstablished, pid: 9_000_081, effectivePid: 0, uid: 501)
+        var deliver: (@Sendable ([FlowEvent]) -> Void)?
+        let observer = NetworkObserver(store: store, rules: try RuleStore(database: database),
+                                       settings: try AppSettings(store: SettingsStore(database: database)),
+                                       socketTable: { [socket] }, processRecords: { nil },
+                                       sniffer: { onEvents, onStatus in
+                                           deliver = onEvents
+                                           return Sniffer(open: { _ in throw CocoaError(.fileNoSuchFile) }, host: Sniffer.Host(primaryInterface: { nil }),
+                                                          onEvents: onEvents, onStatus: onStatus)
+                                       })
+        observer.start(every: .seconds(86400))
+        defer { observer.stop() }
+        let sent = Date()
+        let deadline = sent.addingTimeInterval(20)
+        while observer.snapshot == nil, Date() < deadline { try await Task.sleep(for: .milliseconds(1)) }
+        XCTAssertEqual(observer.snapshot?.connections.first?.connection.direction, .unknown)
+
+        // Later than the slack an opening is matched to its connection within.
+        try await Task.sleep(for: .seconds(ConnectionStore.openedSlack + 0.2))
+        try XCTUnwrap(deliver)([FlowEvent(key: FlowKey(proto: .tcp, localPort: 2000, remote: IPAddress(bytes: [17, 1, 1, 1]), remotePort: 443), kind: .opened, start: sent.timeIntervalSince1970)])
+        while observer.held.openings == 0, Date() < deadline { try await Task.sleep(for: .milliseconds(1)) }
+        XCTAssertEqual(observer.held.openings, 1, "the event was taken in")
+        let row = try XCTUnwrap(observer.snapshot?.connections.first)
+        XCTAssertEqual(row.connection.direction, .outbound)
+        XCTAssertTrue(row.isNew, "an address never reached is a first contact")
+        XCTAssertEqual(try store.history(remoteAddress: "17.1.1.1").first?.direction, .outbound)
+    }
+
     /// A raw-IP capture that hands over the packets it was fed.
     private final class FedCapture: CaptureSource, @unchecked Sendable {
         let dataLinkType = PacketCapture.linkRaw
