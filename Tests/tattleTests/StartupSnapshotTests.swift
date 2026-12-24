@@ -1161,6 +1161,32 @@ final class StartupSnapshotTests: XCTestCase {
         XCTAssertEqual(rows([kept], listed: [here], path: nil), ["here.plist: running, pid 5", "\(there.lastPathComponent): on"])
     }
 
+    /// The job of a deleted plist that launchd still has loaded and is not running reads as any
+    /// loaded job does, whatever System Settings allows. While the plist is there, or may be,
+    /// the row keeps to the switch.
+    func testTheRecordOfADeletedPlistReadsAsItsIdleJob() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let plist = folder.appending(path: "com.acme.agent.plist")
+        func state(_ kind: LoginItem.Kind = .agent, status: Int32? = nil, allowed: Bool = true,
+                   in domain: WritableKeyPath<LaunchctlState, LaunchctlState.Domain> = \.gui) -> StartupItem.State? {
+            let record = login("8.com.acme.agent", name: "Acme", kind: kind, url: plist.absoluteString, allowed: allowed, legacy: true)
+            var state = LaunchctlState()
+            state[keyPath: domain].services = ["com.acme.agent": .init(pid: nil, lastExitStatus: status)]
+            return StartupSnapshot.build(launchd: .init(items: [], appleCount: 0, unreadable: []), loginItems: [record], state: state,
+                                         signature: { _ in nil }).items.first?.state
+        }
+        for allowed in [true, false] {
+            XCTAssertEqual(state(allowed: allowed), .idle(lastExitStatus: nil), "allowed \(allowed)")
+            XCTAssertEqual(state(status: 1, allowed: allowed, in: \.user), .idle(lastExitStatus: 1), "allowed \(allowed)")
+            XCTAssertEqual(state(.daemon, status: 0, allowed: allowed, in: \.system), .idle(lastExitStatus: 0), "allowed \(allowed)")
+        }
+        try Data().write(to: plist)
+        XCTAssertEqual(state(), .enabled)
+        XCTAssertEqual(state(allowed: false), .off)
+    }
+
     /// A legacy record of a kind Tattle does not list gives no row of its own.
     func testARecordOfAnUnknownKindDoesNotHideAnUnreadablePlist() {
         let url = URL(fileURLWithPath: "/Library/LaunchAgents/com.acme.agent.plist")

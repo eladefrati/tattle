@@ -341,7 +341,8 @@ struct StartupSnapshot: Equatable, Sendable {
         let recordJobs = recordJobs(of: unlisted, byIdentifier: byIdentifier, launchd: launchd, state: state)
         for (index, item) in unlisted.enumerated() {
             let plist = plist(of: item)
-            if item.legacy, item.isLaunchItem, let plist, isGone(plist), !mayBeLoaded(item, state: state) { continue }
+            let plistIsGone = item.legacy && item.isLaunchItem && (plist.map(isGone) ?? false)
+            if plistIsGone, !mayBeLoaded(item, state: state) { continue }
             let container = item.container.flatMap { byIdentifier[$0] }
             let path = executablePath(of: item, container: container)
             // An agent or daemon its app registered runs what the plist inside the app says.
@@ -360,7 +361,7 @@ struct StartupSnapshot: Equatable, Sendable {
                 }
             }
             let runsNamedFile = started?.runsNamedFile ?? (job?.root != .another)
-            let itemState = loginItemState(item, job: job, recordJobs: recordJobs[index] ?? [], state: state)
+            let itemState = loginItemState(item, job: job, plistIsGone: plistIsGone, recordJobs: recordJobs[index] ?? [], state: state)
             // The id the row has once the plist is read and the record joins it. A second record
             // for the plist keeps its own.
             let plistPath = item.legacy ? plist?.path : nil
@@ -513,7 +514,7 @@ struct StartupSnapshot: Equatable, Sendable {
     /// was read: it says the label, and which of the user's domains an agent loads in. Without
     /// it an agent is looked for in both. `recordJobs` are the jobs a record of a plist shows.
     private static func loginItemState(
-        _ item: LoginItem, job: LaunchdItem?, recordJobs: [LaunchctlState.Service], state: LaunchctlState
+        _ item: LoginItem, job: LaunchdItem?, plistIsGone: Bool, recordJobs: [LaunchctlState.Service], state: LaunchctlState
     ) -> StartupItem.State {
         let pid: Int32?
         // The job launchd has of an agent or daemon.
@@ -527,6 +528,8 @@ struct StartupSnapshot: Equatable, Sendable {
         default: pid = item.bundleIdentifier.flatMap { state.gui.services[$0]?.pid }
         }
         if let pid { return .running(pid: pid) }
+        // The job is all that is left of an item whose plist was deleted: no switch speaks for it.
+        if plistIsGone, let loaded { return .idle(lastExitStatus: loaded.lastExitStatus) }
         switch item.kind {
         // A helper, or an agent its app registered, runs only with both bits set: the app sets
         // enabled when it turns the item on, and allowed stays set after the app turns it off.
