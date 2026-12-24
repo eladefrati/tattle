@@ -231,6 +231,16 @@ final class RedactorTests: XCTestCase {
         XCTAssertEqual(cut("/Applications/../Users/other/../../opt//Users/username/x"), "/opt/<home>/x")
         XCTAssertEqual(cut("/Applications/../Users/other/../../opt//Users/username/a/../../b/../x"), "/opt/<home>/../x")
         XCTAssertEqual(cut("/Applications/../Users/other/../../opt/Volumes/disk/Users/username/x"), "/opt/Volumes/disk<home>/x")
+        // A folder whose own name holds the home's placeholder is a folder: a ".." after it is
+        // followed, and the path is cut by where it leads.
+        XCTAssertEqual(cut("/tmp/<home>/../../Users/other/Client Acme/tool"), "/Users/<other-user>/<folders>/tool")
+        XCTAssertEqual(cut("/tmp/<home>/../../Volumes/Spare Disk/Client Acme/tool"), "/Volumes/<volume>/<folders>/tool")
+        XCTAssertEqual(cut("/<home>/../USERS/Shared/Client Acme/tool"), "/Users/Shared/<folders>/tool")
+        XCTAssertEqual(cut("/tmp/x<home>y/../../Users/username/Client Acme/tool"), "<home>/<folders>/tool")
+        XCTAssertEqual(cut("/Applications/../Users/other/~/volumes/<home>/../Data"), "/Users/<other-user>/<folders>/volumes/<volume>")
+        XCTAssertEqual(redactor.redact([.path("/tmp/<home>/../../Users/other/Client Acme/tool")], as: .launchItem), "/Users/<other-user>/<folders>/tool")
+        XCTAssertEqual(cut("/Applications/../Users/other/Client Acme/<home>/../../../../opt/tool"), "/opt/tool", "where the path leaves the account again")
+        XCTAssertEqual(cut("/Applications/../Users/other/../../opt/<home>/..//Users/username/a/../../x"), "/opt/<home>/../x", "the home after such a folder still stays")
         XCTAssertEqual(Redactor.addressesOnly.cut(path: "/Users/someone/dev/acme/x"), "/Users/<other-user>/<folders>/x", "no home known")
     }
 

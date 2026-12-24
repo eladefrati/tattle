@@ -172,8 +172,11 @@ struct Redactor: Sendable {
         if let cut = cut(path, readAs: followed) { return cut }
         guard wasPersonal else { return path }
         // The passes over text read a name by what is written before it, which is gone once the
-        // path is followed: they read the path first.
-        return "/" + Self.follow(Self.parts(of: redactFolders(redactHome(path)))).joined(separator: "/")
+        // path is followed: they read the path first. A folder whose own name holds the home's
+        // placeholder is no home: it is written as a NUL, which no path holds, while the home is
+        // looked for.
+        let read = redactFolders(redactHome(path.replacingOccurrences(of: "<home>", with: "\0")))
+        return ("/" + Self.follow(Self.parts(of: read), homeStays: true).joined(separator: "/")).replacingOccurrences(of: "\0", with: "<home>")
     }
 
     private static func parts(of path: String) -> [Substring] {
@@ -181,14 +184,15 @@ struct Redactor: Sendable {
     }
 
     /// The parts left of a path once each ".." is followed; nothing is above the top. `leaving`
-    /// is given the folder each ".." leaves. The home's placeholder stands for several folders,
-    /// so a ".." that leaves it stays.
-    private static func follow(_ parts: [Substring], leaving: ([Substring]) -> Void = { _ in }) -> [Substring] {
+    /// is given the folder each ".." leaves. In a path the passes over text have read
+    /// (`homeStays`), the home's placeholder stands for several folders, so a ".." that leaves
+    /// it stays, and so does one after that.
+    private static func follow(_ parts: [Substring], homeStays: Bool = false, leaving: ([Substring]) -> Void = { _ in }) -> [Substring] {
         var followed: [Substring] = []
         for part in parts {
             guard part == ".." else { followed.append(part); continue }
             leaving(followed)
-            if let last = followed.last, last == ".." || last.contains("<home>") {
+            if homeStays, let last = followed.last, last == ".." || last.contains("<home>") {
                 followed.append(part)
             } else {
                 _ = followed.popLast()
