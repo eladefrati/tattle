@@ -238,10 +238,11 @@ final class SnifferTests: XCTestCase {
     func testAFailedReadWaitsLongerEachTimeBeforeReopening() {
         let opens = OSAllocatedUnfairLock<[Date]>(initialState: [])
         let healthy = OSAllocatedUnfairLock(initialState: false)
+        let working = FakeCapture(linkType: PacketCapture.linkRaw)
         let statuses = OSAllocatedUnfairLock<[Sniffer.Status]>(initialState: [])
         let sniffer = Sniffer(open: { _ in
                                   opens.withLock { $0.append(Date()) }
-                                  return healthy.withLock { $0 } ? FakeCapture(linkType: PacketCapture.linkRaw) : Failing()
+                                  return healthy.withLock { $0 } ? working : Failing()
                               },
                               host: Sniffer.Host(primaryInterface: { "en0" }, hardwareAddress: { _ in nil },
                                                  addresses: { _ in [Self.me] }, resolvers: { [] }, readRetryAfter: 0.1),
@@ -261,7 +262,9 @@ final class SnifferTests: XCTestCase {
                        "while it waits it says why it is not capturing")
 
         healthy.withLock { $0 = true }
-        XCTAssertTrue(eventually { statuses.withLock { $0 }.last == .capturing(interface: "en0") }, "a device that reads again is captured again")
+        // A capture whose read is about to fail is reported as capturing for a moment too, so
+        // the wait is for the one that reads.
+        XCTAssertTrue(eventually { !working.installed.isEmpty && statuses.withLock { $0 }.last == .capturing(interface: "en0") }, "a device that reads again is captured again")
         let settled = opens.withLock { $0 }.count
         usleep(300_000)
         XCTAssertEqual(opens.withLock { $0 }.count, settled, "and is not reopened")
