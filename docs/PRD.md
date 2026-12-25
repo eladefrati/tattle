@@ -150,8 +150,10 @@ The packet-access broker is listed like any other daemon, and removing it is one
 
 System Settings shows two lists of developer names with toggles. This tab shows what each
 item runs, when, and why. Control stays where it already works: launch agents can be loaded
-and unloaded here, each only as the job launchd loaded from that plist. A plist whose label
-another plist's job holds offers no Load and says why, and Unload refuses when launchd's job
+and unloaded here, each only as the job launchd loaded from that plist. Load is offered for an
+agent that reads as not loaded, which a disabled one does not, where launchd would take it: not
+while a job that did not come from that plist holds its label, which the page says, nor for an
+agent limited to sessions other than the user's own. Unload refuses when launchd's job
 of that label did not come from that plist. Daemons need root and are not offered;
 database-backed login items are toggled in System Settings via a deep link.
 
