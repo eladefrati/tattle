@@ -1543,22 +1543,25 @@ final class LaunchedCodeTests: XCTestCase {
     /// the words after the account. With `-m` the shell is the caller's own.
     func testSuIsReadAsTheLoginShellItStarts() throws {
         let su = "/usr/bin/su"
-        XCTAssertEqual(String(cString: try XCTUnwrap(getpwnam("root")).pointee.pw_shell), "/bin/sh", "as macOS sets it")
+        // Read from the account: a Mac can give root another shell than the /bin/sh macOS sets.
+        let rootShell = String(cString: try XCTUnwrap(getpwnam("root")).pointee.pw_shell)
+        let rootShellName = URL(fileURLWithPath: rootShell).lastPathComponent
         for arguments in [["root", "/x/job.sh"], ["-", "root", "/x/job.sh", "-c"], ["-l", "root", "/x/job.sh"], ["-fl", "root", "-e", "/x/job.sh"], ["-m", "-", "root", "/x/job.sh"]] {
-            XCTAssertEqual(code(su, arguments), script("/x/job.sh", run: "/bin/sh"), "\(arguments)")
+            XCTAssertEqual(code(su, arguments), script("/x/job.sh", run: rootShell), "\(arguments)")
         }
-        XCTAssertEqual(code(su, ["-", "root", "-c", "/x/agent --serve"]), .inline(interpreter: "sh", calls: "/x/agent"))
+        XCTAssertEqual(code(su, ["-", "root", "-c", "/x/agent --serve"]), .inline(interpreter: rootShellName, calls: "/x/agent"))
         for arguments in [[], ["-"], ["root"], ["-l", "root"]] {
-            XCTAssertEqual(code(su, arguments), .standardInput(interpreter: "sh"), "\(arguments)")
+            XCTAssertEqual(code(su, arguments), .standardInput(interpreter: rootShellName), "\(arguments)")
         }
-        XCTAssertEqual(signer(su, ["nobody", "-c", "/x/agent"]), .developerID(name: "/usr/bin/false"), "nobody's login shell")
+        let nobodyShell = String(cString: try XCTUnwrap(getpwnam("nobody")).pointee.pw_shell)
+        XCTAssertEqual(signer(su, ["nobody", "-c", "/x/agent"]), .developerID(name: nobodyShell), "nobody's login shell")
 
         let own = String(cString: try XCTUnwrap(getpwuid(getuid())).pointee.pw_shell)
         XCTAssertEqual(code(su, ["-m", "nobody", "-c", "/x/agent"]), .inline(interpreter: URL(fileURLWithPath: own).lastPathComponent, calls: "/x/agent"))
         let asRoot = LaunchedCode.started(program: su, arguments: ["-m", "nobody", "/x/job.sh"], asRoot: true) {
             LaunchedCode.Identity(path: $0, signature: self.reading($0))
         }
-        XCTAssertEqual(asRoot, script("/x/job.sh", run: "/bin/sh"), "a daemon is root")
+        XCTAssertEqual(asRoot, script("/x/job.sh", run: rootShell), "a daemon is root")
         for arguments in [["tattle-no-such-account", "-c", "/x/agent"], ["-Z", "root", "/x/job.sh"]] {
             XCTAssertNil(signer(su, arguments), "\(arguments)")
         }
