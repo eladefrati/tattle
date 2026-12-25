@@ -16,7 +16,8 @@ import XCTest
 /// (`ri_logical_writes`, what macOS holds against its limit on disk writes), the pages SQLite
 /// wrote to the log, the transactions, and each a second or a connection. At the end every
 /// connection that should have a row is looked up, and one that has none, two or another's
-/// values fails the test. Runs only when `TATTLE_HISTORY_MINUTES` says for how long;
+/// values fails the test. The observer is stopped first, which writes what it held, and a last
+/// line counts that too. Runs only when `TATTLE_HISTORY_MINUTES` says for how long;
 /// `TATTLE_HISTORY_PACKETS` (1) is 0 for readings by the clock alone, `TATTLE_HISTORY_PER_DAY`
 /// (49,000) the connections a day, `TATTLE_HISTORY_ROWS` (1,000,000) the rows held before, and
 /// `TATTLE_HISTORY_LABEL` the printed label.
@@ -221,11 +222,13 @@ final class HistoryWriteSimulationTests: XCTestCase {
             try await Task.sleep(for: .seconds(min(60, max(0.1, seconds - Date().timeIntervalSince(began)))))
             try line("at")
         }
+        let ended = Date().timeIntervalSince(began) - 5
+        observer.stop()
+        try line("stopped at")
         XCTAssertNil(observer.historyNotice)
 
         // A connection is owed a row once a reading has come while it was open: with packets,
         // at once; by the clock, when it stayed open past two readings.
-        let ended = Date().timeIntervalSince(began) - 5
         let rows = try await database.writer.read { try ConnectionRecord.filter(Column("id") > before).fetchAll($0) }
         let byKey = Dictionary(grouping: rows, by: \.key)
         var (owed, missing, different) = (0, 0, 0)
@@ -245,5 +248,55 @@ final class HistoryWriteSimulationTests: XCTestCase {
         print("WRITES \(label): \(owed) connections owed a row, \(missing) without exactly one, \(different) whose row says otherwise; \(rows.count) rows written")
         XCTAssertEqual(missing, 0)
         XCTAssertEqual(different, 0)
+    }
+
+    /// How long one write of a given number of changes takes, into a history of
+    /// `TATTLE_HISTORY_ROWS`: what the most changes the observer holds is judged by. The changes
+    /// are those of connections that open, get a name, for every other one a direction, and
+    /// close. Each size is written 20 times. It judges no time: they depend on the machine and its
+    /// load. Runs only when `TATTLE_HISTORY_WRITES` lists the sizes, as `64,512`.
+    func testHowLongAWriteTakes() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let sizes = environment["TATTLE_HISTORY_WRITES"]?.split(separator: ",").compactMap({ Int($0) }), !sizes.isEmpty else {
+            throw XCTSkip("set TATTLE_HISTORY_WRITES to the numbers of changes to write")
+        }
+        let before = Int(environment["TATTLE_HISTORY_ROWS"] ?? "") ?? 1_000_000
+        let folder = FileManager.default.temporaryDirectory.appending(path: "tattle-writes-\(getpid())", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "tattle.sqlite")
+        try Self.fill(url, rows: before)
+        let database = try AppDatabase(at: url)
+        let store = ConnectionStore(database: database)
+
+        var random = Seeded()
+        var made = 0
+        func changes(_ count: Int) -> [ConnectionStore.Change] {
+            var changes: [ConnectionStore.Change] = []
+            while changes.count < count {
+                made += 1
+                let now = Date()
+                let flow = Flow(number: made, opens: 0, closes: 0, remote: [11, 0, UInt8.random(in: 0..<8, using: &random), UInt8.random(in: 0...255, using: &random)], namedLate: false)
+                var tracker = ConnectionTracker()
+                guard let connection = tracker.update(entries: [Self.socket(of: flow)], at: now).opened.first else { return changes }
+                changes.append(.open(ConnectionRecord(connection, processName: "Example Helper", appName: "Example", appPath: "/Applications/Example.app", signer: "EXAMPLE DEVELOPER", appSigner: "EXAMPLE DEVELOPER")))
+                changes.append(.name(.named(ConnectionName(name: flow.name, source: .sni, kind: .destination)),
+                                     flow: FlowKey(proto: .tcp, localPort: flow.port, remote: IPAddress(bytes: flow.remote), remotePort: 443), openedAt: now))
+                if made % 2 == 0 { changes.append(.setDirection(.outbound, key: connection.id)) }
+                changes.append(.close(key: connection.id, lastSeen: now, ended: now))
+            }
+            return Array(changes.prefix(count))
+        }
+        func time(_ changes: [ConnectionStore.Change]) throws -> Double {
+            let began = Date()
+            XCTAssertEqual(try store.write(changes).count, 0)
+            return Date().timeIntervalSince(began)
+        }
+        for size in sizes {
+            let times = try (0..<20).map { _ in try time(changes(size)) }.sorted()
+            print(String(format: "WRITES %@ %d changes into %d rows: %.1f ms, the slowest of 20 %.1f",
+                         Date().formatted(.iso8601), size, before, times[10] * 1000, times[19] * 1000))
+            fflush(stdout)
+        }
     }
 }

@@ -60,12 +60,18 @@ there is no name. History keeps the outcome: `name` and `nameSource` (`sni`, `qu
 - `net-reach`: `Reach` reads `this network` for private, link-local and shared (100.64/10,
   Tailscale's) addresses.
 - `net-history`: the same outcome in the `connection` table, written even when the
-  connection closed before the outcome arrived. The database is written ahead, with
+  connection closed before the outcome arrived. What the panel shows is held for up to 30 seconds
+  before it is written, and written at once on a normal quit and when the Mac goes to sleep; when
+  the open connections were last seen, every five minutes. Unit-tested (`HistoryHoldTests`); not
+  yet seen in the app. The database is written ahead, with
   `tattle.sqlite-wal` and `tattle.sqlite-shm` beside it, and an outcome finds its row by the
   whole flow, through the `connection_flow` index.
-- `net-history-notice`: a line above the list, which does not scroll with it, while a reading
-  cannot be written to the history: `Connection history is not being saved: <reason>`, until a
-  write succeeds. When only the launch could not read the history: `Connection history could
+- `net-history-notice`: a line above the list, which does not scroll with it, while the
+  history cannot be written: `Connection history is not being saved: <reason>`, from the write that
+  failed, up to 30 seconds after the change, until one succeeds. They are tried every 30 seconds,
+  and what could not be written is kept for the next, 4,096 changes at most: with more, the write is
+  tried again at once, and the oldest go if it fails. A damaged page costs only the changes that need
+  it. When only the launch could not read the history: `Connection history could
   not be read when Tattle started, so addresses reached before then show as first contacts:
   <reason>`, until Tattle quits. Unit-tested in the tab's view (`HistoryNoticeTests`); not yet
   seen in the app.
@@ -423,6 +429,18 @@ Preconditions:
   - macOS reports an app past 24.86 KB a second over a day. A release build before the change,
     on an Apple silicon Mac (16 KB memory pages), wrote 35.02 over 17 hours. Not measured there
     since.
+- The same with history held for up to 30 seconds and last-seen refreshed every five minutes,
+  2026-12-24, same machine, history and load, 30 minutes each, a reading as each connection opens:
+  - 49,000 connections a day: 7.83 KB a second in 61 transactions, against 21.87 in 1,645 with one
+    a reading. 85,000 a day: 12.08 in 61, against 37.07 in 2,641. Each of the 1,082 and 1,873
+    connections owed a row had exactly one, with its times, direction and name.
+  - 85,000 a day again, with a failed write kept and an opening ending the row still open for its
+    key: 12.39 KB a second in 61 transactions, the 1,873 rows as above.
+  - A run of a few minutes says little: a checkpoint, about 2.3 MB, comes every 1,000 log pages,
+    7 to 15 minutes apart. The 49,000 run read 9.13 KB a second after one minute, 4.95 after ten
+    and 7.61 at the end, before the last write.
+  - How long a write takes, `TATTLE_HISTORY_WRITES=64,256,1024,4096`, the middle and the slowest
+    of 20, in ms: 24 and 37, 95 and 168, 419 and 635, 1,351 and 1,736.
 - `sqlite3 -readonly` needs `tattle.sqlite-wal` and `tattle.sqlite-shm` beside the file. macOS's
   SQLite keeps both after the app quits, so `$V db` works with the copy stopped. A copy of
   `tattle.sqlite` alone misses the changes still in the log, fails opened read-only with `unable

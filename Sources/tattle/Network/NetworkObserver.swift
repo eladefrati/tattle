@@ -12,8 +12,8 @@ final class NetworkObserver {
     /// Why the addresses reached before could not be read from history, in plain words. They are
     /// read at launch alone, so this stays for the run.
     private var historyUnread: String?
-    /// Why history is not being saved, in plain words: the last write of a reading, or the
-    /// launch's with none since, failed or left something out.
+    /// Why history is not being saved, in plain words: the last write failed, or left out a
+    /// connection's row, or the launch's failed and none has been made since.
     private var historyUnsaved: String?
     /// Said above the list, which is current all the same, while history is not being saved or
     /// what it held is not known.
@@ -54,6 +54,19 @@ final class NetworkObserver {
     private var unreportedDrops = 0
     private var lastDropReport = Date.distantPast
     private var dropReportPending = false
+    /// What readings and flow events are to change in history, in the order they came, until it
+    /// is written (`writeHistory`). Both go through here: a name, an owner, a direction or a close
+    /// finds its row by a search, so one written ahead of a row still held would find none.
+    private var heldChanges: [ConnectionStore.Change] = []
+    /// Writes them once they have been held for `historyHold`.
+    private var heldWrite: Task<Void, Never>?
+    /// The last write failed, and what it was to make is still held.
+    private var isWriteFailing = false
+    private var lastTry: ContinuousClock.Instant?
+    /// How many changes were dropped from those held since the log last said so.
+    private var unreportedLosses = 0
+    /// `stop` has made the last write, and the database may be closed.
+    private var hasStopped = false
     private var lastTouch = Date.distantPast
     private var lastPrune = Date.distantPast
     private var task: Task<Void, Never>?
@@ -68,6 +81,8 @@ final class NetworkObserver {
     private let processRecords: @Sendable () -> ProcessRecords?
     private let running: RunningProcesses
     private let makeSniffer: SnifferFactory
+    private let historyHold: Duration
+    private let clock: @Sendable () -> Date
 
     /// Builds the sniffer from where its events and its status go; a test gives one a capture
     /// of its own.
@@ -89,17 +104,44 @@ final class NetworkObserver {
     /// keeps changing never settles, and each reading of it reads the file's signature.
     static let ownerReadings = 3
 
+    /// How many changes are held before they are written ahead of their time. The write is made on
+    /// the main actor, so this bounds how long a flood of connections makes one take, and how much
+    /// it leaves held; the changes of one reading are not split. The design has the measurement.
+    static let heldCapacity = 256
+
+    /// How many changes are kept while they cannot be written; past it a write is tried again at
+    /// once, though not twice within `retryPause`, and the oldest are dropped when it fails. The write
+    /// that succeeds at last makes them all at once on the main actor, so this bounds how long
+    /// that takes, and how much is held through days of a full disk. The design has the measurement.
+    static let keptCapacity = 4096
+
+    static let retryPause: Duration = .seconds(1)
+
+    /// How many seconds a write waits for another process that holds the database, the main actor
+    /// with it. The write is tried again, so it is not worth a longer wait; the last one is not, and
+    /// waits `AppDatabase.busyTimeout`.
+    static let heldWait: TimeInterval = 0.25
+
+    /// How long an open connection goes without its last-seen time refreshed in history.
+    static let refreshInterval: TimeInterval = 300
+
     /// `signature` reads a file's signature and `executable` a process's, for its pid, its
     /// executable's path and what the kernel held of its code before its line was read.
-    /// `running` says what a pid runs now.
+    /// `running` says what a pid runs now. `historyHold` is how long a change to history is held
+    /// at most before it is written, with those that came since: a transaction writes the whole of
+    /// each page it changed, so the fewer there are, the less is written. `clock` gives the time a
+    /// reading or a batch of flow events is dated by.
     init(store: ConnectionStore, rules: RuleStore, settings: AppSettings,
          socketTable: @escaping @Sendable () throws -> [SocketEntry] = { try SocketTable.read() },
          processRecords: @escaping @Sendable () -> ProcessRecords? = { ProcessTable.records() },
          running: RunningProcesses = .kernel,
          signature: (@Sendable (String) -> CodeSignature?)? = nil,
          executable: (@Sendable (Int32, String, RunningCode.State?) -> SignatureCache.ProcessReading)? = nil,
+         historyHold: Duration = .seconds(30), clock: @escaping @Sendable () -> Date = { Date() },
          sniffer: @escaping SnifferFactory = { Sniffer(onEvents: $0, onStatus: $1) }) {
         makeSniffer = sniffer
+        self.historyHold = historyHold
+        self.clock = clock
         self.store = store
         self.rules = rules
         self.settings = settings
@@ -115,6 +157,7 @@ final class NetworkObserver {
     /// enough to hold up the launch. Every reading waits for it (`poll`).
     func start(every interval: Duration = .seconds(2)) {
         guard task == nil else { return }
+        hasStopped = false
         history = Task { [weak self] in await self?.readHistory() }
         task = Task { [weak self] in
             while !Task.isCancelled {
@@ -155,11 +198,23 @@ final class NetworkObserver {
         }
     }
 
+    /// Ends the readings and writes what is held for history, with when the open connections were
+    /// last seen: the next launch ends their rows there. Nothing is held or written after it, by a
+    /// reading still under way either.
     func stop() {
         task?.cancel()
         task = nil
         sniffer?.stop()
         sniffer = nil
+        guard !hasStopped else { return }
+        if let snapshot { refreshLastSeen(at: snapshot.takenAt) }
+        writeHistory(waiting: AppDatabase.busyTimeout)
+        hasStopped = true
+        heldWrite?.cancel()
+        heldWrite = nil
+        guard !heldChanges.isEmpty else { return }
+        Log.app.error("\(self.heldChanges.count) connection history changes are lost: they could not be written before the end")
+        heldChanges = []
     }
 
     /// Opens the capture again now, after the broker was installed or removed, instead
@@ -241,7 +296,7 @@ final class NetworkObserver {
     }
 
     private func handle(_ events: [FlowEvent]) {
-        let now = Date()
+        let now = clock()
         let outcomes = names.apply(events, at: now, kind: { kind(of: $0, source: $1) })
         for (flow, outcome, openedAt) in outcomes {
             if let reason = outcome.reason {
@@ -249,19 +304,11 @@ final class NetworkObserver {
             }
             attach(outcome, to: flow, openedAt: openedAt)
         }
-        // On their history records too, which may already be closed: one write for them all,
-        // and for the directions the events settle.
+        // On their history records too, which may already be closed.
         var changes = outcomes.map { ConnectionStore.Change.name($0.outcome, flow: $0.flow, openedAt: $0.openedAt) }
         for event in events where event.kind == .opened { changes += confirmOutbound(event.key, openedAt: Date(timeIntervalSince1970: event.start)) }
         for event in events where event.kind == .accepted { changes += confirmInbound(event.key, acceptedAt: Date(timeIntervalSince1970: event.start)) }
-        do {
-            let leftOut = try store.write(changes)
-            if let last = leftOut.last {
-                Log.app.error("\(leftOut.count) connection name or direction writes failed, the last with: \(last.error, privacy: .public)")
-            }
-        } catch {
-            Log.app.error("writing \(changes.count) connection names and directions failed: \(error, privacy: .public)")
-        }
+        hold(changes)
         if events.contains(where: { $0.kind == .opened }) { schedulePromptPoll() }
     }
 
@@ -382,7 +429,7 @@ final class NetworkObserver {
     /// again at its next connection. The owners are resolved in the same task, so the reading
     /// comes back whole.
     private func read() async {
-        let now = Date()
+        let now = clock()
         // Readings never overlap, so the tracker and the owners are as the fold will find them.
         let (socketTable, processRecords, running, tracker) = (socketTable, processRecords, running, tracker)
         let (signature, executable, readAgain, readings) = (signature, executable, ownersToReadAgain, Self.ownerReadings)
@@ -506,41 +553,135 @@ final class NetworkObserver {
         snapshot = NetworkSnapshot(connections: live, takenAt: now)
     }
 
-    /// Writes one reading to history in one transaction: the connections that opened, the owners
-    /// read after their connections opened, the connections that closed and, once a minute,
-    /// when the open ones were last seen. One that fails for a reason of its own leaves the
-    /// rest to be made (`ConnectionStore.write`); the last failure is in `historyNotice`, and the
-    /// log says how many there were. A refresh or a pruning that fails is tried again at the next reading.
-    /// The pruning is a transaction of its own: one too large for the disk does not take the
-    /// reading with it, and its failure, which loses no row, is only logged.
+    // MARK: History
+
+    /// Takes one reading's changes to history: the connections that opened, the owners read after
+    /// their connections opened, the connections that closed and, every few minutes, when the open
+    /// ones were last seen. A refresh is written at once, so that a crash leaves no last-seen time
+    /// older than `refreshInterval`, and before the pruning, which goes by it and waits until
+    /// nothing is left from a write that failed. The pruning is a transaction of its own; its
+    /// failure, which loses no row, is only logged, and the next is made in its turn.
     private func record(opened: [LiveConnection], named: [LiveConnection], closed: [Connection], now: Date) {
-        var changes: [ConnectionStore.Change] = opened.map { .open(ConnectionRecord($0)) }
-        changes += named.map { .setOwner(ConnectionRecord($0)) }
-        changes += closed.map { .close(key: $0.id, lastSeen: $0.lastSeen, ended: $0.ended ?? now) }
-        let touch = now.timeIntervalSince(lastTouch) > 60 ? changes.count : nil
-        if touch != nil { changes.append(.touch(keys: Array(tracker.live.keys), at: now)) }
-        do {
-            let leftOut = try store.write(changes)
-            if touch != nil, !leftOut.contains(where: { $0.change == touch }) { lastTouch = now }
-            if let last = leftOut.last {
-                historyUnsaved = AppDatabase.reason(for: last.error)
-                Log.app.error("\(leftOut.count) connection history writes failed, the last with: \(last.error, privacy: .public)")
-            } else if !changes.isEmpty, historyUnsaved != nil {
-                historyUnsaved = nil
-            }
-        } catch {
-            historyUnsaved = AppDatabase.reason(for: error)
-            Log.app.error("writing \(changes.count) connection history changes failed: \(error, privacy: .public)")
+        guard !hasStopped else { return }
+        hold(opened.map { .open(ConnectionRecord($0)) } + named.map { .setOwner(ConnectionRecord($0)) }
+            + closed.map { .close(key: $0.id, lastSeen: $0.lastSeen, ended: $0.ended ?? now) })
+        if now.timeIntervalSince(lastTouch) > Self.refreshInterval {
+            refreshLastSeen(at: now)
+            writeHistory()
         }
-        if now.timeIntervalSince(lastPrune) > 3600 {
+        if now.timeIntervalSince(lastPrune) > 3600, !isWriteFailing {
+            lastPrune = now
             do {
                 let cutoff = now.addingTimeInterval(-Double(settings.retentionDays) * 86400)
-                let pruned = try store.prune(endedBefore: cutoff)
+                let pruned = try store.prune(endedBefore: cutoff, waiting: Self.heldWait)
                 if pruned > 0 { Log.app.info("pruned \(pruned) connections older than \(self.settings.retentionDays) days") }
-                lastPrune = now
             } catch {
                 Log.app.error("pruning the connection history failed: \(error, privacy: .public)")
             }
         }
     }
+
+    /// Holds when the open connections were last seen. It counts as refreshed from here on: a write
+    /// that fails keeps it, so the next reading need not add it again. It takes the place of one held
+    /// since before: a connection open then is in this one, or closed since, which says when it was
+    /// last seen itself.
+    private func refreshLastSeen(at date: Date) {
+        heldChanges.removeAll { if case .touch = $0 { true } else { false } }
+        heldChanges.append(.touch(keys: Array(tracker.live.keys), at: date))
+        lastTouch = date
+    }
+
+    /// Keeps the changes for the next write to history, which is made `historyHold` after the
+    /// first of them came, or now if there are `heldCapacity`. After a write that failed the next is
+    /// made in its time, or sooner if there are more than `keptCapacity`, since each try can hold the
+    /// main actor for `heldWait`.
+    private func hold(_ changes: [ConnectionStore.Change]) {
+        guard !changes.isEmpty, !hasStopped else { return }
+        heldChanges += changes
+        if isWriteFailing {
+            if heldChanges.count > Self.keptCapacity, isRetryDue { writeHistory() }
+        } else if heldChanges.count >= Self.heldCapacity {
+            writeHistory()
+        } else {
+            scheduleWrite()
+        }
+    }
+
+    private var isRetryDue: Bool { lastTry.map { $0.duration(to: .now) >= Self.retryPause } ?? true }
+
+    private func scheduleWrite() {
+        guard heldWrite == nil else { return }
+        heldWrite = Task { [weak self, historyHold] in
+            try? await Task.sleep(for: historyHold)
+            guard !Task.isCancelled else { return }
+            self?.writeHistory()
+        }
+    }
+
+    /// Writes what is held to history, in one transaction (`ConnectionStore.write`), waiting
+    /// `seconds` for another process that holds the database. When the database fails, all of it
+    /// stays held, in order, for a write `historyHold` later, and `historyNotice` says why until one
+    /// succeeds. Where a page is damaged each change is made by itself. A change that fails for a
+    /// reason of its own, damage included, is not tried again: the log says how many there were, and
+    /// `historyNotice` too when one of them was a connection's row.
+    func writeHistory(waiting seconds: TimeInterval = heldWait) {
+        heldWrite?.cancel()
+        heldWrite = nil
+        guard !heldChanges.isEmpty, !hasStopped else { return }
+        // A lock or a full disk that one try met may be over by the next, but not at once.
+        let isRetry = isWriteFailing && isRetryDue
+        var (done, leftOut, failure): (Int, [ConnectionStore.LeftOut], Error?) = (0, [], nil)
+        do {
+            leftOut = try store.write(heldChanges, waiting: seconds)
+            done = heldChanges.count
+        } catch where AppDatabase.isDamage(error) {
+            (done, leftOut, failure) = store.writeApart(heldChanges, waiting: seconds)
+        } catch {
+            failure = error
+        }
+        lastTry = .now
+        if let last = leftOut.last {
+            Log.app.error("\(leftOut.count) connection history changes could not be made, the last with: \(last.error, privacy: .public)")
+        }
+        let rowless = leftOut.last { heldChanges[$0.change].isOpening }
+        heldChanges.removeFirst(done)
+        isWriteFailing = failure != nil
+        if let failure {
+            Log.app.error("writing \(self.heldChanges.count) connection history changes failed: \(failure, privacy: .public)")
+            if isRetry { dropOldest() }
+            scheduleWrite()
+        }
+        let unsaved = (failure ?? rowless?.error).map(AppDatabase.reason)
+        if historyUnsaved != unsaved { historyUnsaved = unsaved }
+        if unreportedLosses > 0 {
+            Log.app.error("dropped the \(self.unreportedLosses) oldest connection history changes: more were waiting to be written than are kept")
+            unreportedLosses = 0
+        }
+    }
+
+    /// Drops the oldest changes past `keptCapacity`. A connection whose opening is dropped gets no
+    /// row, and its later changes, found by key, would land on one an earlier connection left open:
+    /// that one is ended first, as the opening would have.
+    private func dropOldest() {
+        let excess = heldChanges.count - Self.keptCapacity
+        guard excess > 0 else { return }
+        let dropped = heldChanges.prefix(excess)
+        heldChanges.removeFirst(excess)
+        unreportedLosses += dropped.count { if case .endEarlier = $0 { false } else { true } }
+        let closing = Set(heldChanges.compactMap { if case .close(let key, _, _) = $0 { key } else { nil } })
+        var rowless: Set<String> = []
+        for change in dropped {
+            switch change {
+            case .open(let record): rowless.insert(record.key)
+            case .endEarlier(let keys): rowless.formUnion(keys)
+            default: break
+            }
+        }
+        rowless = rowless.filter { tracker.live[$0] != nil || closing.contains($0) }
+        if !rowless.isEmpty { heldChanges.insert(.endEarlier(keys: Array(rowless)), at: 0) }
+    }
+}
+
+private extension ConnectionStore.Change {
+    var isOpening: Bool { if case .open = self { true } else { false } }
 }

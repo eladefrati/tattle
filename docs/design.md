@@ -170,6 +170,39 @@ SQLite through GRDB: typed records and migrations. The tabs read in-memory `@Obs
 snapshots, not the database. Tables: `connection` (history), `rule` (the model's answers),
 `setting`.
 
+A transaction writes the whole of every page it changed, so history is not written at each
+reading. The Network observer holds what readings and flow events change, in the order it came,
+and writes it in one transaction 30 seconds after the first change. When the open connections were
+last seen is written every five minutes. A normal quit, and the Mac going to sleep, write what is
+held; a normal quit also writes when the open connections were last seen. A crash or a force quit
+loses up to 30 seconds of history, and a connection open then can be recorded as ended up to five
+minutes early.
+
+A write is made whole or not at all, a damaged page aside. When the database itself fails
+(another process holds it, the disk is full or cannot be read or written, the file cannot be
+changed or opened) everything stays held, in order, and is tried again every 30 seconds with what
+has come since. The line above the Network list says why, from the first write that fails until
+one succeeds. A crash, or a quit that cannot write either, then loses everything since the last
+write that succeeded. A write waits a quarter of a second for another process, since the main
+actor waits with it and it is tried again; the last one, at quit, waits five seconds, as the
+launch does. A change that fails for a reason of its own is left out and logged and the rest are
+made; the line says so too when it was a connection's row. A damaged page is such a reason, but
+SQLite commits nothing of a transaction that met one, so each change of that write is then made
+in a transaction of its own. The hourly pruning waits as short, and until no write is left to be
+tried again. Opening a row first ends one still open for the same socket, at its last-seen time,
+so a close that was lost cannot end it with a later connection.
+
+The write is made on the main actor, so what is held is written early at 256 changes, about three
+for each connection that opens and closes. A write of 256 took 95 ms in the middle and 168 ms at
+worst (debug build, Intel, other work running, a history of 1,000,000 rows, 20 writes); the time
+grows with the number of changes. One reading's changes are written together however many.
+
+While writes fail, up to 4,096 changes are kept, some 20 minutes of 85,000 connections a day.
+When there are more the write is tried again without waiting for its time, at most once a second,
+and only if it fails again do the oldest go; the log says how many. One refresh of last-seen is
+kept, the latest, since each covers every open connection. The write that succeeds at last makes
+them all at once, 1.4 s for 4,096 in the same measurement, which is what the bound is for.
+
 ## Third-party data and licenses
 
 | Data | Source | License | Handling |

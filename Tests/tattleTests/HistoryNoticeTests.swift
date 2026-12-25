@@ -58,6 +58,12 @@ final class HistoryNoticeTests: XCTestCase {
             }
         }
 
+        /// A reading, and what it changes written to history.
+        func read() async {
+            await network.poll()
+            network.writeHistory()
+        }
+
         /// Checks what is said of the history, and that the tab shows it once it is drawn again.
         func expect(_ notice: String?, _ why: String = "", line: UInt = #line) async throws {
             XCTAssertEqual(network.historyNotice, notice, why, line: line)
@@ -96,20 +102,24 @@ final class HistoryNoticeTests: XCTestCase {
         let database = try AppDatabase.inMemory()
         let tab = try tab(database)
         tab.open(50000..<50002)
-        await tab.network.poll()
+        await tab.read()
         try await tab.expect(nil)
 
         try setFull(true, database)
-        tab.open(50000..<50300)
-        await tab.network.poll()
+        tab.open(50000..<50200)
+        await tab.read()
         try await tab.expect(Self.unsaved)
-        await tab.network.poll()
-        try await tab.expect(Self.unsaved, "a reading with nothing to write does not end it")
+        await tab.read()
+        try await tab.expect(Self.unsaved, "a reading that finds nothing new does not end it")
+        tab.open(50000..<50199)
+        await tab.read()
+        try await tab.expect(Self.unsaved, "nor one that needs no more room")
 
         try setFull(false, database)
-        tab.open(50000..<50301)
-        await tab.network.poll()
-        try await tab.expect(nil, "a write succeeded")
+        await tab.read()
+        try await tab.expect(nil, "what was kept is written, with nothing new")
+        let rows = try await database.writer.read { try ConnectionRecord.fetchCount($0) }
+        XCTAssertEqual(rows, 200)
     }
 
     /// A history file of an earlier run with a damaged page among the oldest rows: reading them
@@ -149,7 +159,7 @@ final class HistoryNoticeTests: XCTestCase {
         while tab.network.snapshot == nil, Date() < deadline { try await Task.sleep(for: .milliseconds(1)) }
         // 17.1.195.80, which every earlier row reached.
         tab.open(49500..<50001)
-        await tab.network.poll()
+        await tab.read()
         let row = try XCTUnwrap(tab.network.snapshot?.connections.first { $0.connection.localPort == 50000 })
         XCTAssertTrue(row.isNew, "what the notice says of addresses reached before")
         let written = try await database.writer.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM connection WHERE id > 400") }
@@ -158,11 +168,11 @@ final class HistoryNoticeTests: XCTestCase {
 
         try setFull(true, database)
         tab.open(49500..<50300)
-        await tab.network.poll()
+        await tab.read()
         try await tab.expect(Self.unsaved, "what is lost now comes first")
         try setFull(false, database)
         tab.open(49500..<50301)
-        await tab.network.poll()
+        await tab.read()
         try await tab.expect(Self.unread)
     }
 }

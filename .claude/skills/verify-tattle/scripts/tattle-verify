@@ -331,7 +331,7 @@ cmd_connect() {
     echo "$pid" >> "$run/nc.pids"
     record "connect $kind: $host $ip:$port from local port $lport, pid $pid"
     echo "$kind: tcp $lport > $ip:$port ($host, nc pid $pid, held $hold s); expect $expect"
-    echo "check: tattle-verify db \"select processName, remoteAddress, remotePort, name, nameSource, firstSeen, ended from connection where localPort = $lport\""
+    echo "check, up to 30 s after the panel shows it: tattle-verify db \"select processName, remoteAddress, remotePort, name, nameSource, firstSeen, ended from connection where localPort = $lport\""
 }
 
 cmd_log() {

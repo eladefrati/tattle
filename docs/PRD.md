@@ -257,8 +257,12 @@ Nothing is sent until the user has chosen a provider and clicked explain on an i
 ### Privacy and retention
 
 - Connection history is kept in the local database for a configurable period, 30 days by
-  default, then pruned. The database is excluded from Spotlight. The user decides whether
-  Time Machine backs it up; the default leaves it included.
+  default, then pruned. It is written within 30 seconds, and when Tattle quits or the Mac goes to
+  sleep: a crash or a force quit loses up to 30 seconds of it, and a connection open then can be
+  recorded as ended up to five minutes early. What cannot be written, as on a full disk, is kept
+  and tried again, up to a bound; quitting before it could be written loses it. The database is
+  excluded from Spotlight. The user decides whether Time Machine backs it up; the default leaves
+  it included.
 - Nothing leaves the machine except an explicit LLM request, redacted by Tattle. The command
   can add to it what Tattle cannot remove: on a Claude subscription, Claude Code adds the
   account's email address and IDs, and details of the system it runs on; Codex adds the

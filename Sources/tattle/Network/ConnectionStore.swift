@@ -80,7 +80,13 @@ struct ConnectionStore: Sendable {
 
     /// One change to the history of the connections being watched.
     enum Change: Sendable {
+        /// Adds a row. One still open for the same key is an earlier connection's whose close never
+        /// reached history: it ends first, when it was last seen, so that what follows for the key
+        /// lands on the new row alone.
         case open(ConnectionRecord)
+        /// Ends the rows still open for these keys as `open` does, for connections whose own rows
+        /// are not to be added.
+        case endEarlier(keys: [String])
         /// Puts on the open row for the record's key its owner, read after the connection opened.
         case setOwner(ConnectionRecord)
         /// Marks the open row for `key` ended. The connection may have ended any time since
@@ -104,20 +110,21 @@ struct ConnectionStore: Sendable {
     /// whole of every page it changed, so changes to the same pages write less together than
     /// apart. A change that fails for a reason of its own is left out and the rest are made; one
     /// that undoes the transaction as it fails has the rest made in another. Throws when the
-    /// database fails (`AppDatabase.isOfTheDatabase`) or the transaction cannot begin or be
-    /// committed: none of the changes is made then, and the same ones can be given again. Returns what
-    /// was left out, in order.
-    func write(_ changes: [Change]) throws -> [LeftOut] {
+    /// database fails (`AppDatabase.isOfTheDatabase`), when a change meets damage, for which there is
+    /// `writeApart`, or when the transaction cannot begin or be committed: none of the changes is
+    /// made then, and the same ones can be given again. Waits `seconds` for another process that
+    /// holds the database. Returns what was left out, in order.
+    func write(_ changes: [Change], waiting seconds: TimeInterval = AppDatabase.busyTimeout) throws -> [LeftOut] {
         guard !changes.isEmpty else { return [] }
         var leftOut: [Int: Error] = [:]
         while true {
             var isUndone = false
             do {
-                try database.writer.write { db in
+                try database.write(waiting: seconds) { db in
                     for (index, change) in changes.enumerated() where leftOut[index] == nil {
                         do {
                             try Self.make(change, in: db)
-                        } catch where !AppDatabase.isOfTheDatabase(error) {
+                        } catch where !AppDatabase.isOfTheDatabase(error) && !AppDatabase.isDamage(error) {
                             leftOut[index] = error
                             isUndone = !db.isInsideTransaction
                             if isUndone { throw error }
@@ -129,10 +136,56 @@ struct ConnectionStore: Sendable {
         }
     }
 
+    /// Makes each change in a transaction of its own, in order, so that a damaged page costs those
+    /// that need it and no other. Stops when the database fails. Returns how many changes, from the
+    /// first, need not be given again, what of these was left out, and the failure that stopped it.
+    func writeApart(_ changes: [Change], waiting seconds: TimeInterval = AppDatabase.busyTimeout) -> (done: Int, leftOut: [LeftOut], failure: Error?) {
+        var leftOut: [LeftOut] = []
+        for (index, change) in changes.enumerated() {
+            do {
+                if let error = try makeApart(change, waiting: seconds) { leftOut.append((index, error)) }
+            } catch {
+                return (index, leftOut, error)
+            }
+        }
+        return (changes.count, leftOut, nil)
+    }
+
+    /// Makes one change, each of its rows by itself, and returns why it, or one of them, was left out.
+    /// Made again, after a failure of the database midway, it leaves the same rows.
+    private func makeApart(_ change: Change, waiting seconds: TimeInterval) throws -> Error? {
+        switch change {
+        case .touch(let keys, let date) where keys.count > 1:
+            return try keys.reduce(nil) { try makeApart(.touch(keys: [$1], at: date), waiting: seconds) ?? $0 }
+        case .endEarlier(let keys) where keys.count > 1:
+            return try keys.reduce(nil) { try makeApart(.endEarlier(keys: [$1]), waiting: seconds) ?? $0 }
+        default:
+            break
+        }
+        do {
+            return try write([change], waiting: seconds).first?.error
+        } catch where !AppDatabase.isOfTheDatabase(error) {
+            // The damage may be to the earlier row it was to end, not to where its own goes.
+            guard case .open(var record) = change, AppDatabase.isDamage(error) else { return error }
+            do {
+                try database.write(waiting: seconds) { try record.insert($0) }
+                return nil
+            } catch where !AppDatabase.isOfTheDatabase(error) {
+                return error
+            }
+        }
+    }
+
     private static func make(_ change: Change, in db: Database) throws {
         switch change {
         case .open(var record):
+            // A row that cannot be ended does not keep the new one from being added.
+            do {
+                try endEarlier(record.key, in: db)
+            } catch where !AppDatabase.isOfTheDatabase(error) && !AppDatabase.isDamage(error) && db.isInsideTransaction {}
             try record.insert(db)
+        case .endEarlier(let keys):
+            for key in keys { try endEarlier(key, in: db) }
         case .setOwner(let record):
             try db.cachedStatement(sql: "UPDATE connection SET processName = ?, appName = ?, appPath = ?, signer = ?, appSigner = ? WHERE key = ? AND ended IS NULL")
                 .execute(arguments: [record.processName, record.appName, record.appPath, record.signer, record.appSigner, record.key])
@@ -148,6 +201,10 @@ struct ConnectionStore: Sendable {
             let statement = try db.cachedStatement(sql: "UPDATE connection SET lastSeen = ? WHERE key = ? AND ended IS NULL")
             for key in keys { try statement.execute(arguments: [date, key]) }
         }
+    }
+
+    private static func endEarlier(_ key: String, in db: Database) throws {
+        try db.cachedStatement(sql: "UPDATE connection SET ended = lastSeen WHERE key = ? AND ended IS NULL").execute(arguments: [key])
     }
 
     /// A poll already under way when a flow opened can record its connection this much
@@ -210,12 +267,12 @@ struct ConnectionStore: Sendable {
     }
 
     /// Deletes the rows of connections that ended, or were last seen while still open, before
-    /// `cutoff`. Returns how many. No index serves that condition, so `firstSeen` bounds the
+    /// `cutoff`, waiting `seconds` for another process that holds the database. Returns how many. No index serves that condition, so `firstSeen` bounds the
     /// search: a connection is first seen no later than it ends, unless the clock was set back
     /// while it was open, and its row then goes once `firstSeen` has passed the cutoff too.
     @discardableResult
-    func prune(endedBefore cutoff: Date) throws -> Int {
-        try database.writer.write { db in
+    func prune(endedBefore cutoff: Date, waiting seconds: TimeInterval = AppDatabase.busyTimeout) throws -> Int {
+        try database.write(waiting: seconds) { db in
             try db.execute(sql: "DELETE FROM connection WHERE firstSeen < ? AND COALESCE(ended, lastSeen) < ?", arguments: [cutoff, cutoff])
             return db.changesCount
         }

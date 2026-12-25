@@ -11,24 +11,43 @@ struct AppDatabase: Sendable {
         // A previous instance may still be exiting with the file open; wait rather than
         // fail the write at once.
         var configuration = Configuration()
-        configuration.busyMode = .timeout(5)
+        configuration.busyMode = .timeout(Self.busyTimeout)
         let queue = try DatabaseQueue(path: url.path, configuration: configuration)
         try Self.migrator.migrate(queue)
         Self.writeAhead(queue)
         writer = queue
     }
 
+    /// How many seconds a write waits for another process that holds the database.
+    static let busyTimeout: TimeInterval = 5
+
+    /// Makes `updates` in one transaction, which waits `seconds` for another process that holds
+    /// the database in place of `busyTimeout`.
+    func write<T>(waiting seconds: TimeInterval, _ updates: (Database) throws -> T) throws -> T {
+        try writer.writeWithoutTransaction { db in
+            func wait(_ seconds: TimeInterval) throws { try db.execute(sql: "PRAGMA busy_timeout = \(Int(seconds * 1000))") }
+            try wait(seconds)
+            defer { try? wait(Self.busyTimeout) }
+            var result: T?
+            try db.inTransaction(.immediate) {
+                result = try updates(db)
+                return .commit
+            }
+            return result!
+        }
+    }
+
     /// The size the log is cut back to once a checkpoint has folded it into the file, so a
     /// large transaction (the flow index's build, a big prune) does not leave it that large.
     static let logSizeLimit = 32768
 
-    /// History writes a few rows per poll. A rollback journal wrote over 100 KB, synced, per
-    /// row; the write-ahead log appends a few pages and syncs at checkpoints. Synchronous
-    /// NORMAL syncs nothing between checkpoints, so a power cut or kernel panic loses whatever
-    /// was written since the last checkpoint and not yet written back by the OS; it does not
-    /// corrupt the file. The switch is not a condition for starting: where it fails (another
-    /// process writing the file, a full or read-only disk) the run keeps the rollback journal,
-    /// and a later launch switches.
+    /// History is written every half minute, what changed in it since in one transaction. A
+    /// rollback journal wrote over 100 KB, synced, for one row; the write-ahead log appends the
+    /// pages that changed and syncs at checkpoints. Synchronous NORMAL syncs nothing between
+    /// checkpoints, so a power cut or kernel panic loses whatever was written since the last
+    /// checkpoint and not yet written back by the OS; it does not corrupt the file. The switch is
+    /// not a condition for starting: where it fails (another process writing the file, a full or
+    /// read-only disk) the run keeps the rollback journal, and a later launch switches.
     private static func writeAhead(_ queue: DatabaseQueue) {
         do {
             try queue.writeWithoutTransaction { db in
@@ -65,6 +84,15 @@ struct AppDatabase: Sendable {
     static func isOfTheDatabase(_ error: Error) -> Bool {
         switch (error as? DatabaseError)?.resultCode {
         case .SQLITE_BUSY, .SQLITE_LOCKED, .SQLITE_FULL, .SQLITE_IOERR, .SQLITE_READONLY, .SQLITE_CANTOPEN: true
+        default: false
+        }
+    }
+
+    /// Whether a failure is of a damaged page. SQLite then commits nothing of the transaction that
+    /// met it, but another that keeps off the page succeeds.
+    static func isDamage(_ error: Error) -> Bool {
+        switch (error as? DatabaseError)?.resultCode {
+        case .SQLITE_CORRUPT, .SQLITE_NOTADB: true
         default: false
         }
     }

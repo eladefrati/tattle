@@ -44,6 +44,8 @@ final class AppState {
         }
         NotificationCenter.default.addObserver(
             self, selector: #selector(appWillTerminate), name: NSApplication.willTerminateNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(macWillSleep), name: NSWorkspace.willSleepNotification, object: nil)
     }
 
     deinit { pruning.cancel() }
@@ -70,8 +72,14 @@ final class AppState {
         }
     }
 
+    /// Posted on the main thread, and macOS waits for it to return: what is held for history is
+    /// in the file before a sleep the app may not wake from.
+    @objc private func macWillSleep() {
+        network.writeHistory()
+    }
+
     /// AppKit posts this on the main thread and exits once it returns. What writes to the
-    /// database stops first.
+    /// database stops first, the Network observer once it has written what it held.
     @objc private func appWillTerminate() {
         network.stop()
         pruning.cancel()

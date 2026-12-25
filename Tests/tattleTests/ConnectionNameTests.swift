@@ -509,7 +509,7 @@ final class ConnectionNameTests: XCTestCase {
     }
 
     /// Each outcome was written to history in a transaction of its own, the larger part of
-    /// what an event costs the main actor. The outcomes handled in one turn are one write.
+    /// what an event costs the main actor. The outcomes held for the next write are one.
     @MainActor
     func testABatchOfOutcomesIsOneWriteToHistory() async throws {
         let database = try AppDatabase.inMemory()
@@ -544,12 +544,13 @@ final class ConnectionNameTests: XCTestCase {
         })
         let deadline = Date().addingTimeInterval(10)
         while observer.held.outcomes < flows.count, Date() < deadline { await Task.yield() }
+        observer.writeHistory()
         let names = try flows.map { try store.history(remoteAddress: $0.remote.text).first?.name }
         XCTAssertEqual(names, flows.indices.map { "h\($0).example" }, "every outcome is in history")
         XCTAssertEqual(commits.count, 1)
     }
 
-    /// The directions the events of one turn settle go into the same write as its outcomes.
+    /// The directions that events settle go into the same write as their outcomes.
     @MainActor
     func testTheDirectionsABatchSettlesAreInTheWriteOfItsOutcomes() async throws {
         let database = try AppDatabase.inMemory()
@@ -571,10 +572,7 @@ final class ConnectionNameTests: XCTestCase {
         defer { observer.stop() }
         let deadline = Date().addingTimeInterval(10)
         while observer.snapshot == nil, Date() < deadline { try await Task.sleep(for: .milliseconds(1)) }
-        func directions() throws -> [Connection.Direction] {
-            try sockets.compactMap { try store.history(remoteAddress: $0.remoteAddress).first?.direction }
-        }
-        XCTAssertEqual(try directions(), sockets.map { _ in .unknown })
+        XCTAssertEqual(observer.snapshot?.connections.map(\.connection.direction), sockets.map { _ in .unknown })
         let commits = Commits()
         database.writer.add(transactionObserver: commits)
 
@@ -584,8 +582,9 @@ final class ConnectionNameTests: XCTestCase {
             guard number < 4 else { return [FlowEvent(key: flow, kind: .accepted, start: opened)] }
             return [FlowEvent(key: flow, kind: .opened, start: opened), FlowEvent(key: flow, kind: .named("h\(number).example", .sni), start: opened)]
         })
-        while try directions().contains(.unknown), Date() < deadline { await Task.yield() }
-        XCTAssertEqual(try directions(), sockets.indices.map { $0 < 4 ? .outbound : .inbound })
+        while observer.snapshot?.connections.contains(where: { $0.connection.direction == .unknown }) == true, Date() < deadline { await Task.yield() }
+        observer.writeHistory()
+        XCTAssertEqual(try sockets.map { try store.history(remoteAddress: $0.remoteAddress).first?.direction }, sockets.indices.map { $0 < 4 ? .outbound : .inbound })
         XCTAssertEqual(try sockets.map { try store.history(remoteAddress: $0.remoteAddress).first?.name },
                        sockets.indices.map { $0 < 4 ? "h\($0).example" : nil })
         XCTAssertEqual(commits.count, 1)

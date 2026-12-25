@@ -617,6 +617,7 @@ final class NetworkSnapshotTests: XCTestCase {
         let opened = socket(getpid(), localPort: 50000)
         sockets.withLock { $0 = [opened] }
         await observer.poll()
+        observer.writeHistory()
         XCTAssertEqual(observer.snapshot?.connections.count, 1, "the list is current")
         XCTAssertNil(observer.error, "the reading did not fail")
         XCTAssertEqual(observer.historyNotice, "Connection history is not being saved: the database reported \"no such table: connection\"", "what did is said apart")
@@ -783,6 +784,7 @@ final class NetworkSnapshotTests: XCTestCase {
             world.start([listed(pid, 1, "/opt/bin/node", titled)])
             world.table.append(socket(pid, localPort: 40001))
             await observer.poll()
+            observer.writeHistory()
             let owners = ownersByLocalPort(observer)
             XCTAssertEqual(owners[40000]?.processName, "app.js")
             XCTAssertEqual(owners[40000]?.identity?.text, "script:/x/app.js")
@@ -907,6 +909,7 @@ final class NetworkSnapshotTests: XCTestCase {
         world.becomeReadable()
         await observer.poll()
         XCTAssertEqual(observer.snapshot?.connections.first?.owner.processName, "tool", "the same table, with no new connection")
+        observer.writeHistory()
         let history = try ConnectionStore(database: database).history(remoteAddress: "17.1.1.1")
         XCTAssertEqual(history.map(\.processName), ["tool"], "and its history row")
     }
@@ -947,7 +950,7 @@ final class NetworkSnapshotTests: XCTestCase {
     }
 
     /// Each row a reading changed was a transaction of its own, and each transaction writes whole
-    /// pages. What a reading opens, closes and refreshes, and the owners it learned, is one.
+    /// pages. What readings open, close and refresh, and the owners they learn, is written in one.
     @MainActor
     func testAReadingIsOneWriteToHistory() async throws {
         let database = try AppDatabase.inMemory()
@@ -958,11 +961,13 @@ final class NetworkSnapshotTests: XCTestCase {
         let commits = Commits()
         database.writer.add(transactionObserver: commits)
         await observer.poll()
-        XCTAssertEqual(commits.count, 1, "ten opened, and the minute's refresh")
+        XCTAssertEqual(commits.count, 1, "ten opened, and the first refresh")
         world.table = sockets(40005..<40020)
         await observer.poll()
+        observer.writeHistory()
         XCTAssertEqual(commits.count, 2, "ten more opened and five closed")
         await observer.poll()
+        observer.writeHistory()
         XCTAssertEqual(commits.count, 2, "a reading that changes nothing writes nothing")
         let rows = try await database.writer.read { try ConnectionRecord.order(Column("id")).fetchAll($0) }
         XCTAssertEqual(rows.map(\.localPort), Array(40000..<40020), "each has its row")
@@ -993,11 +998,13 @@ final class NetworkSnapshotTests: XCTestCase {
 
         world.table = [socket(9_000_121, localPort: 40003, remote: "17.1.1.9")]
         await observer.poll()
+        observer.writeHistory()
         XCTAssertEqual(try store.history(remoteAddress: "17.1.1.2").map { $0.ended != nil }, [true], "a close after a failed open is still written")
         XCTAssertEqual(try store.history(remoteAddress: "17.1.1.3").map { $0.ended != nil }, [true])
 
         world.table = [socket(9_000_121, localPort: 40004, remote: "17.1.1.2")]
         await observer.poll()
+        observer.writeHistory()
         XCTAssertNil(observer.historyNotice, "a reading whose writes all succeed says nothing")
     }
 
@@ -1092,6 +1099,7 @@ final class NetworkSnapshotTests: XCTestCase {
         XCTAssertEqual(world.tableReadings.count, 2, "the readings asked for meanwhile make one more")
         XCTAssertEqual(world.tableReadings.mostAtOnce, 1)
         XCTAssertEqual(observer.snapshot?.connections.map(\.connection.pid), [9_000_062], "the newer table is folded last")
+        observer.writeHistory()
         let older = try ConnectionStore(database: database).history(remoteAddress: "17.1.1.1").first { $0.pid == 9_000_061 }
         XCTAssertNotNil(older?.ended, "the older table was folded, then closed by the newer")
     }
@@ -1167,6 +1175,7 @@ final class NetworkSnapshotTests: XCTestCase {
         let row = try XCTUnwrap(observer.snapshot?.connections.first)
         XCTAssertEqual(row.connection.direction, .outbound)
         XCTAssertTrue(row.isNew, "an address never reached is a first contact")
+        observer.writeHistory()
         XCTAssertEqual(try store.history(remoteAddress: "17.1.1.1").first?.direction, .outbound)
     }
 
@@ -1259,6 +1268,7 @@ final class NetworkSnapshotTests: XCTestCase {
         let row = try wire.row(localPort: 50000)
         XCTAssertEqual(row.connection.direction, .inbound)
         XCTAssertFalse(row.isNew, "a peer that connected in is not an address this Mac reached")
+        wire.observer.writeHistory()
         XCTAssertEqual(try wire.store.history(remoteAddress: "192.168.1.20").map(\.direction), [.inbound])
     }
 
@@ -1277,6 +1287,7 @@ final class NetworkSnapshotTests: XCTestCase {
         let row = try wire.row(localPort: 50000)
         XCTAssertEqual(row.connection.direction, .inbound)
         XCTAssertFalse(row.isNew)
+        wire.observer.writeHistory()
         XCTAssertEqual(try wire.store.history(remoteAddress: "192.168.1.20").map(\.direction), [.inbound])
 
         wire.table.withLock { $0.append(Wire.socket(localPort: 50001, remote: "192.168.1.20", 443)) }

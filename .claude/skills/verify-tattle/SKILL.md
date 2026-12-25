@@ -135,6 +135,8 @@ Each run writes to `build/verify/runs/<run-id>/`, which cleanup never deletes:
   Tables: `connection` (one row per connection: `proto`, `localPort`, `pid`, `processName`,
   `appName`, `signer`, `appSigner`, `remoteAddress`, `remotePort`, `scope`, `direction`,
   `name`, `nameSource`, `firstSeen`, `ended`), `rule`, `setting`, `grdb_migrations`.
+  A change to `connection` is written up to 30 seconds after the panel shows it: ask again before
+  calling a row, its name or its end missing.
 - `log.txt`: the copy's subsystem's log at debug level for the whole run; `$V log "<regex>"`
   greps it.
 - `previous-data/` during a `--fresh` run; after cleanup `fresh-data/` holds the run's
@@ -171,7 +173,9 @@ Proof standards:
 Stops what the run started and only that: the `nc` connections, the run's copy (by the
 pid it launched, checked against the copy's executable path) and the log stream. After a
 `--fresh` run it moves the run's data folder into `fresh-data/` and puts the previous one
-back. It prints the evidence folder and its contents. Run it after every failed attempt
+back. It prints the evidence folder and its contents. It ends the copy with a signal, as a crash
+does, which loses up to the last 30 seconds of its history: wait that long first when
+`fresh-data/` has to hold them, or quit the copy from its panel. Run it after every failed attempt
 too, before launching again. It never kills by process name and never touches the other
 copy or the broker. After a release run the release build stays quit; `open
 build/Tattle.app` starts it again.

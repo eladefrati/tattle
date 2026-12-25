@@ -290,6 +290,32 @@ final class ConnectionStoreTests: XCTestCase {
         XCTAssertEqual(try store.count(), 201)
     }
 
+    /// Whether another process holds the database when a write begins or, without the write-ahead
+    /// log, reads the file as it is committed, none of the changes is made. The write waits as long
+    /// as it was told, and the next one as long as any does.
+    func testAWriteAnotherProcessIsInTheWayOfMakesNothing() throws {
+        for isReading in [false, true] {
+            let url = try historyFile()
+            let database = try AppDatabase(at: url)
+            if isReading { try database.writer.writeWithoutTransaction { try $0.execute(sql: "PRAGMA journal_mode = DELETE") } }
+            let store = ConnectionStore(database: database)
+            let changes = (0..<20).map { ConnectionStore.Change.open(ConnectionRecord(connection(100 + $0, "2.2.2.2"), processName: "x")) }
+            let other = try DatabaseQueue(path: url.path)
+            try other.writeWithoutTransaction { db in
+                try db.execute(sql: isReading ? "BEGIN" : "BEGIN IMMEDIATE")
+                _ = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM connection")
+                let began = Date()
+                XCTAssertEqual(result { try store.write(changes, waiting: 0.1) }, .SQLITE_BUSY)
+                XCTAssertLessThan(Date().timeIntervalSince(began), 3, "not the 5 seconds a write waits by itself")
+                try db.execute(sql: "COMMIT")
+            }
+            XCTAssertEqual(try store.count(), 0)
+            XCTAssertEqual(try store.write(changes).count, 0)
+            XCTAssertEqual(try store.count(), 20)
+            XCTAssertEqual(try database.writer.read { try Int.fetchOne($0, sql: "PRAGMA busy_timeout") }, 5000)
+        }
+    }
+
     /// A change that fails for a reason of its own is left out, also when it takes the transaction
     /// with it, and the changes before and after it are made once.
     func testAChangeThatFailsForItsOwnReasonIsLeftOut() throws {
@@ -302,6 +328,24 @@ final class ConnectionStoreTests: XCTestCase {
             XCTAssertEqual(leftOut.map(\.change), [1, 3], action)
             XCTAssertEqual(try store.history(remoteAddress: "17.1.1.1").map(\.pid).sorted(), [1, 3, 5], action)
         }
+    }
+
+    /// A row whose close never reached history ends when its connection was last seen, once another
+    /// connection opens with its key, and none of what follows for the key lands on it.
+    func testOpeningARowEndsOneLeftOpenForItsKey() throws {
+        let (first, second) = (connection(1, "17.1.1.1"), connection(1, "17.1.1.1", at: t0 + 100))
+        var owned = ConnectionRecord(second, processName: "later")
+        owned.appName = "Later"
+        XCTAssertEqual(try store.write([
+            .open(ConnectionRecord(first, processName: "earlier")), .touch(keys: [first.id], at: t0 + 50),
+            .open(ConnectionRecord(second, processName: "x")), .setOwner(owned), .setDirection(.inbound, key: second.id),
+            .touch(keys: [second.id], at: t0 + 110), .close(key: second.id, lastSeen: t0 + 120, ended: t0 + 122),
+        ]).count, 0)
+        let rows = try store.database.writer.read { try ConnectionRecord.order(Column("id")).fetchAll($0) }
+        XCTAssertEqual(rows.map(\.lastSeen), [t0 + 50, t0 + 120])
+        XCTAssertEqual(rows.map(\.ended), [t0 + 50, t0 + 122])
+        XCTAssertEqual(rows.map(\.processName), ["earlier", "later"])
+        XCTAssertEqual(rows.map(\.direction), [.outbound, .inbound])
     }
 
     /// The query plan of the first statement containing `text` that `body` runs on a new store.
