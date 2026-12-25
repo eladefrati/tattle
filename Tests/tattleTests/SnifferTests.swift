@@ -590,33 +590,40 @@ final class SnifferTests: XCTestCase {
         XCTAssertTrue(named(), "the new resolver's reply to the address gained was read")
     }
 
-    /// However long a capture has been open, a reading that finds the interface with only
-    /// its link-local address costs this Mac's address nothing: once a minute one reading
-    /// replaced the whole set, and what this Mac then sent from the address opened no flow.
-    /// Opt-in, since it waits that minute out: set TATTLE_SNIFFER_MINUTE.
+    /// However long a capture has been open, a reading that finds the interface with only its
+    /// link-local address costs this Mac's address nothing: the address is this Mac's until no
+    /// check has found it for a minute, counted from the last check that did and not from the
+    /// capture's start, and no reading made by the clock alone replaces the set.
+    /// Opt-in, since it waits a minute of capture out: set TATTLE_SNIFFER_MINUTE.
     func testAMinuteIntoACaptureAReadingThatLacksAnAddressKeepsIt() throws {
         guard ProcessInfo.processInfo.environment["TATTLE_SNIFFER_MINUTE"] != nil else {
             throw XCTSkip("set TATTLE_SNIFFER_MINUTE to wait out a minute of capture")
         }
         let linkLocal = IPAddress(bytes: [0xfe, 0x80] + [UInt8](repeating: 0, count: 12) + [0xab, 0xcd])
         let own = OSAllocatedUnfairLock<Set<IPAddress>>(initialState: [Self.me])
+        let readingsWithout = OSAllocatedUnfairLock(initialState: 0)
         let capture = Fed(linkType: PacketCapture.linkEthernet)
         let events = OSAllocatedUnfairLock<[FlowEvent]>(initialState: [])
-        // Neither the interface nor its addresses are checked while the test runs.
         let sniffer = Sniffer(open: { _ in capture },
                               host: Sniffer.Host(primaryInterface: { "en0" }, hardwareAddress: { _ in Self.first }, gatewayHardwareAddresses: { _ in [] },
-                                                 addresses: { _ in own.withLock { $0 } }, resolvers: { [] },
-                                                 interfaceCheckEvery: 3600, addressCheckEvery: 3600),
+                                                 addresses: { _ in
+                                                     let now = own.withLock { $0 }
+                                                     if !now.contains(Self.me) { readingsWithout.withLock { $0 += 1 } }
+                                                     return now
+                                                 }, resolvers: { [] }, interfaceCheckEvery: 3600, addressCheckEvery: 0.25),
                               onEvents: { new in events.withLock { $0 += new.undated } }, onStatus: { _ in })
         defer { sniffer.stop() }
         sniffer.start()
         capture.feed([Self.syn(from: Self.first, port: 50000)])
         XCTAssertTrue(eventually { events.withLock { $0 } == [Self.opened(50000)] }, "the capture is reading, with the interface's address")
 
+        // The checks find the address for most of a minute, then lack it past the minute's end.
+        sleep(50)
         own.withLock { $0 = [linkLocal] }
-        sleep(62)
+        sleep(12)
+        XCTAssertGreaterThan(readingsWithout.withLock { $0 }, 2, "the interface was read without the address")
         capture.feed([Self.syn(from: Self.first, port: 50001)])
-        XCTAssertTrue(eventually { events.withLock { $0 }.contains(Self.opened(50001)) }, "the address read when the capture opened is still this Mac's")
+        XCTAssertTrue(eventually { events.withLock { $0 }.contains(Self.opened(50001)) }, "the address the checks found seconds ago is still this Mac's")
     }
 
     /// Over a minute after the interface lost its address, with only one it gave itself in
