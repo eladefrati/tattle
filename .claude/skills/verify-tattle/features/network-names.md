@@ -373,8 +373,7 @@ Preconditions:
   not bytes;
   88 A records in 1,462 bytes 0.18 ms on both; the 63-byte reply 4.7 µs on both (15 runs a
   side). The fuzz review's 20 frames from the resolver through `FlowNamer` under ASan: 246 to
-  0.11 ms, against 0.08 ms from another host. Scripts, inputs and runs in the chat
-  `2026-11-10--fix-13-dns-name-bound--ea8fcbfb`, `artifacts/2026-11-10-dns-bound/`.
+  0.11 ms, against 0.08 ms from another host.
 - A name many records point at decoded once, measured 2026-12-21 on the development Mac
   (Apple silicon) against `1a7959d`: 99 A records under one 255-byte name of four labels and
   99 under a 6-byte name, the calling thread's processor time, best of 15 rounds of 200

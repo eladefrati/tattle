@@ -27,7 +27,7 @@ Which machine a run goes on is set in the session's memory, outside this repo.
 
 A proof that needs a signed build runs on the development Mac: the test Mac has no signing identity.
 
-- Bring the test Mac's checkout to the commit under test first (tattle `memory.md`, Machines).
+- Bring the test Mac's checkout to the commit under test first.
 - The accessibility tool needs the test Mac's GUI session, not an ssh one. Put the `$V` commands
   in a script that writes its output to files, start it with
   `ssh <test-mac> 'open -na Ghostty --args -e /bin/zsh <script>'`, and read the files and the
