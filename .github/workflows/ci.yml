@@ -2,11 +2,18 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 # Read only: the jobs run the repository's code and its dependencies'.
 permissions:
   contents: read
+
+# A newer run cancels the one in progress on the same ref. A release commit's run has a group
+# of its own, so no later push cancels it.
+concurrency:
+  group: ci-${{ github.ref }}-${{ startsWith(github.event.head_commit.message, 'chore(release):') && github.run_id || '' }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -17,6 +24,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: System Integrity Protection
         run: csrutil status
+      - name: Toolchain
+        id: toolchain
+        run: |
+          versions=$(xcodebuild -version && swift --version)
+          echo "key=$(echo "$versions" | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      # Saves the dependencies' checkout and compiled modules; a fresh checkout's own sources
+      # are newer than what is saved, so they compile again. No restore-keys: another toolchain
+      # or package starts clean.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build
+          key: build-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.key }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
       - name: Test
         run: swift test
       - name: Bundle

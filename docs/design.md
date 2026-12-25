@@ -235,7 +235,7 @@ Swift, SwiftUI `MenuBarExtra`, macOS 26 or later. Swift Package Manager with a M
 the hardened runtime: with the first Apple Development identity in the keychain, or ad hoc
 without one; no Xcode project
 unless something forces one. GitHub Actions on `macos-latest` runs the tests and `make app`
-on every push and pull request.
+on every push to `main` and every pull request.
 
 The version and build number are committed in `Resources/Info.plist`; each build records its
 commit, shown in Settings as `<version> (<commit>)`. Pushing a `v<version>` tag starts the release workflow.
