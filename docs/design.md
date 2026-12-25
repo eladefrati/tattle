@@ -63,8 +63,19 @@ anything in the folder that holds a bundle's executable, a bundle's
 `Contents/CodeResources` or its `_CodeSignature/CodeEntitlements` is a FIFO or a device,
 through any link: that code reads as
 unsigned, as code that cannot be opened does. Anything else there is opened at once or not at
-all, a socket an app keeps beside its executable included, and changes no reading. A FIFO put
-there between that look and the reading still holds the reading (`SignatureCache`).
+all, a socket an app keeps beside its executable included, and changes no reading
+(`SignatureCache`).
+
+That look has limits. A FIFO beside a signed bundle's executable makes the bundle read as
+unsigned, whether or not macOS would open it. A FIFO still holds a reading, which has no time
+limit, when it is:
+
+- put in one of those places between the look and the reading;
+- a bundle's executable in a subfolder of `Contents/MacOS`;
+- another file in the `_CodeSignature` of a bundle whose executable is a script or unsigned.
+
+Of a framework only the entitlements were tried, and the app's other reads by path, such as
+`Info.plist` and icons, were not examined for this.
 
 The signature is read from the file at the process's path, so it counts for the process only
 while that file is the code it runs. For a file that names a signer, outside those folders,

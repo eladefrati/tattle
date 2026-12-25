@@ -252,15 +252,16 @@ final class SignatureCache: @unchecked Sendable {
         }
     }
 
-    /// Whether a reading of the code at `path` opens nothing that can make it wait. macOS
+    /// Whether nothing that can make a reading wait stands where this looks. macOS
     /// opens what it reads with no time limit: a FIFO opened for reading waits for a writer
-    /// that need never come, and a device can hold an open or a read as long. It opens the
+    /// that need never come, and a device can hold an open or a read as long. Looked at are the
     /// path, a bundle's executable, a bundle's `Contents/CodeResources` and its
     /// `_CodeSignature/CodeEntitlements`, each through any link. Which file is the executable is the bundle's to say, so nothing in the folder
     /// that holds it may be a FIFO or a device. Code with one there cannot be opened, and
     /// reads as code that cannot be: unsigned. Anything else is opened at once or not at all,
     /// a socket an app keeps beside its executable included. A FIFO put there after this look
-    /// still holds the reading.
+    /// still holds the reading, and so does one in the places not looked at, which the design
+    /// lists (Processes).
     private static func opensNothingThatWaits(at path: String) -> Bool {
         func kind(_ path: String) -> mode_t? {
             var info = stat()
