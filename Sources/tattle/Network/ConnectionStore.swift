@@ -78,21 +78,75 @@ extension ConnectionRecord: FetchableRecord, MutablePersistableRecord {
 struct ConnectionStore: Sendable {
     let database: AppDatabase
 
-    @discardableResult
-    func open(_ record: ConnectionRecord) throws -> ConnectionRecord {
-        try database.writer.write { db in
-            var record = record
-            try record.insert(db)
-            return record
+    /// One change to the history of the connections being watched.
+    enum Change: Sendable {
+        case open(ConnectionRecord)
+        /// Puts on the open row for the record's key its owner, read after the connection opened.
+        case setOwner(ConnectionRecord)
+        /// Marks the open row for `key` ended. The connection may have ended any time since
+        /// it was last seen, so `ended` is the poll that noticed, and `lastSeen` the one before.
+        case close(key: String, lastSeen: Date, ended: Date)
+        /// Puts on the open row for `key` the direction a packet settled after the row was
+        /// written: this Mac reaching out, once its opening is seen, or a peer connecting in,
+        /// once this Mac's answer is.
+        case setDirection(Connection.Direction, key: String)
+        /// Records the sniffer's outcome for a flow (`record`).
+        case name(NameOutcome, flow: FlowKey, openedAt: Date)
+        /// Refreshes last-seen for connections still open, so a long one keeps its duration
+        /// if the app stops uncleanly.
+        case touch(keys: [String], at: Date)
+    }
+
+    /// A change `write` left out, by its place in what it was given, and why.
+    typealias LeftOut = (change: Int, error: Error)
+
+    /// Makes the changes in order, in one transaction: each transaction writes to the log the
+    /// whole of every page it changed, so changes to the same pages write less together than
+    /// apart. A change that fails for a reason of its own is left out and the rest are made; one
+    /// that undoes the transaction as it fails has the rest made in another. Throws when the
+    /// database fails (`AppDatabase.isOfTheDatabase`) or the transaction cannot begin or be
+    /// committed: none of the changes is made then, and the same ones can be given again. Returns what
+    /// was left out, in order.
+    func write(_ changes: [Change]) throws -> [LeftOut] {
+        guard !changes.isEmpty else { return [] }
+        var leftOut: [Int: Error] = [:]
+        while true {
+            var isUndone = false
+            do {
+                try database.writer.write { db in
+                    for (index, change) in changes.enumerated() where leftOut[index] == nil {
+                        do {
+                            try Self.make(change, in: db)
+                        } catch where !AppDatabase.isOfTheDatabase(error) {
+                            leftOut[index] = error
+                            isUndone = !db.isInsideTransaction
+                            if isUndone { throw error }
+                        }
+                    }
+                }
+                return leftOut.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
+            } catch where isUndone {}
         }
     }
 
-    /// Marks the open row for `key` ended. The connection may have ended any time since
-    /// it was last seen, so `ended` is the poll that noticed, and `lastSeen` the one before.
-    func close(key: String, lastSeen: Date, ended: Date) throws {
-        try database.writer.write { db in
+    private static func make(_ change: Change, in db: Database) throws {
+        switch change {
+        case .open(var record):
+            try record.insert(db)
+        case .setOwner(let record):
+            try db.cachedStatement(sql: "UPDATE connection SET processName = ?, appName = ?, appPath = ?, signer = ?, appSigner = ? WHERE key = ? AND ended IS NULL")
+                .execute(arguments: [record.processName, record.appName, record.appPath, record.signer, record.appSigner, record.key])
+        case .close(let key, let lastSeen, let ended):
             try db.cachedStatement(sql: "UPDATE connection SET lastSeen = ?, ended = ? WHERE key = ? AND ended IS NULL")
                 .execute(arguments: [lastSeen, ended, key])
+        case .setDirection(let direction, let key):
+            try db.cachedStatement(sql: "UPDATE connection SET direction = ? WHERE key = ? AND ended IS NULL")
+                .execute(arguments: [direction.rawValue, key])
+        case .name(let outcome, let flow, let openedAt):
+            try record(outcome, flow: flow, openedAt: openedAt, in: db)
+        case .touch(let keys, let date):
+            let statement = try db.cachedStatement(sql: "UPDATE connection SET lastSeen = ? WHERE key = ? AND ended IS NULL")
+            for key in keys { try statement.execute(arguments: [date, key]) }
         }
     }
 
@@ -113,29 +167,12 @@ struct ConnectionStore: Sendable {
         firstSeen >= openedAt.addingTimeInterval(-openedSlack) || (isUDP && isOpen)
     }
 
-    /// Records the sniffer's outcomes, each on the newest row of its flow, open or not: a
-    /// short connection may have closed by the time its name arrives. Only a row
-    /// `isConnection` accepts is the flow's: an outcome that arrives before the poll adds the
-    /// row waits in PendingNames instead of landing on an older connection's row. An unnamed
-    /// outcome keeps its reason in the name source column, prefixed so it is never read as a
-    /// source. An IPv6 socket talking IPv4 recorded a mapped address; the flow carries the
-    /// plain one. The outcomes are written in one transaction. One that cannot be recorded
-    /// leaves the rest to be: the first such failure is thrown once they are.
-    func record(_ outcomes: [(flow: FlowKey, outcome: NameOutcome, openedAt: Date)]) throws {
-        guard !outcomes.isEmpty else { return }
-        var failure: Error?
-        try database.writer.write { db in
-            for (flow, outcome, openedAt) in outcomes {
-                do {
-                    try Self.record(outcome, flow: flow, openedAt: openedAt, in: db)
-                } catch {
-                    failure = failure ?? error
-                }
-            }
-        }
-        if let failure { throw failure }
-    }
-
+    /// Records the sniffer's outcome on the newest row of its flow, open or not: a short
+    /// connection may have closed by the time its name arrives. Only a row `isConnection`
+    /// accepts is the flow's: an outcome that arrives before the poll adds the row waits in
+    /// PendingNames instead of landing on an older connection's row. An unnamed outcome keeps
+    /// its reason in the name source column, prefixed so it is never read as a source. An IPv6
+    /// socket talking IPv4 recorded a mapped address; the flow carries the plain one.
     private static func record(_ outcome: NameOutcome, flow: FlowKey, openedAt: Date, in db: Database) throws {
         let name: String?
         let source: String
@@ -160,36 +197,6 @@ struct ConnectionStore: Sendable {
         })?.id else { return }
         try db.cachedStatement(sql: "UPDATE connection SET name = ?, nameSource = ? WHERE id = ?")
             .execute(arguments: [name, source, id])
-    }
-
-    /// Puts on the open row for the record's key its owner, read after the connection opened.
-    func setOwner(_ record: ConnectionRecord) throws {
-        try database.writer.write { db in
-            try db.cachedStatement(sql: "UPDATE connection SET processName = ?, appName = ?, appPath = ?, signer = ?, appSigner = ? WHERE key = ? AND ended IS NULL")
-                .execute(arguments: [record.processName, record.appName, record.appPath, record.signer, record.appSigner, record.key])
-        }
-    }
-
-    /// Puts on the open row for `key` the direction a packet settled after the row was
-    /// written: this Mac reaching out, once its opening is seen, or a peer connecting in,
-    /// once this Mac's answer is.
-    func setDirection(_ direction: Connection.Direction, key: String) throws {
-        try database.writer.write { db in
-            try db.cachedStatement(sql: "UPDATE connection SET direction = ? WHERE key = ? AND ended IS NULL")
-                .execute(arguments: [direction.rawValue, key])
-        }
-    }
-
-    /// Refreshes last-seen for connections still open, so a long one keeps its duration
-    /// if the app stops uncleanly.
-    func touch(keys: [String], at date: Date) throws {
-        guard !keys.isEmpty else { return }
-        try database.writer.write { db in
-            let statement = try db.cachedStatement(sql: "UPDATE connection SET lastSeen = ? WHERE key = ? AND ended IS NULL")
-            for key in keys {
-                try statement.execute(arguments: [date, key])
-            }
-        }
     }
 
     /// Rows left open by a previous run end at their last-seen time. Called at startup

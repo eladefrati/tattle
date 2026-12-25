@@ -218,6 +218,80 @@ final class ConnectionStoreTests: XCTestCase {
         XCTAssertEqual(names, ["www.apple.com", nil, "www.apple.com"])
     }
 
+    /// What a reading and the sniffer change, written in one transaction, leaves every row as
+    /// the same changes do in a transaction each: which rows, their ids and each value.
+    func testChangesWrittenTogetherLeaveTheRowsTheyLeaveApart() throws {
+        func record(_ pid: Int32, _ remote: String, direction: Connection.Direction = .outbound) -> ConnectionRecord {
+            var made = connection(pid, remote, at: t0 + Double(pid))
+            made.direction = direction
+            return ConnectionRecord(made, processName: "pid \(pid)", appName: "App", signer: "Apple")
+        }
+        let before = (1...6).map { record($0, "17.1.1.\($0)", direction: .unknown) }
+        var owned = before[1]
+        (owned.processName, owned.appName, owned.appPath, owned.signer, owned.appSigner) = ("tool", "Tool", "/x/Tool.app", nil, "EXAMPLE DEVELOPER")
+        let flow = FlowKey(proto: .tcp, localPort: 50000, remote: IPAddress(bytes: [17, 1, 1, 3]), remotePort: 443)
+        let changes: [ConnectionStore.Change] = [
+            .open(record(7, "2.2.2.2")), .open(record(8, "2001:db8::1")), .setOwner(owned),
+            .close(key: before[0].key, lastSeen: t0 + 20, ended: t0 + 22), .close(key: "not there", lastSeen: t0, ended: t0),
+            // The same socket again: its row is closed and a new one opened.
+            .close(key: before[3].key, lastSeen: t0 + 21, ended: t0 + 22), .open(record(4, "17.1.1.4")),
+            .touch(keys: [before[1].key, before[2].key, before[3].key], at: t0 + 60),
+            .name(.named(ConnectionName(name: "www.apple.com", source: .sni, kind: .destination)), flow: flow, openedAt: t0),
+            .setDirection(.inbound, key: before[4].key), .setDirection(.outbound, key: before[5].key),
+        ]
+        func rows(_ write: (ConnectionStore) throws -> Void) throws -> [Row] {
+            let store = ConnectionStore(database: try AppDatabase.inMemory())
+            for row in before { try store.open(row) }
+            try write(store)
+            return try store.database.writer.read { try Row.fetchAll($0, sql: "SELECT * FROM connection ORDER BY id") }
+        }
+        let apart = try rows { store in for change in changes { XCTAssertEqual(try store.write([change]).count, 0) } }
+        let together = try rows { store in
+            XCTAssertEqual(try store.write(changes).count, 0)
+        }
+        XCTAssertEqual(together.count, 9)
+        XCTAssertEqual(together, apart)
+    }
+
+    private func result(_ write: () throws -> [ConnectionStore.LeftOut]) -> ResultCode? {
+        do { _ = try write() } catch { return (error as? DatabaseError)?.resultCode }
+        return nil
+    }
+
+    /// A full disk undoes the whole write, the changes that need no more room included, so the
+    /// same changes can be given again once there is room.
+    func testAFullDiskLeavesEveryChangeToBeMadeAgain() throws {
+        var row = connection(1, "17.1.1.1")
+        row.direction = .unknown
+        try store.open(ConnectionRecord(row, processName: "x"))
+        func setLimit(_ pages: String) throws { try store.database.writer.write { try $0.execute(sql: "PRAGMA max_page_count = \(pages)") } }
+        try setLimit("\(try store.database.writer.read { try Int.fetchOne($0, sql: "PRAGMA page_count") ?? 0 })")
+        let opened = (0..<200).map { ConnectionStore.Change.open(ConnectionRecord(connection(100 + $0, "2.2.2.2"), processName: "x")) }
+        let changes = [.setDirection(.inbound, key: row.id)] + opened
+        XCTAssertEqual(result { try store.write(changes) }, .SQLITE_FULL)
+        XCTAssertEqual(try store.history(remoteAddress: "17.1.1.1").map(\.direction), [.unknown])
+        XCTAssertEqual(try store.count(), 1)
+
+        try setLimit("1000000")
+        XCTAssertEqual(try store.write(changes).count, 0)
+        XCTAssertEqual(try store.history(remoteAddress: "17.1.1.1").map(\.direction), [.inbound])
+        XCTAssertEqual(try store.count(), 201)
+    }
+
+    /// A change that fails for a reason of its own is left out, also when it takes the transaction
+    /// with it, and the changes before and after it are made once.
+    func testAChangeThatFailsForItsOwnReasonIsLeftOut() throws {
+        for action in ["ABORT", "ROLLBACK"] {
+            let store = ConnectionStore(database: try AppDatabase.inMemory())
+            try store.database.writer.write {
+                try $0.execute(sql: "CREATE TRIGGER refused BEFORE INSERT ON connection WHEN NEW.pid IN (2, 4) BEGIN SELECT RAISE(\(action), 'refused'); END")
+            }
+            let leftOut = try store.write((1...5).map { .open(ConnectionRecord(connection($0, "17.1.1.1"), processName: "x")) })
+            XCTAssertEqual(leftOut.map(\.change), [1, 3], action)
+            XCTAssertEqual(try store.history(remoteAddress: "17.1.1.1").map(\.pid).sorted(), [1, 3, 5], action)
+        }
+    }
+
     /// The query plan of the first statement containing `text` that `body` runs on a new store.
     private func plan(ofStatementContaining text: String, _ body: (ConnectionStore) throws -> Void) throws -> [String] {
         final class Statements: @unchecked Sendable { var sql: [String] = [] }

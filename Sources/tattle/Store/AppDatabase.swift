@@ -44,6 +44,16 @@ struct AppDatabase: Sendable {
         }
     }
 
+    /// Whether a failure is of the database as a whole, so that any write would have met it and the
+    /// same one can succeed later: another process holds it, the disk is full or cannot be read or
+    /// written, or the file cannot be changed or opened.
+    static func isOfTheDatabase(_ error: Error) -> Bool {
+        switch (error as? DatabaseError)?.resultCode {
+        case .SQLITE_BUSY, .SQLITE_LOCKED, .SQLITE_FULL, .SQLITE_IOERR, .SQLITE_READONLY, .SQLITE_CANTOPEN: true
+        default: false
+        }
+    }
+
     /// Closes the file, which folds the write-ahead log into it unless another process has it
     /// open. A read or a write after this throws.
     func close() throws {

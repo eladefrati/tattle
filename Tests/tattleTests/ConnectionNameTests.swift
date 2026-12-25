@@ -508,22 +508,6 @@ final class ConnectionNameTests: XCTestCase {
         XCTAssertEqual(observer.eventsDropped, 300, "and none of what it had no room for")
     }
 
-    /// The transactions that changed the database and were committed.
-    private final class Commits: TransactionObserver, @unchecked Sendable {
-        private let state = OSAllocatedUnfairLock(initialState: (changed: false, count: 0))
-        var count: Int { state.withLock { $0.count } }
-
-        func observes(eventsOfKind eventKind: DatabaseEventKind) -> Bool { true }
-        func databaseDidChange(with event: DatabaseEvent) { state.withLock { $0.changed = true } }
-        func databaseDidRollback(_ db: Database) { state.withLock { $0.changed = false } }
-        func databaseDidCommit(_ db: Database) {
-            state.withLock { state in
-                if state.changed { state.count += 1 }
-                state.changed = false
-            }
-        }
-    }
-
     /// Each outcome was written to history in a transaction of its own, the larger part of
     /// what an event costs the main actor. The outcomes handled in one turn are one write.
     @MainActor
@@ -562,6 +546,48 @@ final class ConnectionNameTests: XCTestCase {
         while observer.held.outcomes < flows.count, Date() < deadline { await Task.yield() }
         let names = try flows.map { try store.history(remoteAddress: $0.remote.text).first?.name }
         XCTAssertEqual(names, flows.indices.map { "h\($0).example" }, "every outcome is in history")
+        XCTAssertEqual(commits.count, 1)
+    }
+
+    /// The directions the events of one turn settle go into the same write as its outcomes.
+    @MainActor
+    func testTheDirectionsABatchSettlesAreInTheWriteOfItsOutcomes() async throws {
+        let database = try AppDatabase.inMemory()
+        let store = ConnectionStore(database: database)
+        var deliver: (@Sendable ([FlowEvent]) -> Void)?
+        // On a port below the ephemeral range, with no listener: which side connected is not known.
+        let sockets = (0..<8).map {
+            SocketEntry(proto: .tcp, isIPv6: false, localAddress: "192.168.1.5", localPort: 700, remoteAddress: "11.0.0.\($0)", remotePort: 443,
+                        tcpState: SocketEntry.tcpEstablished, pid: 9_000_151, effectivePid: 0, uid: 501)
+        }
+        let observer = NetworkObserver(store: store, rules: try RuleStore(database: database),
+                                       settings: try AppSettings(store: SettingsStore(database: database)),
+                                       socketTable: { sockets }, processRecords: { nil },
+                                       sniffer: { onEvents, onStatus in
+                                           deliver = onEvents
+                                           return Sniffer(open: { _ in throw CaptureError.open(errno: EACCES) }, onEvents: onEvents, onStatus: onStatus)
+                                       })
+        observer.start(every: .seconds(3600))
+        defer { observer.stop() }
+        let deadline = Date().addingTimeInterval(10)
+        while observer.snapshot == nil, Date() < deadline { try await Task.sleep(for: .milliseconds(1)) }
+        func directions() throws -> [Connection.Direction] {
+            try sockets.compactMap { try store.history(remoteAddress: $0.remoteAddress).first?.direction }
+        }
+        XCTAssertEqual(try directions(), sockets.map { _ in .unknown })
+        let commits = Commits()
+        database.writer.add(transactionObserver: commits)
+
+        let opened = Date().timeIntervalSince1970
+        try XCTUnwrap(deliver)(sockets.indices.flatMap { number -> [FlowEvent] in
+            let flow = FlowKey(proto: .tcp, localPort: 700, remote: IPAddress(bytes: [11, 0, 0, UInt8(number)]), remotePort: 443)
+            guard number < 4 else { return [FlowEvent(key: flow, kind: .accepted, start: opened)] }
+            return [FlowEvent(key: flow, kind: .opened, start: opened), FlowEvent(key: flow, kind: .named("h\(number).example", .sni), start: opened)]
+        })
+        while try directions().contains(.unknown), Date() < deadline { await Task.yield() }
+        XCTAssertEqual(try directions(), sockets.indices.map { $0 < 4 ? .outbound : .inbound })
+        XCTAssertEqual(try sockets.map { try store.history(remoteAddress: $0.remoteAddress).first?.name },
+                       sockets.indices.map { $0 < 4 ? "h\($0).example" : nil })
         XCTAssertEqual(commits.count, 1)
     }
 

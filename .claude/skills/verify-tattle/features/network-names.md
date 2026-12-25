@@ -404,6 +404,19 @@ Preconditions:
   the first. The app's charged disk writes read 32.56 against 1.44 MB, but they leave out the
   kernel's background writeback, which is how the log reaches the disk: 720 commits 250 ms
   apart wrote 8.8 MB and were charged none. Compare logical bytes.
+- History write volume at a day's 49,000 connections, 2026-12-24 on the test Mac (Intel, 4 KB
+  memory pages), debug build, other work running beside it: `HistoryWriteSimulationTests` with
+  `TATTLE_HISTORY_MINUTES=30`, the kernel's logical bytes over 1,026 connections into a history
+  of 1,000,000 rows. A transaction a row, against one a reading:
+  - With a reading as each connection opens, as with packet access: 25.47 against 21.87 KB a
+    second, 2,375 against 1,645 transactions. Most such readings hold one row.
+  - With a reading every two seconds alone: 23.90 against 16.47 KB a second, 2,033 against 794.
+  - In all four runs each connection owed a row had exactly one, with its times, direction
+    and, with packets, its name. That the rows are equal value for value rests on
+    `testChangesWrittenTogetherLeaveTheRowsTheyLeaveApart`.
+  - macOS reports an app past 24.86 KB a second over a day. A release build before the change,
+    on an Apple silicon Mac (16 KB memory pages), wrote 35.02 over 17 hours. Not measured there
+    since.
 - `sqlite3 -readonly` needs `tattle.sqlite-wal` and `tattle.sqlite-shm` beside the file. macOS's
   SQLite keeps both after the app quits, so `$V db` works with the copy stopped. A copy of
   `tattle.sqlite` alone misses the changes still in the log, fails opened read-only with `unable

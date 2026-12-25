@@ -911,8 +911,6 @@ final class NetworkSnapshotTests: XCTestCase {
         XCTAssertEqual(history.map(\.processName), ["tool"], "and its history row")
     }
 
-    /// Each history write stands alone: one that fails is said, and the reading's other
-    /// connections are still opened and closed in history.
     /// An owner the process table could not be read for is read at every reading, and each
     /// fails while the table cannot be read: the log says so when that starts, and again only
     /// after the table has been read in between.
@@ -948,6 +946,32 @@ final class NetworkSnapshotTests: XCTestCase {
         await observer.poll()
     }
 
+    /// Each row a reading changed was a transaction of its own, and each transaction writes whole
+    /// pages. What a reading opens, closes and refreshes, and the owners it learned, is one.
+    @MainActor
+    func testAReadingIsOneWriteToHistory() async throws {
+        let database = try AppDatabase.inMemory()
+        let world = World([entry(9_000_141, 1, "/x/tool")])
+        let observer = try observer(in: world, database: database)
+        func sockets(_ ports: Range<UInt16>) -> [SocketEntry] { ports.map { socket(9_000_141, localPort: $0, remote: "17.1.1.\($0 % 200)") } }
+        world.table = sockets(40000..<40010)
+        let commits = Commits()
+        database.writer.add(transactionObserver: commits)
+        await observer.poll()
+        XCTAssertEqual(commits.count, 1, "ten opened, and the minute's refresh")
+        world.table = sockets(40005..<40020)
+        await observer.poll()
+        XCTAssertEqual(commits.count, 2, "ten more opened and five closed")
+        await observer.poll()
+        XCTAssertEqual(commits.count, 2, "a reading that changes nothing writes nothing")
+        let rows = try await database.writer.read { try ConnectionRecord.order(Column("id")).fetchAll($0) }
+        XCTAssertEqual(rows.map(\.localPort), Array(40000..<40020), "each has its row")
+        XCTAssertEqual(rows.map { $0.ended != nil }, (0..<20).map { $0 < 5 })
+        XCTAssertNil(observer.historyError)
+    }
+
+    /// Each history write fails alone: one that does is said, and the reading's other
+    /// connections are still opened and closed in history.
     @MainActor
     func testAHistoryWriteThatFailsLeavesTheReadingsOtherWritesToBeMade() async throws {
         let database = try AppDatabase.inMemory()

@@ -230,49 +230,50 @@ final class NetworkObserver {
             }
             attach(outcome, to: flow, openedAt: openedAt)
         }
-        // On their history records too, which may already be closed: one write for them all.
+        // On their history records too, which may already be closed: one write for them all,
+        // and for the directions the events settle.
+        var changes = outcomes.map { ConnectionStore.Change.name($0.outcome, flow: $0.flow, openedAt: $0.openedAt) }
+        for event in events where event.kind == .opened { changes += confirmOutbound(event.key, openedAt: Date(timeIntervalSince1970: event.start)) }
+        for event in events where event.kind == .accepted { changes += confirmInbound(event.key, acceptedAt: Date(timeIntervalSince1970: event.start)) }
         do {
-            try store.record(outcomes)
+            let leftOut = try store.write(changes)
+            if let last = leftOut.last {
+                Log.app.error("\(leftOut.count) connection name or direction writes failed, the last with: \(last.error, privacy: .public)")
+            }
         } catch {
-            Log.app.error("connection name write failed: \(error, privacy: .public)")
+            Log.app.error("writing \(changes.count) connection names and directions failed: \(error, privacy: .public)")
         }
-        for event in events where event.kind == .opened { confirmOutbound(event.key, openedAt: Date(timeIntervalSince1970: event.start)) }
-        for event in events where event.kind == .accepted { confirmInbound(event.key, acceptedAt: Date(timeIntervalSince1970: event.start)) }
         if events.contains(where: { $0.kind == .opened }) { schedulePromptPoll() }
     }
 
     /// A seen opening settles the direction of a connection the socket table already showed.
     /// One a reading has yet to publish is left to that reading, which asks whether its opening
-    /// was seen.
-    func confirmOutbound(_ flow: FlowKey, openedAt: Date) {
+    /// was seen. Returns what is to change in history.
+    private func confirmOutbound(_ flow: FlowKey, openedAt: Date) -> [ConnectionStore.Change] {
+        var changes: [ConnectionStore.Change] = []
         for connection in tracker.confirmOutbound(flow: flow, openedAt: openedAt) {
             guard snapshot?.connections.contains(where: { $0.id == connection.id }) == true else { continue }
             let isNew = known.isFirstContact(connection)
             if var snapshot, snapshot.confirmOutbound(id: connection.id, isNew: isNew) { self.snapshot = snapshot }
-            do {
-                try store.setDirection(.outbound, key: connection.id)
-            } catch {
-                Log.app.error("connection direction write failed: \(error, privacy: .public)")
-            }
+            changes.append(.setDirection(.outbound, key: connection.id))
         }
+        return changes
     }
 
     /// A seen SYN-ACK of this Mac's settles as inbound a connection the socket table already
     /// showed, which its local port alone may have read as this Mac reaching out. A row that
     /// was a first contact for that gives the mark up, and its address is no longer one this
     /// Mac reached, unless another connection reached it (`ReachedAddresses`). One a reading
-    /// has yet to publish is left to that reading.
-    func confirmInbound(_ flow: FlowKey, acceptedAt: Date) {
+    /// has yet to publish is left to that reading. Returns what is to change in history.
+    private func confirmInbound(_ flow: FlowKey, acceptedAt: Date) -> [ConnectionStore.Change] {
+        var changes: [ConnectionStore.Change] = []
         for connection in tracker.confirmInbound(flow: flow, acceptedAt: acceptedAt) {
             guard var snapshot, snapshot.confirmInbound(id: connection.id) else { continue }
             self.snapshot = snapshot
             known.cameIn(connection)
-            do {
-                try store.setDirection(.inbound, key: connection.id)
-            } catch {
-                Log.app.error("connection direction write failed: \(error, privacy: .public)")
-            }
+            changes.append(.setDirection(.inbound, key: connection.id))
         }
+        return changes
     }
 
     /// A name from a DNS reply is only a guess about the address and is attacker-influenced,
@@ -486,42 +487,39 @@ final class NetworkObserver {
         snapshot = NetworkSnapshot(connections: live, takenAt: now)
     }
 
-    /// Writes one reading to history: the connections that opened, the owners read after
-    /// their connections opened, and the connections that closed. Each write stands alone,
-    /// so one that fails leaves the rest to be made; the last failure is `historyError`, and
-    /// the log says how many there were. A refresh or a pruning that fails is tried again at
-    /// the next reading.
+    /// Writes one reading to history in one transaction: the connections that opened, the owners
+    /// read after their connections opened, the connections that closed and, once a minute,
+    /// when the open ones were last seen. One that fails for a reason of its own leaves the rest to be
+    /// made (`ConnectionStore.write`); the last failure is `historyError`, and the log says how many
+    /// there were. A refresh or a pruning that fails is tried again at the next reading. The
+    /// pruning is a transaction of its own: one too large for the disk does not take the
+    /// reading with it.
     private func record(opened: [LiveConnection], named: [LiveConnection], closed: [Connection], now: Date) {
-        var failures = 0
-        var last: Error?
-        func write(_ change: () throws -> Void) {
-            do {
-                try change()
-            } catch {
-                failures += 1
-                last = error
-            }
+        var changes: [ConnectionStore.Change] = opened.map { .open(ConnectionRecord($0)) }
+        changes += named.map { .setOwner(ConnectionRecord($0)) }
+        changes += closed.map { .close(key: $0.id, lastSeen: $0.lastSeen, ended: $0.ended ?? now) }
+        let touch = now.timeIntervalSince(lastTouch) > 60 ? changes.count : nil
+        if touch != nil { changes.append(.touch(keys: Array(tracker.live.keys), at: now)) }
+        var failures: [Error]
+        do {
+            let leftOut = try store.write(changes)
+            if touch != nil, !leftOut.contains(where: { $0.change == touch }) { lastTouch = now }
+            failures = leftOut.map(\.error)
+        } catch {
+            failures = [error]
         }
-        for live in opened { write { try store.open(ConnectionRecord(live)) } }
-        for live in named { write { try store.setOwner(ConnectionRecord(live)) } }
-        for connection in closed {
-            write { try store.close(key: connection.id, lastSeen: connection.lastSeen, ended: connection.ended ?? now) }
-        }
-        if now.timeIntervalSince(lastTouch) > 60 {
-            write {
-                try store.touch(keys: Array(tracker.live.keys), at: now)
-                lastTouch = now
-            }
-        }
+
         if now.timeIntervalSince(lastPrune) > 3600 {
-            write {
+            do {
                 let cutoff = now.addingTimeInterval(-Double(settings.retentionDays) * 86400)
                 let pruned = try store.prune(endedBefore: cutoff)
                 if pruned > 0 { Log.app.info("pruned \(pruned) connections older than \(self.settings.retentionDays) days") }
                 lastPrune = now
+            } catch {
+                failures.append(error)
             }
         }
-        historyError = last.map { String(describing: $0) }
-        if let last { Log.app.error("\(failures) connection history writes failed, the last with: \(last, privacy: .public)") }
+        historyError = failures.last.map { String(describing: $0) }
+        if let last = failures.last { Log.app.error("\(failures.count) connection history writes failed, the last with: \(last, privacy: .public)") }
     }
 }
