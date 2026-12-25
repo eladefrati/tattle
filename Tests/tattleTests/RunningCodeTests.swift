@@ -12,7 +12,7 @@ final class RunningCodeTests: XCTestCase {
     func testAFileRenamedOverARunningProgramDoesNotVouchForIt() throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "tattle-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
+        defer { LaunchScans.delete(folder) }
         let tool = folder.appending(path: "tool")
         func put(_ source: String) throws {
             let staged = folder.appending(path: "staged")
@@ -58,7 +58,7 @@ final class RunningCodeTests: XCTestCase {
     func testAnAdHocFileRenamedOverARunningAdHocProgramIsNotItsCode() throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "tattle-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
+        defer { LaunchScans.delete(folder) }
         try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: "/usr/bin/cc"), "no compiler here")
         func built(_ name: String, exit code: Int) throws -> String {
             let source = folder.appending(path: "\(name).c"), program = folder.appending(path: name)
@@ -116,7 +116,7 @@ final class RunningCodeTests: XCTestCase {
     func testAnUntouchedUniversalFileRunAsItsUnsignedSliceReadsAsItsFile() throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "tattle-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
+        defer { LaunchScans.delete(folder) }
         try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: "/usr/bin/cc"), "no compiler here")
         func ran(_ tool: String, _ arguments: [String]) throws -> Bool {
             let process = Process()
@@ -177,7 +177,7 @@ final class RunningCodeTests: XCTestCase {
     func testAFileRenamedOverAProgramThatHasEndedDoesNotVouchForIt() throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "tattle-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
+        defer { LaunchScans.delete(folder) }
         let sleeps = "#include <unistd.h>\nint main(void) { sleep(600); return 0; }\n"
         let adHoc = try built("adhoc", in: folder, source: sleeps)
         let unsigned = try built("unsigned", in: folder, source: sleeps, architectures: ["x86_64"], signed: false)
@@ -222,7 +222,7 @@ final class RunningCodeTests: XCTestCase {
     func testAProgramThatHasEndedReadsAsTheFileItRan() throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "tattle-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
+        defer { LaunchScans.delete(folder) }
         let sleeps = "#include <unistd.h>\nint main(void) { sleep(600); return 0; }\n"
         let x86 = FileManager.default.isExecutableFile(atPath: "/usr/bin/arch") && (try? ran("/usr/bin/arch", ["-x86_64", "/usr/bin/true"])) == true
         let apples = folder.appending(path: "apples")
@@ -276,7 +276,7 @@ final class RunningCodeTests: XCTestCase {
     func testNetworkDoesNotSignAnEndedProgramByAFileRenamedOverIt() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "tattle-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
+        defer { LaunchScans.delete(folder) }
         // Renames its first argument over its second, connects to the port in its third and
         // exits when the other end closes.
         let source = """

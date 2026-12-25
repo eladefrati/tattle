@@ -107,7 +107,7 @@ final class BuildTests: XCTestCase {
 
         let directory = FileManager.default.temporaryDirectory.appending(path: "inject-\(getpid())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        addTeardownBlock { LaunchScans.delete(directory) }
         let source = directory.appending(path: "inject.c")
         try #"""
             #include <stdio.h>

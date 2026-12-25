@@ -203,17 +203,22 @@ final class CaptureBrokerTests: XCTestCase {
     }
 
     private var callers = 0
+    /// Holds the test's callers.
+    private lazy var callersFolder: URL = {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "probes-\(getpid())-\(UUID().uuidString)")
+        addTeardownBlock { LaunchScans.delete(folder) }
+        return folder
+    }()
 
     /// Copies the probe and signs the copy ad hoc as `signing` says, under its own identifier so
     /// two copies never share a code hash. `bundled` makes the copy the main executable of an
     /// application bundle and signs the bundle.
     private func caller(_ signing: Signing, bundled: Bool = false) throws -> Caller {
         callers += 1
-        let directory = FileManager.default.temporaryDirectory.appending(path: "probe-\(getpid())-\(callers)")
+        let directory = callersFolder.appending(path: "\(callers)")
         let app = directory.appending(path: "Probe.app")
         let url = (bundled ? app.appending(path: "Contents/MacOS") : directory).appending(path: "tattle-broker-probe")
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         try FileManager.default.copyItem(at: probeBinary, to: url)
         if bundled {
             let info = ["CFBundleExecutable": "tattle-broker-probe", "CFBundleIdentifier": "probe-\(callers)", "CFBundlePackageType": "APPL"]

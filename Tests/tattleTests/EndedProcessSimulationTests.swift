@@ -110,7 +110,7 @@ final class EndedProcessSimulationTests: XCTestCase {
         try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: "/usr/bin/cc"), "no compiler here")
         let folder = FileManager.default.temporaryDirectory.appending(path: "tattle-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
+        defer { LaunchScans.delete(folder) }
         // Renames its first argument over its second, connects to the port in its third and
         // exits as many milliseconds later as its fourth says.
         let source = """
