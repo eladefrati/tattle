@@ -313,33 +313,28 @@ final class NetworkObserver {
     }
 
     /// A seen opening settles the direction of a connection the socket table already showed.
-    /// One a reading has yet to publish is left to that reading, which asks whether its opening
-    /// was seen. Returns what is to change in history.
+    /// One no reading has shown yet is left to the reading that does, which asks whether its
+    /// opening was seen. Every connection the tracker holds has a row, since a reading puts it
+    /// in both in one turn (`fold`). Returns what is to change in history.
     private func confirmOutbound(_ flow: FlowKey, openedAt: Date) -> [ConnectionStore.Change] {
-        var changes: [ConnectionStore.Change] = []
-        for connection in tracker.confirmOutbound(flow: flow, openedAt: openedAt) {
-            guard snapshot?.connections.contains(where: { $0.id == connection.id }) == true else { continue }
+        tracker.confirmOutbound(flow: flow, openedAt: openedAt).map { connection in
             let isNew = known.isFirstContact(connection)
-            if var snapshot, snapshot.confirmOutbound(id: connection.id, isNew: isNew) { self.snapshot = snapshot }
-            changes.append(.setDirection(.outbound, key: connection.id))
+            snapshot?.confirmOutbound(id: connection.id, isNew: isNew)
+            return .setDirection(.outbound, key: connection.id)
         }
-        return changes
     }
 
     /// A seen SYN-ACK of this Mac's settles as inbound a connection the socket table already
     /// showed, which its local port alone may have read as this Mac reaching out. A row that
     /// was a first contact for that gives the mark up, and its address is no longer one this
-    /// Mac reached, unless another connection reached it (`ReachedAddresses`). One a reading
-    /// has yet to publish is left to that reading. Returns what is to change in history.
+    /// Mac reached, unless another connection reached it (`ReachedAddresses`). One no reading
+    /// has shown yet is left to the reading that does. Returns what is to change in history.
     private func confirmInbound(_ flow: FlowKey, acceptedAt: Date) -> [ConnectionStore.Change] {
-        var changes: [ConnectionStore.Change] = []
-        for connection in tracker.confirmInbound(flow: flow, acceptedAt: acceptedAt) {
-            guard var snapshot, snapshot.confirmInbound(id: connection.id) else { continue }
-            self.snapshot = snapshot
+        tracker.confirmInbound(flow: flow, acceptedAt: acceptedAt).map { connection in
+            snapshot?.confirmInbound(id: connection.id)
             known.cameIn(connection)
-            changes.append(.setDirection(.inbound, key: connection.id))
+            return .setDirection(.inbound, key: connection.id)
         }
-        return changes
     }
 
     /// A name from a DNS reply is only a guess about the address and is attacker-influenced,

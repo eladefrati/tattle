@@ -415,23 +415,19 @@ struct NetworkSnapshot: Equatable, Sendable {
 
     func connection(id: String) -> LiveConnection? { connections.first { $0.id == id } }
 
-    /// Settles a row as this Mac reaching out, once its opening is seen. Returns false when
-    /// no row is that connection.
-    mutating func confirmOutbound(id: String, isNew: Bool) -> Bool {
-        guard let index = connections.firstIndex(where: { $0.id == id }) else { return false }
+    /// Settles a row as this Mac reaching out, once its opening is seen.
+    mutating func confirmOutbound(id: String, isNew: Bool) {
+        guard let index = connections.firstIndex(where: { $0.id == id }) else { return }
         connections[index].connection.direction = .outbound
         connections[index].isNew = isNew
-        return true
     }
 
     /// Settles a row as a peer connecting in, once this Mac's SYN-ACK for it is seen: no
-    /// first contact, whatever its local port made of it. Returns false when no row is that
-    /// connection.
-    mutating func confirmInbound(id: String) -> Bool {
-        guard let index = connections.firstIndex(where: { $0.id == id }) else { return false }
+    /// first contact, whatever its local port made of it.
+    mutating func confirmInbound(id: String) {
+        guard let index = connections.firstIndex(where: { $0.id == id }) else { return }
         connections[index].connection.direction = .inbound
         connections[index].isNew = false
-        return true
     }
 
     func group(id: String) -> ConnectionGroup? { groups.first { $0.id == id } }

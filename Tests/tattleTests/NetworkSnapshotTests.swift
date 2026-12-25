@@ -418,10 +418,12 @@ final class NetworkSnapshotTests: XCTestCase {
             LiveConnection(connection: connection(100, "203.0.113.5", direction: .unknown), owner: ConnectionOwner(processName: "tool"), isNew: false),
         ], takenAt: t0)
         let id = try XCTUnwrap(snapshot.connections.first?.id)
-        XCTAssertTrue(snapshot.confirmOutbound(id: id, isNew: true))
+        snapshot.confirmOutbound(id: id, isNew: true)
         XCTAssertEqual(snapshot.connections.first?.connection.direction, .outbound)
         XCTAssertEqual(snapshot.connections.first?.isNew, true)
-        XCTAssertFalse(snapshot.confirmOutbound(id: "other", isNew: true))
+        let settled = snapshot
+        snapshot.confirmOutbound(id: "other", isNew: false)
+        XCTAssertEqual(snapshot, settled, "no row is that connection")
     }
 
     private final class Gate: @unchecked Sendable {
