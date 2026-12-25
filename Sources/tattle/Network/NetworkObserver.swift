@@ -9,9 +9,18 @@ final class NetworkObserver {
     private(set) var snapshot: NetworkSnapshot?
     /// Why the last reading failed; nil once one succeeds.
     private(set) var error: String?
-    /// Why history could not be read, or the last reading could not be written to it. The list
-    /// is current all the same.
-    private(set) var historyError: String?
+    /// Why the addresses reached before could not be read from history, in plain words. They are
+    /// read at launch alone, so this stays for the run.
+    private var historyUnread: String?
+    /// Why history is not being saved, in plain words: the last write of a reading, or the
+    /// launch's with none since, failed or left something out.
+    private var historyUnsaved: String?
+    /// Said above the list, which is current all the same, while history is not being saved or
+    /// what it held is not known.
+    var historyNotice: String? {
+        if let historyUnsaved { return "Connection history is not being saved: \(historyUnsaved)" }
+        return historyUnread.map { "Connection history could not be read when Tattle started, so addresses reached before then show as first contacts: \($0)" }
+    }
     /// Said above the list while the last reading failed and the list is an older one.
     var staleNotice: String? { StaleNotice.text(for: "connections", from: snapshot?.takenAt, error: error) }
     private(set) var captureStatus: Sniffer.Status = .stopped
@@ -123,15 +132,25 @@ final class NetworkObserver {
         self.sniffer = sniffer
     }
 
-    /// Ends the rows the previous run left open and takes in the addresses reached before.
+    /// Ends the rows the previous run left open and takes in the addresses reached before. The
+    /// first is a write, and the second is made whether or not it fails.
     private func readHistory() async {
         let store = store
-        do {
-            let (stale, reached) = try await Task.detached(priority: .utility) { (try store.closeStale(), try store.knownAddresses()) }.value
-            if stale > 0 { Log.app.info("closed \(stale) connections left open by the previous run") }
-            known.formUnion(reached)
-        } catch {
-            historyError = String(describing: error)
+        let (stale, reached) = await Task.detached(priority: .utility) {
+            (Result { try store.closeStale() }, Result { try store.knownAddresses() })
+        }.value
+        switch stale {
+        case .success(let count):
+            if count > 0 { Log.app.info("closed \(count) connections left open by the previous run") }
+        case .failure(let error):
+            historyUnsaved = AppDatabase.reason(for: error)
+            Log.app.error("closing the connections left open by the previous run failed: \(error, privacy: .public)")
+        }
+        switch reached {
+        case .success(let addresses):
+            known.formUnion(addresses)
+        case .failure(let error):
+            historyUnread = AppDatabase.reason(for: error)
             Log.app.error("connection history unavailable: \(error, privacy: .public)")
         }
     }
@@ -489,26 +508,30 @@ final class NetworkObserver {
 
     /// Writes one reading to history in one transaction: the connections that opened, the owners
     /// read after their connections opened, the connections that closed and, once a minute,
-    /// when the open ones were last seen. One that fails for a reason of its own leaves the rest to be
-    /// made (`ConnectionStore.write`); the last failure is `historyError`, and the log says how many
-    /// there were. A refresh or a pruning that fails is tried again at the next reading. The
-    /// pruning is a transaction of its own: one too large for the disk does not take the
-    /// reading with it.
+    /// when the open ones were last seen. One that fails for a reason of its own leaves the
+    /// rest to be made (`ConnectionStore.write`); the last failure is in `historyNotice`, and the
+    /// log says how many there were. A refresh or a pruning that fails is tried again at the next reading.
+    /// The pruning is a transaction of its own: one too large for the disk does not take the
+    /// reading with it, and its failure, which loses no row, is only logged.
     private func record(opened: [LiveConnection], named: [LiveConnection], closed: [Connection], now: Date) {
         var changes: [ConnectionStore.Change] = opened.map { .open(ConnectionRecord($0)) }
         changes += named.map { .setOwner(ConnectionRecord($0)) }
         changes += closed.map { .close(key: $0.id, lastSeen: $0.lastSeen, ended: $0.ended ?? now) }
         let touch = now.timeIntervalSince(lastTouch) > 60 ? changes.count : nil
         if touch != nil { changes.append(.touch(keys: Array(tracker.live.keys), at: now)) }
-        var failures: [Error]
         do {
             let leftOut = try store.write(changes)
             if touch != nil, !leftOut.contains(where: { $0.change == touch }) { lastTouch = now }
-            failures = leftOut.map(\.error)
+            if let last = leftOut.last {
+                historyUnsaved = AppDatabase.reason(for: last.error)
+                Log.app.error("\(leftOut.count) connection history writes failed, the last with: \(last.error, privacy: .public)")
+            } else if !changes.isEmpty, historyUnsaved != nil {
+                historyUnsaved = nil
+            }
         } catch {
-            failures = [error]
+            historyUnsaved = AppDatabase.reason(for: error)
+            Log.app.error("writing \(changes.count) connection history changes failed: \(error, privacy: .public)")
         }
-
         if now.timeIntervalSince(lastPrune) > 3600 {
             do {
                 let cutoff = now.addingTimeInterval(-Double(settings.retentionDays) * 86400)
@@ -516,10 +539,8 @@ final class NetworkObserver {
                 if pruned > 0 { Log.app.info("pruned \(pruned) connections older than \(self.settings.retentionDays) days") }
                 lastPrune = now
             } catch {
-                failures.append(error)
+                Log.app.error("pruning the connection history failed: \(error, privacy: .public)")
             }
         }
-        historyError = failures.last.map { String(describing: $0) }
-        if let last = failures.last { Log.app.error("\(failures.count) connection history writes failed, the last with: \(last, privacy: .public)") }
     }
 }

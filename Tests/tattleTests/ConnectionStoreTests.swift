@@ -127,6 +127,18 @@ final class ConnectionStoreTests: XCTestCase {
         XCTAssertEqual(try ConnectionStore(database: AppDatabase(at: url)).count(), 1)
     }
 
+    func testAFailureIsToldInPlainWords() {
+        let words: [(ResultCode, String)] = [
+            (.SQLITE_FULL, "the disk is full"), (.SQLITE_CORRUPT, "the database is damaged"), (.SQLITE_NOTADB, "the database is damaged"),
+            (.SQLITE_READONLY, "the database can be read but not changed"), (.SQLITE_IOERR_WRITE, "the disk could not be read or written"),
+            (.SQLITE_CANTOPEN, "the database file could not be opened"), (.SQLITE_BUSY, "another program is using the database"),
+            (.SQLITE_ERROR, "the database reported \"no such table: connection\""),
+        ]
+        for (code, reason) in words {
+            XCTAssertEqual(AppDatabase.reason(for: DatabaseError(resultCode: code, message: "no such table: connection", sql: "INSERT")), reason)
+        }
+    }
+
     func testOpenCloseAndHistory() throws {
         let a = try store.open(ConnectionRecord(connection(100, "17.1.1.1"), processName: "Safari", appName: "Safari", appPath: "/Applications/Safari.app", signer: "Apple"))
         XCTAssertNotNil(a.id)

@@ -619,7 +619,7 @@ final class NetworkSnapshotTests: XCTestCase {
         await observer.poll()
         XCTAssertEqual(observer.snapshot?.connections.count, 1, "the list is current")
         XCTAssertNil(observer.error, "the reading did not fail")
-        XCTAssertEqual(observer.historyError?.contains("connection"), true, "what did is said apart")
+        XCTAssertEqual(observer.historyNotice, "Connection history is not being saved: the database reported \"no such table: connection\"", "what did is said apart")
         XCTAssertNil(observer.staleNotice)
     }
 
@@ -967,7 +967,7 @@ final class NetworkSnapshotTests: XCTestCase {
         let rows = try await database.writer.read { try ConnectionRecord.order(Column("id")).fetchAll($0) }
         XCTAssertEqual(rows.map(\.localPort), Array(40000..<40020), "each has its row")
         XCTAssertEqual(rows.map { $0.ended != nil }, (0..<20).map { $0 < 5 })
-        XCTAssertNil(observer.historyError)
+        XCTAssertNil(observer.historyNotice)
     }
 
     /// Each history write fails alone: one that does is said, and the reading's other
@@ -989,16 +989,16 @@ final class NetworkSnapshotTests: XCTestCase {
         await observer.poll()
         XCTAssertEqual(try store.count(), 2, "the two the database took")
         XCTAssertEqual(observer.snapshot?.connections.count, 3, "the list has all three")
-        XCTAssertEqual(observer.historyError?.contains("refused"), true, "the failure is said")
+        XCTAssertEqual(observer.historyNotice?.contains("refused"), true, "the failure is said")
 
         world.table = [socket(9_000_121, localPort: 40003, remote: "17.1.1.9")]
         await observer.poll()
         XCTAssertEqual(try store.history(remoteAddress: "17.1.1.2").map { $0.ended != nil }, [true], "a close after a failed open is still written")
         XCTAssertEqual(try store.history(remoteAddress: "17.1.1.3").map { $0.ended != nil }, [true])
 
-        world.table = []
+        world.table = [socket(9_000_121, localPort: 40004, remote: "17.1.1.2")]
         await observer.poll()
-        XCTAssertNil(observer.historyError, "a reading whose writes all succeed says nothing")
+        XCTAssertNil(observer.historyNotice, "a reading whose writes all succeed says nothing")
     }
 
     /// History is read off the main actor: starting returns at once however long the database
@@ -1046,6 +1046,31 @@ final class NetworkSnapshotTests: XCTestCase {
         let earlier = try XCTUnwrap(store.history(remoteAddress: "17.1.1.1").first { $0.pid == 9_000_131 })
         XCTAssertNotNil(earlier.ended, "the previous run's open row is closed")
         XCTAssertEqual(try store.history(remoteAddress: "17.1.1.5").map { $0.ended == nil }, [true], "and the first reading's are not")
+    }
+
+    /// Ending the rows a previous run left open is a write, and one that fails, as on a full
+    /// disk, does not keep the addresses reached before from being read.
+    @MainActor
+    func testALaunchThatCannotWriteHistoryStillKnowsTheAddressesReached() async throws {
+        let database = try AppDatabase.inMemory()
+        let store = ConnectionStore(database: database)
+        try store.open(ConnectionRecord(connection(9_000_171, "17.1.1.1"), processName: "earlier"))
+        try await database.writer.write { db in
+            try db.execute(sql: """
+                CREATE TRIGGER refused BEFORE UPDATE ON connection WHEN OLD.pid = 9000171
+                BEGIN SELECT RAISE(ABORT, 'refused'); END
+                """)
+        }
+        let world = World([entry(9_000_172, 1, "/x/tool")])
+        let observer = try observer(in: world, database: database)
+        defer { observer.stop() }
+        observer.start(every: .seconds(3600))
+        let deadline = Date().addingTimeInterval(10)
+        while observer.snapshot == nil, Date() < deadline { try await Task.sleep(for: .milliseconds(1)) }
+        world.table = [socket(9_000_172, localPort: 50001), socket(9_000_172, localPort: 50002, remote: "17.1.1.2")]
+        await observer.poll()
+        let isNew = Dictionary((observer.snapshot?.connections ?? []).map { ($0.connection.localPort, $0.isNew) }, uniquingKeysWith: { a, _ in a })
+        XCTAssertEqual(isNew, [50001: false, 50002: true])
     }
 
     @MainActor

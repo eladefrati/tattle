@@ -44,6 +44,21 @@ struct AppDatabase: Sendable {
         }
     }
 
+    /// Why a read or a write failed, in plain words that can follow a colon. A failure with no
+    /// words of its own here is told in SQLite's.
+    static func reason(for error: Error) -> String {
+        guard let error = error as? DatabaseError else { return String(describing: error) }
+        return switch error.resultCode {
+        case .SQLITE_FULL: "the disk is full"
+        case .SQLITE_CORRUPT, .SQLITE_NOTADB: "the database is damaged"
+        case .SQLITE_READONLY: "the database can be read but not changed"
+        case .SQLITE_IOERR: "the disk could not be read or written"
+        case .SQLITE_CANTOPEN: "the database file could not be opened"
+        case .SQLITE_BUSY, .SQLITE_LOCKED: "another program is using the database"
+        default: "the database reported \"\(error.message ?? error.resultCode.description)\""
+        }
+    }
+
     /// Whether a failure is of the database as a whole, so that any write would have met it and the
     /// same one can succeed later: another process holds it, the disk is full or cannot be read or
     /// written, or the file cannot be changed or opened.

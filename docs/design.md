@@ -127,7 +127,9 @@ Ports and Startup a line sets each group of rows apart from the one above, and a
 title folds its rows away until the app quits; what a group holds is its title's tooltip
 and accessibility value. Each list's summary is a few words at the
 bottom of the panel, with the whole line as their tooltip and accessibility label. An error
-from packet access stays above the Network list, and a reading that failed in Network,
+from packet access stays above the Network list. So does a line that says why the connection
+history is not being saved, until a write succeeds, or that it could not be read when
+Tattle started, which stays until Tattle quits. A reading that failed in Network,
 Processes or Ports leaves the older list on screen with a line at its top that says so and
 gives the time it is from. Tooltips open a third of a second after the pointer comes to
 rest (`NSInitialToolTipDelay`, set in `App/TattleApp.swift`).

@@ -221,7 +221,7 @@ final class HistoryWriteSimulationTests: XCTestCase {
             try await Task.sleep(for: .seconds(min(60, max(0.1, seconds - Date().timeIntervalSince(began)))))
             try line("at")
         }
-        XCTAssertNil(observer.historyError)
+        XCTAssertNil(observer.historyNotice)
 
         // A connection is owed a row once a reading has come while it was open: with packets,
         // at once; by the clock, when it stayed open past two readings.

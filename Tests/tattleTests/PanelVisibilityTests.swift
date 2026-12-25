@@ -58,6 +58,23 @@ final class PanelVisibilityTests: XCTestCase {
         XCTAssertEqual(state.panel.networkStaleNotice, state.network.staleNotice)
     }
 
+    func testAHistoryThatCannotBeSavedDoesNotReachAClosedPanel() async throws {
+        let database = try AppDatabase.inMemory()
+        let socket = SocketEntry(proto: .tcp, isIPv6: false, localAddress: "192.0.2.1", localPort: 50000, remoteAddress: "203.0.113.5", remotePort: 443,
+                                 tcpState: SocketEntry.tcpEstablished, pid: 9_000_181, effectivePid: 0, uid: 501)
+        let state = try AppState(database: database, socketTable: { [socket] })
+        state.panel.isShowing = false
+        let changed = watching { _ = state.panel.networkHistoryNotice }
+        try await database.writer.write { try $0.execute(sql: "DROP TABLE connection") }
+        await state.network.poll()
+        XCTAssertFalse(changed.isSet, "a reading must not redraw a closed panel")
+        XCTAssertNil(state.panel.networkHistoryNotice)
+
+        state.panel.isShowing = true
+        XCTAssertNotNil(state.panel.networkHistoryNotice)
+        XCTAssertEqual(state.panel.networkHistoryNotice, state.network.historyNotice)
+    }
+
     func testSamplesDoNotReachAClosedPanel() async throws {
         let state = try AppState(database: try AppDatabase.inMemory())
         let sampler = state.sampler

@@ -25,6 +25,7 @@ final class PanelState {
         let networkSnapshot: NetworkSnapshot?
         let networkStaleNotice: String?
         let networkError: String?
+        let networkHistoryNotice: String?
         let captureStatus: Sniffer.Status
         let broker: CaptureBroker.Status
         let accessBusy: Bool
@@ -63,6 +64,7 @@ final class PanelState {
             guard newValue != isShowing else { return }
             held = newValue ? nil : Readings(
                 sample: sample, networkSnapshot: networkSnapshot, networkStaleNotice: networkStaleNotice, networkError: networkError,
+                networkHistoryNotice: networkHistoryNotice,
                 captureStatus: captureStatus, broker: broker, accessBusy: accessBusy, accessError: accessError,
                 processesSnapshot: processesSnapshot, processesStaleNotice: processesStaleNotice, processesError: processesError,
                 portsSnapshot: portsSnapshot, portsStaleNotice: portsStaleNotice, portsError: portsError,
@@ -82,8 +84,10 @@ final class PanelState {
 
     var networkSnapshot: NetworkSnapshot? { reading(\.networkSnapshot, network.snapshot) }
     var networkStaleNotice: String? { reading(\.networkStaleNotice, network.staleNotice) }
-    /// Why there is no list of connections, or no history of them.
-    var networkError: String? { reading(\.networkError, network.error ?? network.historyError) }
+    /// Why there is no list of connections.
+    var networkError: String? { reading(\.networkError, network.error) }
+    /// What is wrong with the history of them.
+    var networkHistoryNotice: String? { reading(\.networkHistoryNotice, network.historyNotice) }
     var captureStatus: Sniffer.Status { reading(\.captureStatus, network.captureStatus) }
     var broker: CaptureBroker.Status { reading(\.broker, network.broker) }
     var accessBusy: Bool { reading(\.accessBusy, network.accessBusy) }

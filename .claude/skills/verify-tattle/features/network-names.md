@@ -63,6 +63,12 @@ there is no name. History keeps the outcome: `name` and `nameSource` (`sni`, `qu
   connection closed before the outcome arrived. The database is written ahead, with
   `tattle.sqlite-wal` and `tattle.sqlite-shm` beside it, and an outcome finds its row by the
   whole flow, through the `connection_flow` index.
+- `net-history-notice`: a line above the list, which does not scroll with it, while a reading
+  cannot be written to the history: `Connection history is not being saved: <reason>`, until a
+  write succeeds. When only the launch could not read the history: `Connection history could
+  not be read when Tattle started, so addresses reached before then show as first contacts:
+  <reason>`, until Tattle quits. Unit-tested in the tab's view (`HistoryNoticeTests`); not yet
+  seen in the app.
 - `net-names-off`: without packet access, the summary says `Destinations are addresses:
   names need packet access, which Tattle does not have yet`.
 

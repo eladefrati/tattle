@@ -21,9 +21,9 @@ private struct ConnectionsList: View {
         let seen = NetworkSnapshot(connections: snapshot.connections.filter { !$0.isNew }, takenAt: snapshot.takenAt)
         VStack(alignment: .leading, spacing: 0) {
             // The summary is at the bottom of the panel; only what went wrong with packet access
-            // stays above the list, where it does not scroll away.
-            if let error = state.accessError {
-                Text(error)
+            // or with the history stays above the list, where it does not scroll away.
+            ForEach([state.accessError, state.networkHistoryNotice].compactMap(\.self), id: \.self) { problem in
+                Text(problem)
                     .font(PanelFont.small)
                     .foregroundStyle(PanelColor.sub)
                     .fixedSize(horizontal: false, vertical: true)
