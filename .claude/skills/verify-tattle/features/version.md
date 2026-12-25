@@ -41,11 +41,12 @@ Preconditions:
   with `has no menu bar item` (runs `2026-11-28T211405` and `2026-11-28T211429`). A plain
   `open` of the same build then showed the item within a second, and the next `launch`
   worked. Cause not known.
-- Proven 2026-11-28 on the test Mac, dev copy at `b138827`, runs in
-  `test-mac-2026-11-28/`: as committed, `b138827` (run `2026-11-28T211334`, the placeholder
-  `0.0.0` read as none, `git status` empty after the build); with an untracked file,
-  `b138827-dirty` (run `2026-11-28T211350`); with `2026.11.23` and build number `1` in
-  `Info.plist`, `2026.11.23 (b138827-dirty)` (run `2026-11-28T211531`).
+- Proven 2026-11-28 on the test Mac, dev copy at the commit that became `1637f82`, whose app
+  code is the same, runs in `test-mac-2026-11-28/`. `<commit>` is the built commit's short hash:
+  as committed, `<commit>` (run `2026-11-28T211334`, the placeholder `0.0.0` read as none,
+  `git status` empty after the build); with an untracked file, `<commit>-dirty` (run
+  `2026-11-28T211350`); with `2026.11.23` and build number `1` in `Info.plist`,
+  `2026.11.23 (<commit>-dirty)` (run `2026-11-28T211531`).
 - A source archive proven 2026-12-23 on the development Mac: `git archive` of the commit
   titled `fix(identify): read a bun, deno, dotnet or lua process whose line starts with a title
   as the program, and deno's --import as taking a value`, unpacked in a folder outside any

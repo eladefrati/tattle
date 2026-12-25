@@ -493,13 +493,14 @@ Preconditions:
     58 at `45b8658`, 68 (run second) and 44 (run first) at `475eee3`.
 - When an opening is read, simulated 2026-12-21 on the development Mac (Apple silicon, macOS
   26.7.2, debug build, other builds running beside it): a reading made at once against
-  `5733d48`, which read 20 ms after the opening. 20 runs a lifetime a round, the sides in
+  `265f05f`, built before that commit was rebased, which read 20 ms after the opening. 20 runs
+  a lifetime a round, the sides in
   rotating order; counted are the rows not named with a path (`pid <n>`, named without a path,
   or missing).
-  - The first flow of a burst, lifetimes 8 to 26 ms, three rounds: at `5733d48` 60 of 60 at
+  - The first flow of a burst, lifetimes 8 to 26 ms, three rounds: at `265f05f` 60 of 60 at
     each of 8, 12 and 16 ms, 57 at 20 ms, 29 at 23 ms and 5 at 26 ms, its rows there a median
     28 to 33 ms after the event; at once, 0 of 360, its rows there after 7 to 10 ms.
-  - Lifetimes 26 to 42 ms, two rounds: 2 of 240 at `5733d48`, both at 26 ms, and 0 of 240 at
+  - Lifetimes 26 to 42 ms, two rounds: 2 of 240 at `265f05f`, both at 26 ms, and 0 of 240 at
     once. This Mac reads sooner than the test Mac, so the lifetimes that lost owners there lose
     none here; the test Mac's side of this is not run.
   - A flow that opens 5 ms after the burst's first (`TATTLE_SIM_SECOND=5`), three rounds,
