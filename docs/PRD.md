@@ -180,8 +180,8 @@ Resolution order for any item:
    own (ADR-0005).
 3. **LLM**, on click only. The request carries the item and the facts from step 1 that say
    what it is, so the model explains known facts instead of guessing. Some facts stay out. A
-   host's request leaves out the connection's direction, protocol, state and time, and the
-   process that made it, because the answer is shown on every connection to that host. A process's request leaves
+   host's request leaves out the connection's direction, protocol, state and time, why it has
+   no name, and the process that made it, because the answer is shown on every connection to that host. A process's request leaves
    out its working directory and, of a title the process set for itself, all but the
    program, which is also the key its answer is kept under; a startup item's gives only
    the number of its arguments and

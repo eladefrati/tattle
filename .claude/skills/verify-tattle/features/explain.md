@@ -12,7 +12,7 @@ cannot be read keeps no answer. A launch item whose line holds its code, or runs
 installed programs, is known by the line; one whose line does not say where its code is keeps
 none. With nothing to tell that code by, such as unnamed code, the
 answer stays while the detail holds that code and is not kept. A host's prompt says nothing
-of the program that connected. Shipped rules about Apple's programs show only for Apple's own program
+of the program that connected, nor of why the connection has no name. Shipped rules about Apple's programs show only for Apple's own program
 by that name: Apple-signed, where only macOS installs programs, and named for its own file. A
 shipped rule with another publisher's name on it shows only for that publisher's program.
 The provider command runs answering for itself, so it holds none of Tattle's privacy grants
@@ -43,7 +43,9 @@ connectors. The Codex preset keeps no transcript and does not send the home path
   its line names a kept answer, and loses it when the answer is forgotten. A press on any
   button of the answer's row that follows a change of its buttons within the double-click
   interval does nothing, so a double press does what one press does.
-- `ex-host`: a host's prompt carries the host and the connection, not who made it.
+- `ex-host`: a host's prompt carries the host, its address where the key is a name, its reach
+  and where the name came from. It carries nothing of the one connection: not its direction,
+  protocol, state or time, not who made it, and not why it has no name.
 - `ex-publisher`: the shipped `claude` rule shows for Anthropic's program only.
 - `ex-planted`: a row another process wrote into the database's rule table is no rule, unless
   it is a model's answer for the exact item, and the shipped rules do not depend on the
