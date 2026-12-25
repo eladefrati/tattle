@@ -81,6 +81,14 @@ PRD's "no paid account" non-goal is what rules it out, not a technical limit.
      no get-task-allow and no entitlement that re-enables dyld environment variables or
      unsigned libraries.
 
+   The check of the sender's code has 2 seconds, far longer than it needs. macOS reads the
+   sender's executable by its path, where the sender can put a FIFO, whose open waits for a
+   writer that need never come. The broker interrupts a check still running then and refuses
+   its caller whatever the check goes on to find, since macOS can take an interrupted open
+   for a file that is not there and pass. Checks run one at a time: a caller behind one or
+   two interrupted ones is still answered within its own deadline of 5 seconds, and one
+   behind three is not.
+
    The reply, and with it the descriptor, goes to the request's reply port, which belongs
    to the sender. A forked child inherits no XPC connection.
 
