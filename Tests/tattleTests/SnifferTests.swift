@@ -71,20 +71,26 @@ final class SnifferTests: XCTestCase {
     /// rotates, a tunnel is renumbered) the old test would class every outbound packet as
     /// inbound and drop it, so the filter is rebuilt.
     func testTheFilterFollowsTheInterfacesAddresses() {
-        let mac = OSAllocatedUnfairLock(initialState: [UInt8]([0x2a, 0, 0, 0, 0, 1]))
+        let first: [UInt8] = [0x2a, 0, 0, 0, 0, 1], rotated: [UInt8] = [0x2a, 0, 0, 0, 0, 2]
+        let mac = OSAllocatedUnfairLock(initialState: first)
+        let readings = OSAllocatedUnfairLock(initialState: 0)
         let ethernet = FakeCapture(linkType: PacketCapture.linkEthernet)
         let wifi = Sniffer(open: { _ in ethernet },
-                           host: Sniffer.Host(primaryInterface: { "en0" }, hardwareAddress: { _ in mac.withLock { $0 } }, gatewayHardwareAddresses: { _ in [] },
+                           host: Sniffer.Host(primaryInterface: { "en0" }, hardwareAddress: { _ in
+                                                  readings.withLock { $0 += 1 }
+                                                  return mac.withLock { $0 }
+                                              }, gatewayHardwareAddresses: { _ in [] },
                                               addresses: { _ in [] }, interfaceCheckEvery: 0.05),
                            onEvents: { _ in }, onStatus: { _ in })
+        defer { wifi.stop() }
         wifi.start()
-        XCTAssertTrue(eventually { ethernet.installed.count == 1 })
-        mac.withLock { $0 = [0x2a, 0, 0, 0, 0, 2] }
-        XCTAssertTrue(eventually { ethernet.installed.count == 2 }, "rebuilt for the new hardware address")
-        XCTAssertEqual(ethernet.installed.last, CaptureFilter.program(linkType: PacketCapture.linkEthernet, direction: .hardwareAddress([0x2a, 0, 0, 0, 0, 2])))
-        usleep(300_000)  // six more checks of the interface
-        wifi.stop()
-        XCTAssertEqual(ethernet.installed.count, 2, "and not again while nothing changed")
+        XCTAssertTrue(eventually(within: 30) { ethernet.installed.count >= 1 })
+        mac.withLock { $0 = rotated }
+        XCTAssertTrue(eventually(within: 30) { ethernet.installed.count >= 2 }, "rebuilt for the new hardware address")
+        let rebuilt = readings.withLock { $0 }
+        XCTAssertTrue(eventually(within: 30) { readings.withLock { $0 } >= rebuilt + 6 }, "six more checks of the interface")
+        let byHardwareAddress = [first, rotated].map { CaptureFilter.program(linkType: PacketCapture.linkEthernet, direction: .hardwareAddress($0)) }
+        XCTAssertEqual(ethernet.installed, byHardwareAddress, "one for each address, and not again while nothing changed")
 
         let address = OSAllocatedUnfairLock(initialState: IPAddress(bytes: [10, 8, 0, 2]))
         let tunnel = FakeCapture(linkType: PacketCapture.linkNull)
@@ -94,13 +100,15 @@ final class SnifferTests: XCTestCase {
                           onEvents: { _ in }, onStatus: { _ in })
         defer { vpn.stop() }
         vpn.start()
-        XCTAssertTrue(eventually { tunnel.installed.count == 1 })
+        XCTAssertTrue(eventually(within: 30) { tunnel.installed.count >= 1 })
         address.withLock { $0 = IPAddress(bytes: [10, 8, 0, 3]) }
-        XCTAssertTrue(eventually { tunnel.installed.count == 2 }, "rebuilt for the tunnel's new address")
-        XCTAssertEqual(tunnel.installed.last, CaptureFilter.program(linkType: PacketCapture.linkNull, direction: .sourceAddresses([[10, 8, 0, 2], [10, 8, 0, 3]])),
-                       "beside the one it had, which a single reading may lack")
-        XCTAssertTrue(eventually { tunnel.installed.count == 3 }, "and again once a second check lacked the old one")
-        XCTAssertEqual(tunnel.installed.last, CaptureFilter.program(linkType: PacketCapture.linkNull, direction: .sourceAddresses([[10, 8, 0, 3]])))
+        // The second filter stands only until the next check, so what was installed is read
+        // once the third is in.
+        XCTAssertTrue(eventually(within: 30) { tunnel.installed.count >= 3 }, "rebuilt for the tunnel's new address, and again once a second check lacked the old one")
+        let bySourceAddresses = [[[10, 8, 0, 2]], [[10, 8, 0, 2], [10, 8, 0, 3]], [[10, 8, 0, 3]]].map {
+            CaptureFilter.program(linkType: PacketCapture.linkNull, direction: .sourceAddresses($0))
+        }
+        XCTAssertEqual(tunnel.installed, bySourceAddresses, "the new address beside the one it had, which a single reading may lack, then the new one alone")
     }
 
     /// A program the kernel refuses leaves the capture with the filter it had: at an open
