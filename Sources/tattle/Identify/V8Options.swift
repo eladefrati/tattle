@@ -6,6 +6,13 @@
 /// option starts with one dash or two; an underscore in a name is a dash; "no-" or "no"
 /// before a switch turns it off; and a value is in the option's own word, after "=", since
 /// node hands V8 one word at a time. Node refuses an option that neither it nor V8 has.
+///
+/// To make the list for another V8, run this on a Mac with its node, put what it prints in
+/// `names` and what `node -p process.versions.v8` prints, up to any "-", in `version`, and
+/// correct the versions above:
+///
+///     node --v8-options | awk '$1 ~ /^--/ { name = substr($1, 3) }
+///         $1 == "type:" { print name ($2 ~ /bool$/ ? "" : "=") }' | LC_ALL=C sort -u | fmt -w 112
 enum V8Options {
     /// The V8 the list is from.
     static let version = "14.6.202.34"

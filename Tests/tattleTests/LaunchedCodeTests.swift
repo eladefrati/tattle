@@ -257,7 +257,7 @@ final class LaunchedCodeTests: XCTestCase {
             return text
         }
         let version = try output(["-p", "process.versions.v8"])
-        try XCTSkipUnless(version.hasPrefix(V8Options.version), "the node here has V8 \(version.prefix(20)), the table \(V8Options.version)")
+        try XCTSkipUnless(version.hasPrefix(V8Options.version), "the node here has V8 \(version.prefix(20)), the table \(V8Options.version): the comment on V8Options says how to make the table again")
         let listed = try output(["--v8-options"]).split(separator: "\n").drop { $0 != "Options:" }.dropFirst()
             .filter { $0.hasPrefix("  --") }.map { String($0.dropFirst(2).prefix { $0 != " " }) }
         XCTAssertGreaterThan(listed.count, 500)
