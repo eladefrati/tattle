@@ -1169,8 +1169,8 @@ enum LaunchedCode: Equatable, Sendable {
         "php": .interpreter(Interpreter(
             options: Options("ac:nd:ef:hilmr:B:R:F:E:HS:t:svwz:qC", words: "--ini --rf: --rc: --re: --rz: --ri: --help --version"),
             decides: ["-r": .code, "-R": .code, "-B": .code, "-E": .code, "-S": .named, "-f": .file, "-F": .file], writesItsTitle: true)),
-        // Options from `node --help` (26), where a boolean has a `--no-` form too, with the
-        // options of V8 (`V8Options`), and the ones with a value that earlier releases had.
+        // Options from `node --help` (26), where a boolean has a `--no-` form too, and the ones
+        // earlier releases had. Those that are V8's as well are in its list (`V8Options`) alone.
         // Node reads an underscore in any option's name as a dash. Its manual page has the path
         // of `--config-file` only after "=". Under its older name, `--experimental-config-file`,
         // some releases take it in the next word too (24.11, 26.0) and later ones do not, and
@@ -1178,14 +1178,14 @@ enum LaunchedCode: Equatable, Sendable {
         "node": .interpreter(Interpreter(
             options: Options(
                 words: """
-                --abort-on-uncaught-exception --addons --allow-addons --allow-child-process --allow-ffi --allow-fs-read:
+                --addons --allow-addons --allow-child-process --allow-ffi --allow-fs-read:
                 --allow-fs-vfs --allow-fs-write: --allow-inspector --allow-net --allow-openssl-store --allow-wasi
                 --allow-worker --async-context-frame --bench --bench-isolation: --bench-name-pattern: --bench-reporter:
                 --bench-reporter-destination: --bench-samples: --bench-warmup: --build-sea: --build-snapshot
                 --build-snapshot-config: --check --completion-bash --conditions: --config-file:: --cpu-prof
                 --cpu-prof-dir: --cpu-prof-interval: --cpu-prof-name: --debug-port: --deprecation --diagnostic-dir:
                 --disable-proto: --disable-sigusr1 --disable-warning: --disable-wasm-trap-handler
-                --disallow-code-generation-from-strings --dns-result-order: --enable-etw-stack-walking --enable-fips
+                --dns-result-order: --enable-fips
                 --enable-fips-indicator-events --enable-network-family-autoselection --enable-source-maps --entry-url
                 --env-file: --env-file-if-exists: --eval: --experimental-addon-modules --experimental-bench
                 --experimental-default-config-file --experimental-detect-module
@@ -1197,17 +1197,17 @@ enum LaunchedCode: Equatable, Sendable {
                 --experimental-stream-iter --experimental-strip-types --experimental-test-coverage
                 --experimental-test-isolation: --experimental-test-module-mocks --experimental-test-tag-filter:
                 --experimental-vfs --experimental-vm-modules --experimental-web-worker --experimental-websocket
-                --experimental-webstorage --experimental-worker-inspection --expose-gc --extra-info-on-fatal-exception
+                --experimental-webstorage --experimental-worker-inspection --extra-info-on-fatal-exception
                 --force-async-hooks-checks --force-context-aware --force-fips::
                 --force-node-api-uncaught-exceptions-policy --frozen-intrinsics --global-search-paths --heap-prof
                 --heap-prof-dir: --heap-prof-interval: --heap-prof-name: --heapsnapshot-near-heap-limit:
-                --heapsnapshot-signal: --help --icu-data-dir: --import: --input-type: --insecure-http-parser --inspect::
+                --heapsnapshot-signal: --icu-data-dir: --import: --input-type: --insecure-http-parser --inspect::
                 --inspect-brk:: --inspect-port: --inspect-publish-uid: --inspect-wait:: --interactive
-                --interpreted-frames-native-stack --jitless --loader: --localstorage-file: --max-http-header-size:
+                --loader: --localstorage-file: --max-http-header-size:
                 --max-old-space-size-percentage: --network-family-autoselection
                 --network-family-autoselection-attempt-timeout: --node-memory-debug --node-snapshot --openssl-config:
                 --openssl-legacy-provider --openssl-shared-config --pending-deprecation --permission --permission-audit
-                --preserve-symlinks --preserve-symlinks-main --print: --process-timeout: --prof --prof-process
+                --preserve-symlinks --preserve-symlinks-main --print: --process-timeout: --prof-process
                 --redirect-warnings: --report-compact --report-dir: --report-directory: --report-exclude-env
                 --report-exclude-network --report-filename: --report-on-fatalerror --report-on-process-timeout
                 --report-on-signal --report-signal: --report-uncaught-exception --require: --require-module --run:
@@ -1225,8 +1225,7 @@ enum LaunchedCode: Equatable, Sendable {
                 --use-largepages: --use-openssl-ca --use-system-ca --v8-options --v8-pool-size: --version --vfs-load:
                 --warnings --watch --watch-kill-signal: --watch-path: --watch-preserve-output --webstorage
                 --worker-snapshot --zero-fill-buffers -C: -c -e: -h -i -p: -pe: -r: -v --no-*
-                --max-old-space-size:: --max-semi-space-size:: --stack-size:: --stack-trace-limit:: --perf-basic-prof
-                --perf-basic-prof-only-functions --perf-prof --perf-prof-unwinding-info --harmony*
+                --harmony*
                 --experimental-default-type:
                 --experimental-policy: --policy-integrity: --experimental-permission --experimental-modules
                 --experimental-json-modules --experimental-wasm-modules --experimental-fetch --experimental-global-webcrypto
