@@ -62,8 +62,8 @@ there is no name. History keeps the outcome: `name` and `nameSource` (`sni`, `qu
 - `net-history`: the same outcome in the `connection` table, written even when the
   connection closed before the outcome arrived. What the panel shows is held for up to 30 seconds
   before it is written, and written at once on a normal quit and when the Mac goes to sleep; when
-  the open connections were last seen, every five minutes. Unit-tested (`HistoryHoldTests`); not
-  yet seen in the app. The database is written ahead, with
+  the open connections were last seen, every five minutes. The hold and the write on `Quit`
+  seen in the app; the write as the Mac goes to sleep unit-tested only (`HistoryHoldTests`). The database is written ahead, with
   `tattle.sqlite-wal` and `tattle.sqlite-shm` beside it, and an outcome finds its row by the
   whole flow, through the `connection_flow` index.
 - `net-history-notice`: a line above the list, which does not scroll with it, while the
@@ -73,8 +73,9 @@ there is no name. History keeps the outcome: `name` and `nameSource` (`sni`, `qu
   tried again at once, and the oldest go if it fails. A damaged page costs only the changes that need
   it. When only the launch could not read the history: `Connection history could
   not be read when Tattle started, so addresses reached before then show as first contacts:
-  <reason>`, until Tattle quits. Unit-tested in the tab's view (`HistoryNoticeTests`); not yet
-  seen in the app.
+  <reason>`, until Tattle quits. The first line seen in the app with the database held by
+  another process; the second, a full disk, a damaged page and more than 4,096 changes
+  unit-tested only (`HistoryNoticeTests`, `HistoryHoldTests`).
 - `net-names-off`: without packet access, the summary says `Destinations are addresses:
   names need packet access, which Tattle does not have yet`.
 
@@ -693,3 +694,28 @@ Preconditions:
     wakeup count with no network, which need the Mac's network changed; a program that
     renames a file over its own path, connects and exits, which needs a program of the
     run's own.
+- The held history and the line above the list proven 2026-12-24 and 2026-12-25 on the development Mac with the
+  broker, dev copy at the commit titled `perf(network): hold history changes for up to 30 seconds and write them together, on quit and sleep too, keep them for the next write when the database fails, and refresh last-seen every five minutes`, run `2026-12-24T233240`.
+  - The database held for 45 s: `BEGIN IMMEDIATE` in a `sqlite3` fed by `{ echo ...; sleep 45;
+    echo 'ROLLBACK;'; }`, with `connect named` and `connect garbage` opened meanwhile. Within
+    12 s the log had `writing 33 connection history changes failed: SQLite error 5: database is
+    locked`, and the panel `Connection history is not being saved: another program is using
+    the database`, above `First contact`, on one line of the 480-point panel
+    (`history-notice-top`). Scrolled to the list's end, the line stood where it was
+    (`history-notice-scrolled`). It was gone 9 s after the lock was let go
+    (`history-notice-gone`), and the database had the 16 rows first seen in those 45 s, the named
+    one as `example.com | http`. A second hold gave the panel before, with no line, and with it
+    (`history-before-2`, `history-notice-2`). How the line wraps was not seen: this reason fits
+    on one line, and the longer ones need a full or a damaged disk or a launch that cannot read the
+    history.
+  - `Quit` in the panel: just before it the database held no row for a `connect named` opened
+    2 s earlier, and no end for one that had closed. After it the first had its row, with name,
+    direction and last-seen, and the second its end (`look-notes.txt`, `quit-look.txt`).
+  - Beside the installed build of an earlier commit, over the same 20 minutes: both recorded 323
+    connections and 332 ends, the 323 the same in name, name source, direction and process
+    (`rows-compared.txt`). `ri_logical_writes` of `proc_pid_rusage` rose by 5.2 MB in the dev copy
+    and 19.9 MB in the installed one, 4.3 and 16.6 KB/s (`disk-writes.txt`), the panel closed in
+    the dev copy. Two things to know of the figures: that is some 23,000 connections a day, a
+    quiet hour, and the installed copy's database was 246 MB against the dev copy's 5 MB.
+  - Not run: a sleep, a full disk, a damaged database and a history that cannot be read at launch.
+    All 323 were `outbound`; `inbound` was seen on 66 connections on this network, earlier in the run.

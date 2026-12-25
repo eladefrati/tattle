@@ -20,7 +20,8 @@ an explanation, and controls.
   January, day 1, Mondays, 03:00`; with no minute `hour 3`, with no hour `minute 15`, with
   neither no time. `Why it is probably here` opens `It is set for January, 03:00.`, or `It
   runs at login, and is set for January, 03:00.` beside another trigger. Any other entry says
-  when it starts (`daily at 10:30`, `yearly on January 1 at 03:00`). Unit-tested only
+  when it starts (`daily at 10:30`, `yearly on January 1 at 03:00`). With a month and no day,
+  and with a day and a weekday, seen in the app; the rest unit-tested only
   (`testACalendarEntryLaunchdDoesNotFollowIsListedAsSet`,
   `testWhyHereClaimsNoStartForAListedSchedule`).
 - `st-detail`: under the name, `Signed by <signer>`, with `· Team <id>` when the signature
@@ -49,7 +50,9 @@ an explanation, and controls.
   running.` With `StandardIO` alone it reads `ssh sessions only` (`in ssh sessions`), and with
   both `login window and ssh only` (`at the login window and in ssh sessions`). An agent its app
   registered reads the same in place of `on` (`at the login window, by its app`), and `off`
-  when it is turned off. One launchd has loaded says `at login`. Unit-tested only
+  when it is turned off. One launchd has loaded says `at login`. The three limits seen in the
+  app on plists in `~/Library/LaunchAgents`; an agent its app registered, one turned off and
+  one launchd has loaded unit-tested only
   (`testAnAgentLimitedToSessionsTattleCannotSeeSaysSo`,
   `testARegisteredAgentLimitedToSessionsTattleCannotSeeSaysSo`,
   `testAnAgentLimitedToOtherSessionsSaysWhereItRuns`).
@@ -82,14 +85,15 @@ an explanation, and controls.
   first, then an item an app registered under it, and of two deleted plists' records the one
   launchd names, or else the first. A job from a plist that has no row, as when the deleted
   plist was a link, shows in the record's. It runs
-  `at login` (a daemon `at boot`), with no `by its app` (unit-tested only,
-  `testTheRecordOfADeletedPlistReadsAsItsRunningJob`,
+  `at login` (a daemon `at boot`), with no `by its app`. A running job's row, of a deleted
+  plist and of a deleted link to one, seen in the app; the rest unit-tested only
+  (`testTheRecordOfADeletedPlistReadsAsItsRunningJob`,
   `testTheRecordOfADeletedPlistReadsAsItsIdleJob`,
   `testOneRowAtMostShowsTheJobOfALabelDeletedPlistsHad`,
   `testADeletedPlistsRecordGoesOnlyWhenTheJobsPlistHasARow`,
   `testTheJobOfADeletedPlistThatWasReachedThroughALinkHasARow`).
 - `st-refresh`: a refresh asked for while a reading runs, as `Load`, `Unload` and `Remove` do
-  when they end, gets one more reading after it (unit-tested only,
+  when they end, gets one more reading after it (seen in the app for `Load` and `Unload`, and
   `testARefreshAskedForDuringAReadingReadsAgainAfterIt`).
 
 ## How to get to it (user POV)
@@ -437,3 +441,35 @@ Preconditions:
     <dir>/loadme.pl` with `RunAtLoad`. `Load` on its page gave `State running, pid N` and
     `Unload`, with launchd's job from that plist; `Unload` gave `not loaded` and `Load`,
     with no such service left; `Refresh` was pressed after (`r2-load-*`).
+- The review fixes proven 2026-12-24 on the development Mac with Full Disk Access, dev copy at
+  the commit titled `perf(network): hold history changes for up to 30 seconds and write them together, on quit and sleep too, keep them for the next write when the database fails, and refresh last-seen every five minutes`, run `2026-12-24T233240`, with agents of the run's own, each running a
+  script that sleeps.
+  - A month and no day: `set for January, 03:00` in the row and `When`, `It is set for January,
+    03:00.` under `Why it is probably here` (`startup-month`); with `RunAtLoad` beside it `at
+    login, set for January, 03:00` and `It runs at login, and is set for January, 03:00.`
+    (`startup-month-login`). A day and a weekday: `set for day 1, Mondays, 03:00`
+    (`startup-day-weekday`).
+  - `LimitLoadToSessionType` `LoginWindow`, `StandardIO` and both: `login window only`, `ssh
+    sessions only` and `login window and ssh only`, with where each loads in the row, `When`,
+    `Reason` and `Why it is probably here`, and no `Load` (`startup-loginwindow`,
+    `startup-stdio`, `startup-both`).
+  - `Load` and `Unload` pressed on the agent's page as the panel opened on it, which reads the
+    list: four of each. Every time the page ended as launchd had the job, `running, pid N` with
+    `Unload` or `not loaded` with `Load`. The copy's `launchctl` runs, timed for six of the
+    eight, show two readings one after the other, the second 45 to 71 ms after the action
+    ended (`look-notes.txt`, `load-children.txt`).
+  - Two running agents, one from a plist and one from a link in `LaunchAgents`, and both files
+    taken away: each kept one row, under `Allowed in the background`, `at login · running, pid
+    N`, with no `Load` or `Unload` on its page, in two readings over the next 17 s
+    (`deleted-after-1-rows.txt`, `deleted-page-*`). Three minutes after, with both jobs still
+    running, neither had a row (`deleted-after-3-rows.txt`): once macOS drops its record,
+    nothing in this tab shows the job. That the record was gone is inferred, not read.
+  - `/usr/sbin/taskpolicy -b`, `/usr/bin/stdbuf -oL` and `/bin/launchctl asuser <uid>` before a
+    script: `unsigned`, the script's own state, with no `Runs Apple's`; `/bin/sh - <script>`:
+    `script, not signed`. `Runs` holds the script's path. The row and the page are still
+    titled `taskpolicy`, `stdbuf`, `launchctl` and `sh`: that name is macOS's record's
+    (`st-row`), and before macOS had one it was the label (`startup-installed-rows.txt`,
+    `startup-named-rows.txt`). In Processes the same jobs are named for their scripts.
+  - Not seen: an app under `Open at login` whose launchd label ends in a UUID. The one app that
+    had such a label was not a login item; the open ones that were had labels of two numbers.
+    It rests on the unit tests.

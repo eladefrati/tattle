@@ -536,3 +536,14 @@ Preconditions:
   - Not run: `Quit` during `Explain`, an `Explain` answered while the panel is closed,
     the `v3-codex-preset-flags` migration on a saved command, the presets as Settings shows
     them, and a request to a real provider.
+- A path that leaves an account or a disk by `..`, and a Codex that does not know a switch,
+  proven 2026-12-24 on the development Mac, dev copy at the commit titled `perf(network): hold history changes for up to 30 seconds and write them together, on quit and sleep too, keep them for the next write when the database fails, and refresh last-seen every five minutes`, run
+  `2026-12-24T233240`, with a provider of the run's own that passes to the fake one or fails as Codex does.
+  - A plist, not loaded, running `/Users/<login>/../someone/x` and watching `/Volumes/Spare
+    Disk/../Client NAS`: the panel showed both as written; the recorded prompt's `Runs` read
+    `<home>/<folders>/x` and `When` `when /Volumes/<volume>/<folders>/<volume> changes`, and
+    neither the login's path, `someone`, `Spare Disk` nor `Client NAS` was in it
+    (`prompt-0.txt`, `explain-dotdot-after`). The program is not there, so the answer had `Ask
+    again` alone and was not stored.
+  - The Codex error: in red under `No explanation yet.`, whole, on three lines, with `Explain`
+    beside it to try again; nothing stored (`explain-codex-after`).

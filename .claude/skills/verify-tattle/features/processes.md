@@ -313,3 +313,16 @@ Preconditions:
     different points of the three-second cycle: the process was gone 0.13 s after the first
     press and the page read `No longer running` 0.6 to 0.9 s after each; after `Back` the
     first time, the row was not in the list. None of the five is known to have fallen within a reading.
+- Code from a lone dash's script, a descriptor and standard input proven 2026-12-24 on the
+  development Mac, dev copy at the commit titled `perf(network): hold history changes for up to 30 seconds and write them together, on quit and sleep too, keep them for the next write when the database fails, and refresh last-seen every five minutes`, run `2026-12-24T233240`, each started by a
+  launch agent loaded from a plist outside the folders and booted out after
+  (`processes-list-rows.txt`).
+  - `/usr/bin/zless <file>`, which the kernel starts as `/bin/sh - /usr/bin/zless <file>`, with
+    a `PAGER` that sleeps, since without a terminal it would end at once: `zless, 2 processes ·
+    bash script`, `Signed by script, not signed`.
+  - `bash <(echo 'sleep 120')`, which runs as `bash /dev/fd/63`: `bash, 2 processes · bash,
+    unnamed code`, `Signed by unnamed code`.
+  - `make -f -` with a makefile on its standard input: `make, 2 processes · gnumake, unnamed
+    code`, `Signed by unnamed code`, not a member of `Xcode`, whose `make` it is.
+  - Scripts started through `taskpolicy -b`, `stdbuf -oL`, `launchctl asuser <uid>` and `/bin/sh
+    -`: each `<script>, 2 processes · bash script`.

@@ -49,8 +49,9 @@ to get to it (user POV)`, `Driving it with tattle-verify` (starting with
   2026-11-10; an Apple-signed file outside macOS 2026-11-15; a name as the program's word
   and a DNS reply matched to its query 2026-11-19; the second migration, a request split in
   its Host line, a process that keeps its executable and scripts that set their title
-  2026-12-23; a First contact row named from DNS and a title set before the first
-  connection 2026-12-24.
+  2026-12-23; a First contact row named from DNS, a title set before the first
+  connection and the line above the list while the history is not saved 2026-12-24; the history
+  held and written on `Quit` 2026-12-25.
 - [Packet access](./packet-access.md): installing and removing the broker that gives the
   sniffer packets; the password step is the user's. Remove and Install proven 2026-10-25 on
   both copies, Remove from Startup and the refused callers on the release build; a
@@ -69,7 +70,9 @@ to get to it (user POV)`, `Driving it with tattle-verify` (starting with
   sudo and a changed root, a login-window agent, a label held from outside the folders, a
   deleted plist, a login item its app has not turned on and `Refresh` 2026-12-23; a changed root that
   leads back to the root folder, sudo and caffeinate options that run nothing the line names,
-  a registered agent loaded and idle, and `Load` and `Unload` 2026-12-24.
+  a registered agent loaded and idle, `Load` and `Unload`, also while the list is read, a schedule
+  listed as set, agents limited to other sessions, a deleted plist whose job runs, and
+  the signer, not the title, of a script behind taskpolicy, stdbuf or `launchctl asuser` 2026-12-24.
 - [Processes](./processes.md): running apps and programs with their helpers, memory and
   CPU, and Quit. Proven 2026-10-25; the macOS row, a script started by launchd, standard
   input under launchd, Python (with the Command Line Tools, with Xcode, and a Tk window),
@@ -80,7 +83,8 @@ to get to it (user POV)`, `Driving it with tattle-verify` (starting with
   running program, Safari from its cryptex, a file put in a copy of one of Apple's apps and
   an app's files changed while it runs 2026-11-15; Force Quit, a long title, an ad hoc file
   moved over a running program and a universal file whose slices differ 2026-12-23; jsc,
-  vim, an option of node and titled scripts 2026-12-24.
+  vim, an option of node, titled scripts, zless, a script from a descriptor and make reading
+  standard input 2026-12-24.
 - [Ports](./ports.md): what is listening, read by the code it runs. A script listening, its
   answer kept, and another account's listener proven 2026-11-08; a script deno runs and
   Quit on a listener 2026-12-23; Quit on a perl listener 2026-12-24.
@@ -92,8 +96,8 @@ to get to it (user POV)`, `Driving it with tattle-verify` (starting with
   command that leaves its process group, 2026-11-15; Explain left and reopened, Confirm
   during Ask again, Quit during Explain, the provider picker, Settings' last prompt, an
   unkept answer's provenance on two lines and the Claude Code preset's request 2026-12-23;
-  a nameless connection's prompt, a path that leaves an account by ".." and 16,000 watched
-  paths 2026-12-24.
+  a nameless connection's prompt, a path that leaves an account or a disk by "..", 16,000 watched
+  paths and a Codex that does not know a switch 2026-12-24.
 - [Panel open and closed](./panel.md): closing the panel keeps its views and stops their
   work, and what reopening shows. Proven 2026-11-09 and 2026-12-23; the panel on the system's
   glass seen 2026-11-16 and 2026-11-22; the look since `v2026.12.1` over a white window, its
