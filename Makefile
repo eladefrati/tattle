@@ -22,7 +22,7 @@ SOURCE_COMMIT  = $(shell sh scripts/source-commit.sh)
 override RELEASE_VERSION = $(shell plutil -extract CFBundleShortVersionString raw Resources/Info.plist 2>/dev/null)
 BINDIR       := $(if $(ARCHS),.build/universal/$(CONFIG),.build/$(CONFIG))
 BIN           := $(BINDIR)/$(APP)
-# What make app bundles: the release app unless dev-app overrides all three.
+# What make app bundles: the release app unless dev-app overrides these and CONFIG.
 APPDIR        := $(BUILD)/Tattle.app
 BUNDLE_ID     := $(APP_ID)
 BUNDLE_NAME   := Tattle
@@ -155,8 +155,11 @@ endif
 	done
 	@codesign -dv $(APPDIR) 2>&1 | grep -E '^(Authority|TeamIdentifier)' || true
 
+# The dev app is a debug build, which compiles faster; a CONFIG given on the command line or
+# in the environment still wins.
 dev-app:
-	$(MAKE) app APPDIR=$(DEVDIR) BUNDLE_ID=$(DEV_ID) BUNDLE_NAME="Tattle Dev"
+	$(MAKE) app APPDIR=$(DEVDIR) BUNDLE_ID=$(DEV_ID) BUNDLE_NAME="Tattle Dev" \
+	  CONFIG=$(if $(filter file,$(origin CONFIG)),debug,$(CONFIG))
 
 # What a release ships: the app for Apple silicon and Intel, signed ad hoc, under the version
 # in Resources/Info.plist, zipped with ditto so the bundle and its signature survive, and the

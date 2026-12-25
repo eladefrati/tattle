@@ -21,6 +21,9 @@ it:
 
 Use the dev copy otherwise: it runs beside the release build without stopping it.
 
+The dev copy is a debug build. Take speed, CPU, memory and disk figures from an optimised
+one: `CONFIG=release $V launch`, or `launch --release`.
+
 ## Where it runs
 
 Which machine a run goes on is set in the session's memory, outside this repo.
