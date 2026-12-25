@@ -82,12 +82,10 @@ final class BlockingFileTests: XCTestCase {
     /// What a running program can do to its own path.
     func testAFIFORenamedOverARunningProgramReadsAsNoCode() throws {
         let tool = folder.appending(path: "tool")
-        try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: tool.path)
-        let process = Process()
-        process.executableURL = tool
-        process.arguments = ["600"]
+        let process = try copyOfApplesProgram(at: tool)
         try process.run()
         defer { if process.isRunning { kill(process.processIdentifier, SIGKILL) } }
+        try LaunchScans.finish()
         let pid = process.processIdentifier
         let path = try XCTUnwrap(ProcessTable.pidPath(pid))
         XCTAssertEqual(SignatureCache().signature(of: pid, at: path)?.signer, .apple)
@@ -103,12 +101,10 @@ final class BlockingFileTests: XCTestCase {
     /// against the file: the check is of a file that is no longer the one read, and is not made.
     func testAFIFORenamedOverARunningProgramBeforeItsCheckIsNotOpened() throws {
         let tool = folder.appending(path: "tool")
-        try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: tool.path)
-        let process = Process()
-        process.executableURL = tool
-        process.arguments = ["600"]
+        let process = try copyOfApplesProgram(at: tool)
         try process.run()
         defer { if process.isRunning { kill(process.processIdentifier, SIGKILL) } }
+        try LaunchScans.finish()
         let pid = process.processIdentifier
         let path = try XCTUnwrap(ProcessTable.pidPath(pid))
         let fifo = try makeFIFO(at: folder.appending(path: "staged"))
@@ -171,6 +167,25 @@ final class BlockingFileTests: XCTestCase {
     }
 
     // MARK: -
+
+    /// A process to start from a copy at `tool` of a program Apple signed, which runs until its
+    /// input ends. The program is one of the developer tools, since macOS may refuse to run a
+    /// copy of a program of its own.
+    private func copyOfApplesProgram(at tool: URL) throws -> Process {
+        let find = Process(), found = Pipe()
+        find.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        find.arguments = ["--find", "strings"]
+        find.standardOutput = found
+        try find.run()
+        let path = String(decoding: found.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        if waitForExit(find) { XCTAssertEqual(find.terminationStatus, 0, "xcrun --find strings") }
+        try FileManager.default.copyItem(atPath: path.trimmingCharacters(in: .whitespacesAndNewlines), toPath: tool.path)
+        let process = Process()
+        process.executableURL = tool
+        process.standardInput = Pipe()
+        process.standardOutput = FileHandle.nullDevice
+        return process
+    }
 
     private func read(at path: String, waitingOn fifo: String, file: StaticString = #filePath, line: UInt = #line) -> CodeSignature? {
         returned(waitingOn: [fifo], file: file, line: line) { SignatureCache().signature(at: path) }
