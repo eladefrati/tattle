@@ -30,6 +30,27 @@ final class PacketAccessViewTests: XCTestCase {
         XCTAssertTrue(text.contains("Tattle itself reads only the first packets of each connection and the DNS lookups and replies."), text)
     }
 
+    /// The broker answers alike for a copy it will never accept and for a check of the copy that
+    /// took too long, so the text claims neither, and says to install again only if it stays.
+    /// Where something is known to be wrong with the installed broker, the explanation under the
+    /// status says what to do, and the status does not say otherwise. Any other error is said: a
+    /// Mac that is only offline has nothing to install.
+    func testARefusalSaysTattleIsTryingAgain() {
+        let refused = Sniffer.Status.unavailable(.broker(.refused))
+        for installation: CaptureBroker.Installation in [.current, .absent] {
+            XCTAssertNil(View.explanation(installation, capturing: false))
+            XCTAssertEqual(View.statusText(refused, installation),
+                           "Not capturing: the packet-access broker did not accept this copy of Tattle. "
+                               + "Tattle is trying again; remove packet access and install it again only if this stays.")
+        }
+        for staleness: CaptureBroker.Staleness in [.incomplete, .notLoaded, .otherUser(502), .otherBuild] {
+            XCTAssertNotNil(View.explanation(.stale(staleness), capturing: false))
+            XCTAssertEqual(View.statusText(refused, .stale(staleness)), "Not capturing.")
+            XCTAssertEqual(View.statusText(.unavailable(.noInterface), .stale(staleness)), "Not capturing: no network interface carries the default route.")
+        }
+        XCTAssertEqual(View.statusText(.stopped, .current), "Not capturing.")
+    }
+
     func testExplanationAndButtonForEachState() {
         XCTAssertNil(View.explanation(.absent, capturing: false))
         XCTAssertNil(View.explanation(.current, capturing: true))

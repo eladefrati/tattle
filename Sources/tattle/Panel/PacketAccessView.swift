@@ -19,7 +19,7 @@ struct PacketAccessView: View {
                             .fill(capturing ? PanelColor.ok : broker.installation == .absent ? PanelColor.track : PanelColor.newDot)
                             .frame(width: 8, height: 8)
                             .accessibilityHidden(true)
-                        Text(statusText(state.captureStatus)).fixedSize(horizontal: false, vertical: true)
+                        Text(Self.statusText(state.captureStatus, broker.installation)).fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 0)
                         if state.accessBusy { ProgressView().controlSize(.small) }
                         if broker.installation != .absent {
@@ -92,14 +92,6 @@ struct PacketAccessView: View {
         }
     }
 
-    private func statusText(_ status: Sniffer.Status) -> String {
-        switch status {
-        case .capturing(let interface): "Capturing on \(interface)\(CaptureBroker.isReachable ? " through the broker" : "")."
-        case .unavailable(let error): "Not capturing: \(error.text)."
-        case .stopped: "Not capturing."
-        }
-    }
-
     /// Back to the tab when it worked; the tab's summary says what changed.
     private func run(_ action: @escaping () async -> Bool) {
         Task {
@@ -110,6 +102,17 @@ struct PacketAccessView: View {
     }
 
     // MARK: Words for each state
+
+    /// Whether packets are being read, and why not. A refusal's own words are left out where
+    /// `explanation` says what is wrong with the installed broker: what they advise can contradict it.
+    static func statusText(_ status: Sniffer.Status, _ installation: CaptureBroker.Installation) -> String {
+        switch status {
+        case .capturing(let interface): "Capturing on \(interface)\(CaptureBroker.isReachable ? " through the broker" : "")."
+        case .unavailable(.broker(.refused)) where explanation(installation, capturing: false) != nil: "Not capturing."
+        case .unavailable(let error): "Not capturing: \(error.text)."
+        case .stopped: "Not capturing."
+        }
+    }
 
     /// The Network list's way here, at the bottom of the panel: that names are being read, or
     /// what to do when they are not.

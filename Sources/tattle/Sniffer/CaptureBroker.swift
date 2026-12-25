@@ -21,7 +21,8 @@ enum CaptureBroker {
     }
 
     enum RequestError: Error, Equatable {
-        /// The broker did not accept this app: a rebuilt ad-hoc app, or someone else's.
+        /// The broker did not accept this app: a rebuilt ad-hoc app, or someone else's. It
+        /// answers the same when its check of the app took too long, which the next try may pass.
         case refused
         case badRequest
         case openFailed(errno: Int32)
@@ -33,7 +34,7 @@ enum CaptureBroker {
 
         var text: String {
             switch self {
-            case .refused: "the packet-access broker does not recognise this build of Tattle; remove and install it again"
+            case .refused: "the packet-access broker did not accept this copy of Tattle. Tattle is trying again; remove packet access and install it again only if this stays"
             case .badRequest: "the packet-access broker rejected the request"
             case .openFailed(let code): "the packet-access broker could not open a capture device: \(String(cString: strerror(code)))"
             case .transport(let code): "the packet-access broker did not answer: \(String(cString: strerror(code)))"

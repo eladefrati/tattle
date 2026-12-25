@@ -15,6 +15,13 @@ the same view or from the Startup tab. Design: `docs/adr/0003-bpf-descriptor-bro
 - `pa-view`: the view shows the explanation, `Capturing on en0 through the broker.` or
   `Not capturing: ...`, the plist that will be or is installed, and `Installed now:` with
   the installed one when they differ.
+- `pa-refused`: while the broker refuses the copy, the view reads `Not capturing: the
+  packet-access broker did not accept this copy of Tattle. Tattle is trying again; remove packet
+  access and install it again only if this stays.` The broker refuses alike a build it does not
+  recognise and one whose check took over 2 seconds; Tattle asks again after 30 seconds, or
+  sooner when the default route changes. Where the line under it says what is wrong with the
+  installed broker, a refusal reads `Not capturing.` alone; any other error is said. The words are
+  unit-tested (`testARefusalSaysTattleIsTryingAgain`); not yet read in the app.
 - `pa-install`: `Install`, `Install again` or `Install for this account` runs the dialog;
   on success the view closes and the tab shows names.
 - `pa-remove`: `Remove` runs the dialog; the link becomes `Allow packet access` and the
