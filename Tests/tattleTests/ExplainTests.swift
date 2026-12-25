@@ -430,30 +430,40 @@ final class RedactorTests: XCTestCase {
 
     /// Whoever writes a plist picks which folders its paths are in too. Whether a last part
     /// inside a folder called Volumes is a disk's name is read from the path's end, not by a
-    /// pass over the path for each kind of name. The time is the thread's own on a processor,
-    /// the best of three, as in `assertTimeGrowsInProportion`.
+    /// pass over the path for each kind of name. On a disk in the home it takes the same work
+    /// as after a mark, so those two are also held to the time of that, which they stay near on
+    /// any machine; with a pass over the path they take nearly twice as long. The time is the
+    /// thread's own on a processor, as in `assertTimeGrowsInProportion`. The places are run in
+    /// turn, in short rounds, and the best of each is kept: what slows the machine for a while
+    /// falls on all of them, and one round it leaves alone is enough.
     func testCuttingPathsInVolumesFoldersTakesAboutAsLongAsOthers() {
-        func seconds(_ path: (Int) -> String) -> Double {
-            let paths = (0..<2_000).map(path)
-            return (0..<3).map { _ in
-                let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-                for path in paths { _ = redactor.cut(path: path) }
-                return Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e9
-            }.min()!
-        }
-        let ordinary = seconds { "/Users/username/Clients/Acme \($0)/inbox/item \($0)" }
-        let inVolumes: [(String, (Int) -> String)] = [
+        let ordinary = "ordinary folders", mark = "after a mark"
+        let places: [(name: String, path: (Int) -> String)] = [
+            (ordinary, { "/Users/username/Clients/Acme \($0)/inbox/item \($0)" }),
             ("in the home", { "/Users/username/Volumes/item \($0)" }),
             ("further in", { "/Users/username/Clients/Acme \($0)/Volumes/item \($0)" }),
-            ("after a mark", { "/Users/username/Clients/Acme (\($0))/Volumes/item \($0)" }),
+            (mark, { "/Users/username/Clients/Acme (\($0))/Volumes/item \($0)" }),
             ("after a repeated slash", { "/Users/username/Clients/Acme \($0)//Volumes/item \($0)" }),
             ("on a disk", { "/Volumes/Acme \($0)/Volumes/item \($0)" }),
             ("an item on a disk in the home", { "/Users/username/Volumes/Acme \($0)/Volumes/item \($0)" }),
             ("an account on a disk in the home", { "/Users/username/Volumes/Acme \($0)/Users/item \($0)" }),
         ]
-        for (place, path) in inVolumes {
-            let time = seconds(path)
-            XCTAssertLessThan(time, ordinary * (place.hasSuffix("on a disk in the home") ? 2.5 : 3.5), "\(place): \(time / ordinary) times the \(ordinary) s of ordinary folders")
+        let inputs = places.map { place in (name: place.name, paths: (0..<200).map(place.path)) }
+        var best: [String: Double] = [:]
+        for _ in 0..<20 {
+            for (name, paths) in inputs {
+                let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                for path in paths { _ = redactor.cut(path: path) }
+                best[name] = min(best[name] ?? .infinity, Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e9)
+            }
+        }
+        func assertTime(of name: String, isUnder limit: Double, timesThatOf other: String) {
+            let (time, base) = (best[name]!, best[other]!)
+            XCTAssertLessThan(time, base * limit, "\(name): \(time / base) times the \(base) s of \(other)")
+        }
+        for (name, _) in places where name != ordinary {
+            assertTime(of: name, isUnder: 3.5, timesThatOf: ordinary)
+            if name.hasSuffix("on a disk in the home") { assertTime(of: name, isUnder: 1.4, timesThatOf: mark) }
         }
     }
 
