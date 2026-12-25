@@ -20,7 +20,8 @@ Every surface runs the same pipeline on a different source:
   (`net.inet.tcp.pcblist_n`, `net.inet.udp.pcblist_n`) that `netstat -anv` reads.
 - Bytes in and out per interface, from `getifaddrs`, for the menu bar and the resources
   line. There are no per-process byte counts.
-- A BPF sniffer that reads five things and nothing else: this Mac's DNS queries on port 53
+- A BPF sniffer that reads these and nothing else: this Mac's own TCP SYNs, which say that it
+  opened a connection, and its SYN-ACKs, which say that a peer did; its DNS queries on port 53
   and the replies to them, to build an IP-to-name map from the replies that answer a query;
   the TLS ClientHello on TCP, for the Server Name Indication; the QUIC
   Initial packet, which carries the same ClientHello under a key derivable from the packet
