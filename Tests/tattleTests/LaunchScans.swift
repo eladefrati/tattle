@@ -3,11 +3,13 @@ import XCTest
 
 /// macOS scans a program's file when a program it has not seen is started, and lets the program
 /// run its first instruction once that is done. A program killed before then is still scanned.
-/// The scan opens the file, and a little later opens its path again. A file deleted between the
-/// two crashes the service that scans, syspolicyd. A FIFO put there would keep the second
-/// opening waiting for a writer, and the scans are made one at a time. So the file of a program
-/// a test started is not deleted, and no FIFO takes its place, before its scan is done. Another
-/// program's file may take its place at any time. Seen on macOS 26.7.
+/// The scan opens the file, and a little later opens its path again. If the file was deleted or
+/// emptied between the two, or replaced by one that is no program, the service that scans,
+/// syspolicyd, crashes. A FIFO put there would keep the second opening waiting for a writer, and
+/// the scans are made one at a time. So none of that is done to the file of a program a test
+/// started before its scan is done. Another program's file may take its place at any time. A
+/// script started by its path is scanned too, but one deleted early only fails its scan. Seen on
+/// macOS 26.7.
 enum LaunchScans {
     struct Unfinished: Error {}
 
