@@ -1113,7 +1113,7 @@ final class PromptTests: XCTestCase {
         let settings = try AppSettings(store: SettingsStore(database: database))
         let explainer = Explainer(store: try RuleStore(database: database), settings: settings, makeRedactor: { .addressesOnly },
                                   makeProvider: { _ in FakeProvider(output: #"{"purpose":"x","risk":"low","confidence":"low"}"#) })
-        let answer = try await explainer.ask(request)
+        let answer = try await explainer.startCall(request).value
         XCTAssertNotNil(answer.id)
         let kept = try await explainer.lookup(request)
         XCTAssertEqual(kept?.id, answer.id, "kept, and found again")
@@ -1382,7 +1382,7 @@ final class ExplainerTests: XCTestCase {
                                      facts: [Fact(name: "Path", value: "/Users/username/Applications/Acme.app/Contents/MacOS/Acme"),
                                              Fact(name: "Host", value: "Users-Computer")],
                                      identity: "team:ABCDE12345:com.acme.app")
-        let rule = try await explainer.ask(request)
+        let rule = try await explainer.startCall(request).value
 
         XCTAssertEqual(rule.source, .llm)
         XCTAssertEqual(rule.match, .exact, "the model may suggest a pattern; its answer is kept for the exact item")
@@ -1413,7 +1413,7 @@ final class ExplainerTests: XCTestCase {
         let provider = FakeProvider(output: #"{"purpose":"new","risk":"low","confidence":"low"}"#)
         let explainer = explainer(provider)
         do {
-            _ = try await explainer.ask(ExplainRequest(kind: .host, key: "A.example."))
+            _ = try await explainer.startCall(ExplainRequest(kind: .host, key: "A.example.")).value
             XCTFail("expected a refusal")
         } catch let error as RuleStoreError {
             XCTAssertEqual(error, .alreadyConfirmed(kept.id!))
@@ -1430,10 +1430,10 @@ final class ExplainerTests: XCTestCase {
         let provider = FakeProvider(output: #"{"purpose":"new","risk":"low","confidence":"low"}"#)
         let explainer = explainer(provider)
         let request = ExplainRequest(kind: .host, key: "a.example")
-        let first = try await explainer.ask(request)
+        let first = try await explainer.startCall(request).value
         try store.confirm(id: first.id!)
         do {
-            _ = try await explainer.ask(request)
+            _ = try await explainer.startCall(request).value
             XCTFail("expected a refusal")
         } catch {
             XCTAssertEqual(error as? RuleStoreError, .alreadyConfirmed(first.id!))
@@ -1441,7 +1441,7 @@ final class ExplainerTests: XCTestCase {
         try store.forget(first)
         let none = try await explainer.lookup(request)
         XCTAssertNil(none)
-        let again = try await explainer.ask(request)
+        let again = try await explainer.startCall(request).value
         XCTAssertNotNil(again.id)
         XCTAssertNil(again.confirmed)
         XCTAssertEqual(provider.seen.prompts.count, 2, "the refused ask sent nothing")
@@ -1543,7 +1543,7 @@ final class ExplainerTests: XCTestCase {
         let explainer = explainer(provider)
         let google = ExplainRequest(kind: .process, key: "updater", identity: "team:EQHXZ8M8AV:com.google.Keystone")
         let impostor = ExplainRequest(kind: .process, key: "updater", identity: "ad-hoc:ab:/Users/x/Library/.hidden/updater")
-        let rule = try await explainer.ask(google)
+        let rule = try await explainer.startCall(google).value
         var found = try await explainer.lookup(google)
         XCTAssertEqual(found?.id, rule.id)
         found = try await explainer.lookup(impostor)
@@ -1555,7 +1555,7 @@ final class ExplainerTests: XCTestCase {
         found = try await explainer.lookup(impostor)
         XCTAssertNil(found, "a confirmed answer is still about the code it was confirmed for")
 
-        let other = try await explainer.ask(impostor)
+        let other = try await explainer.startCall(impostor).value
         XCTAssertNotEqual(other.id, rule.id, "a confirmed answer does not stop another program of the name being asked about")
         found = try await explainer.lookup(impostor)
         XCTAssertEqual(found?.id, other.id)
@@ -1572,7 +1572,7 @@ final class ExplainerTests: XCTestCase {
         XCTAssertEqual(identity.contentFile, script.path)
         let request = ExplainRequest(kind: .process, key: "job.sh", identity: identity)
         let explainer = explainer(FakeProvider(output: #"{"purpose":"x","risk":"low","confidence":"low"}"#))
-        let rule = try await explainer.ask(request)
+        let rule = try await explainer.startCall(request).value
         XCTAssertNotNil(rule.id)
         var found = try await explainer.lookup(request)
         XCTAssertEqual(found?.id, rule.id)
@@ -1599,7 +1599,7 @@ final class ExplainerTests: XCTestCase {
         let explainer = explainer(FakeProvider(output: #"{"purpose":"x","risk":"low","confidence":"low"}"#))
         for path in [folder.appending(path: "missing").path, folder.path, pipe.path, closed.path] {
             let request = ExplainRequest(kind: .process, key: "job.sh", identity: CodeIdentity(text: "unsigned:\(path)", contentFile: path))
-            let rule = try await explainer.ask(request)
+            let rule = try await explainer.startCall(request).value
             XCTAssertNil(rule.id, path)
             XCTAssertEqual(rule.purpose, "x", "shown all the same")
             let found = try await explainer.lookup(request)
@@ -1630,7 +1630,7 @@ final class ExplainerTests: XCTestCase {
         XCTAssertNil(found)
         XCTAssertEqual(reads.count, 0, "kept for another file")
 
-        let rule = try await explainer.ask(request)
+        let rule = try await explainer.startCall(request).value
         XCTAssertEqual(reads.count, 1, "storing an answer reads it")
         found = try await explainer.lookup(request)
         XCTAssertEqual(found?.id, rule.id)
@@ -1684,7 +1684,7 @@ final class ExplainerTests: XCTestCase {
 
     func testAnAnswerAboutCodeNothingIdentifiesIsShownButNotKept() async throws {
         let rule = try await explainer(FakeProvider(output: #"{"purpose":"x","risk":"low","confidence":"low"}"#))
-            .ask(ExplainRequest(kind: .process, key: "node"))
+            .startCall(ExplainRequest(kind: .process, key: "node")).value
         XCTAssertEqual(rule.purpose, "x")
         XCTAssertNil(rule.id, "nothing could tell a later item by this name from this one")
         XCTAssertEqual(try store.rules(), [])
@@ -1753,7 +1753,7 @@ final class ExplainerTests: XCTestCase {
     /// as they do over any model answer.
     func testAnAnswerNotKeptIsShownInPlaceOfTheUnconfirmedOneAskedAgain() async throws {
         let host = ExplainRequest(kind: .host, key: "www.example.edu")
-        let old = try await explainer(FakeProvider(output: #"{"purpose":"old","risk":"low","confidence":"low"}"#)).ask(host)
+        let old = try await explainer(FakeProvider(output: #"{"purpose":"old","risk":"low","confidence":"low"}"#)).startCall(host).value
         XCTAssertNotNil(old.id)
 
         // The network's search domain is now the host's own.
@@ -1761,7 +1761,7 @@ final class ExplainerTests: XCTestCase {
         let onCampus = Explainer(store: store, settings: settings, makeRedactor: {
             Redactor(home: "/Users/username", username: "username", machineNames: [], searchDomains: ["example.edu"])
         }, makeProvider: { _ in provider })
-        var new = try await onCampus.ask(host)
+        var new = try await onCampus.startCall(host).value
         XCTAssertNil(new.id)
         // A real call takes seconds. The database rounds a kept date to the millisecond, so
         // without them the kept answer could read as the newer.
@@ -1804,7 +1804,7 @@ final class ExplainerTests: XCTestCase {
 
     func testAHostAnswerIsAboutTheHostWhoeverConnects() async throws {
         let explainer = explainer(FakeProvider(output: #"{"purpose":"x","risk":"low","confidence":"low"}"#))
-        let rule = try await explainer.ask(ExplainRequest(kind: .host, key: "a.example"))
+        let rule = try await explainer.startCall(ExplainRequest(kind: .host, key: "a.example")).value
         XCTAssertNotNil(rule.id)
         let found = try await explainer.lookup(ExplainRequest(kind: .host, key: "a.example"))
         XCTAssertEqual(found?.id, rule.id)
@@ -1812,8 +1812,8 @@ final class ExplainerTests: XCTestCase {
 
     func testTheItemKeyIsNotRewrittenByName() async throws {
         let provider = FakeProvider(output: #"{"purpose":"x","risk":"low","confidence":"low"}"#)
-        _ = try await explainer(provider).ask(ExplainRequest(kind: .host, key: "username.usernames-mac.example",
-                                                            facts: [Fact(name: "Host", value: "Users-Computer")]))
+        _ = try await explainer(provider).startCall(ExplainRequest(kind: .host, key: "username.usernames-mac.example",
+                                                                  facts: [Fact(name: "Host", value: "Users-Computer")])).value
         let sent = try XCTUnwrap(provider.seen.prompts.first)
         XCTAssertTrue(sent.contains(#""item":{"key":"username.usernames-mac.example","kind":"host"}"#), sent)
         XCTAssertTrue(sent.contains(#"{"name":"Host","value":"<machine>"}"#), sent)
@@ -1826,10 +1826,10 @@ final class ExplainerTests: XCTestCase {
         let explainer = Explainer(store: store, settings: settings, makeRedactor: {
             Redactor(home: "/Users/mail", username: "mail", machineNames: [])
         }, makeProvider: { _ in provider })
-        _ = try await explainer.ask(ExplainRequest(kind: .host, key: "mail.google.com", facts: [
+        _ = try await explainer.startCall(ExplainRequest(kind: .host, key: "mail.google.com", facts: [
             Fact(name: "Destination", value: "mail.google.com"),
             Fact(name: "Also", value: "smtp.mail.example, relay.mail, you (mail), mail@example.com, run by mail."),
-        ]))
+        ])).value
         let sent = try XCTUnwrap(provider.seen.prompts.first)
         XCTAssertTrue(sent.contains(#""item":{"key":"mail.google.com","kind":"host"}"#), sent)
         XCTAssertTrue(sent.contains(#"{"name":"Destination","value":"mail.google.com"}"#), sent)
@@ -1843,14 +1843,14 @@ final class ExplainerTests: XCTestCase {
         let provider = FakeProvider(output: #"{"purpose":"x","risk":"low","confidence":"low"}"#)
         let explainer = explainer(provider)
         for address in ["192.168.1.37", "fd12:3456::1"] {
-            let rule = try await explainer.ask(ExplainRequest(kind: .host, key: address,
-                                                              facts: [Fact(name: "Destination", value: address)]))
+            let rule = try await explainer.startCall(ExplainRequest(kind: .host, key: address,
+                                                                    facts: [Fact(name: "Destination", value: address)])).value
             XCTAssertEqual(rule.pattern, address)
             XCTAssertNil(rule.id)
             let found = try await explainer.lookup(ExplainRequest(kind: .host, key: address))
             XCTAssertNil(found)
         }
-        let shown = try await explainer.ask(ExplainRequest(kind: .host, key: "17.253.144.10"))
+        let shown = try await explainer.startCall(ExplainRequest(kind: .host, key: "17.253.144.10")).value
         XCTAssertNotNil(shown.id, "a public address goes out as it is, and its answer is kept")
         provider.seen.prompts.removeLast()
         XCTAssertEqual(provider.seen.prompts.count, 2)
@@ -1869,9 +1869,9 @@ final class ExplainerTests: XCTestCase {
         }, makeProvider: { _ in provider })
         let sent = ["users-nas.local": "<private-host>.local", "payroll-db.corp.example.com": "<private-host>", "intranet": "<private-host>"]
         for (host, placeholder) in sent {
-            let rule = try await explainer.ask(ExplainRequest(kind: .host, key: host, facts: [
+            let rule = try await explainer.startCall(ExplainRequest(kind: .host, key: host, facts: [
                 Fact(name: "Address", value: "203.0.113.7:443"), Fact(name: "Cover name", value: host),
-            ]))
+            ])).value
             XCTAssertNil(rule.id, host)
             let found = try await explainer.lookup(ExplainRequest(kind: .host, key: host))
             XCTAssertNil(found, host)
@@ -1880,7 +1880,7 @@ final class ExplainerTests: XCTestCase {
             XCTAssertTrue(prompt.contains("203.0.113.7:443"), "the public address still goes")
             if host.contains(".") { XCTAssertFalse(prompt.contains(host), prompt) }
         }
-        let kept = try await explainer.ask(ExplainRequest(kind: .host, key: "www.example.com"))
+        let kept = try await explainer.startCall(ExplainRequest(kind: .host, key: "www.example.com")).value
         XCTAssertNotNil(kept.id, "a public name goes out as it is, and its answer is kept")
     }
 
@@ -1888,7 +1888,7 @@ final class ExplainerTests: XCTestCase {
     func testAnAnswerForALongKeyIsKeptUnderTheWholeKey() async throws {
         let provider = FakeProvider(output: #"{"purpose":"x","risk":"low","confidence":"low"}"#)
         let host = String(repeating: "a", count: Prompt.valueLimit + 50) + ".example.com"
-        let rule = try await explainer(provider).ask(ExplainRequest(kind: .host, key: host))
+        let rule = try await explainer(provider).startCall(ExplainRequest(kind: .host, key: host)).value
         XCTAssertNotNil(rule.id)
         XCTAssertEqual(rule.pattern, host)
         XCTAssertFalse(try XCTUnwrap(provider.seen.prompts.first).contains(host))
@@ -1901,8 +1901,8 @@ final class ExplainerTests: XCTestCase {
             Redactor(home: "/Users/username", username: "username", machineNames: [names.removeFirst()])
         }, makeProvider: { _ in provider })
         let facts = [Fact(name: "Hosts", value: "First-Mac Second-Mac")]
-        _ = try await explainer.ask(ExplainRequest(kind: .host, key: "a.example", facts: facts))
-        _ = try await explainer.ask(ExplainRequest(kind: .host, key: "b.example", facts: facts))
+        _ = try await explainer.startCall(ExplainRequest(kind: .host, key: "a.example", facts: facts)).value
+        _ = try await explainer.startCall(ExplainRequest(kind: .host, key: "b.example", facts: facts)).value
         XCTAssertTrue(provider.seen.prompts[0].contains("<machine> Second-Mac"))
         XCTAssertTrue(provider.seen.prompts[1].contains("First-Mac <machine>"))
     }
@@ -1910,7 +1910,7 @@ final class ExplainerTests: XCTestCase {
     func testBadAnswerStoresNothing() async throws {
         let explainer = explainer(FakeProvider(output: "I cannot help."))
         do {
-            _ = try await explainer.ask(ExplainRequest(kind: .host, key: "a.example"))
+            _ = try await explainer.startCall(ExplainRequest(kind: .host, key: "a.example")).value
             XCTFail("expected a parse error")
         } catch let error as LLMAnswer.ParseError {
             XCTAssertEqual(error, .noJSON)
