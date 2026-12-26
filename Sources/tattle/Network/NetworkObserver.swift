@@ -441,15 +441,13 @@ final class NetworkObserver {
                 let records = processRecords()
                 let unresolved = ConnectionOwner.unresolved(opened: opened, known: owners, running: running)
                 var programVersions: [Int32: Int32] = [:]
-                var codeHashes: [Int32: Data] = [:]
                 var codes: [Int32: RunningCode.State] = [:]
                 for pid in unresolved {
                     programVersions[pid] = running.programVersion(pid)
-                    codeHashes[pid] = running.codeHash(pid)
                     codes[pid] = running.code(pid)
                 }
                 let lines = records?.lines(unresolved)
-                let resolved = Self.resolve(unresolved, lines: lines, programVersions: programVersions, codeHashes: codeHashes, codes: codes,
+                let resolved = Self.resolve(unresolved, lines: lines, programVersions: programVersions, codes: codes,
                                             readAgain: readAgain, readings: readings, signature: signature, executable: executable)
                 return (entries, resolved.owners, resolved.readAgain)
             }.value
@@ -467,7 +465,7 @@ final class NetworkObserver {
     /// owner of the connections opening now, and is read again for the next, a few times at
     /// most. One the process table could not be read for is among `unresolved` until it is read.
     private nonisolated static func resolve(
-        _ unresolved: Set<Int32>, lines: ProcessLines?, programVersions: [Int32: Int32], codeHashes: [Int32: Data],
+        _ unresolved: Set<Int32>, lines: ProcessLines?, programVersions: [Int32: Int32],
         codes: [Int32: RunningCode.State], readAgain: [Int32: Int], readings: Int,
         signature: (String) -> CodeSignature?, executable: (Int32, String, RunningCode.State?) -> SignatureCache.ProcessReading
     ) -> (owners: [Int32: ConnectionOwner], readAgain: [Int32: Int]) {
@@ -488,7 +486,7 @@ final class NetworkObserver {
             result[pid] = ConnectionOwner.resolve(
                 pid: pid, in: lines.entries,
                 runningApp: { NSRunningApplication(processIdentifier: $0)?.bundleURL?.path },
-                responsible: { lines.responsible[$0] }, programVersion: programVersions[pid], codeHash: codeHashes[pid],
+                responsible: { lines.responsible[$0] }, programVersion: programVersions[pid], codeHash: codes[pid]?.hash,
                 executable: { process, path in
                     let reading = executable(process, path, codes[process])
                     if !reading.isSettled { isSettled = false }

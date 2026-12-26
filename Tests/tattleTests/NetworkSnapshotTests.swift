@@ -560,7 +560,8 @@ final class NetworkSnapshotTests: XCTestCase {
                              commandName: { pid in self.lock.withLock { self.processes[pid]?.name } },
                              started: { pid in self.lock.withLock { self.processes[pid]?.started } },
                              programVersion: { pid in self.lock.withLock { self.processes[pid] == nil ? nil : self.programVersions[pid, default: 1] } },
-                             codeHash: { pid in self.codeHash(of: pid) })
+                             codeHash: { pid in self.codeHash(of: pid) },
+                             code: { pid in self.codeHash(of: pid).map { RunningCode.State(hash: $0) } })
         }
     }
 
@@ -886,6 +887,38 @@ final class NetworkSnapshotTests: XCTestCase {
         await observer.poll()
         XCTAssertEqual(ownersByLocalPort(observer)[40001]?.signature?.summary, "Second", "the connection it opens next is the new file's")
         XCTAssertEqual(ownersByLocalPort(observer)[40000]?.signature?.summary, "First")
+    }
+
+    /// The process here runs other code each time the kernel is asked: the hash its owner is
+    /// kept with is of the code its signature was read against, so that no other code passes
+    /// for it later.
+    @MainActor
+    func testAnOwnersCodeHashAndTheCodeItsSignatureIsReadAgainstAreOneReading() async throws {
+        let pid: Int32 = 9_000_191
+        let world = World([listed(pid, 1, "/x/tool", ["/x/tool"])])
+        let looks = OSAllocatedUnfairLock(initialState: UInt8(0))
+        let code: @Sendable (Int32) -> RunningCode.State? = { _ in
+            looks.withLock { $0 += 1; return RunningCode.State(path: "/x/tool", hash: Data([$0]), status: RunningCode.signedStatus | 1) }
+        }
+        var running = world.running
+        running.code = code
+        running.codeHash = { code($0)?.hash }
+        let seen = OSAllocatedUnfairLock(initialState: [RunningCode.State?]())
+        let database = try AppDatabase.inMemory()
+        let observer = NetworkObserver(store: ConnectionStore(database: database), rules: try RuleStore(database: database),
+                                       settings: try AppSettings(store: SettingsStore(database: database)),
+                                       socketTable: { world.readTable() }, processRecords: { world.records() }, running: running,
+                                       executable: { _, _, lastSeen in
+                                           seen.withLock { $0.append(lastSeen) }
+                                           return SignatureCache.ProcessReading(signature: nil)
+                                       })
+        world.table = [socket(pid, localPort: 40000)]
+        await observer.poll()
+        let hash = try XCTUnwrap(ownersByLocalPort(observer)[40000]?.codeHash)
+        let states = seen.withLock { $0 }
+        XCTAssertFalse(states.isEmpty, "the owner's executable was read")
+        XCTAssertTrue(states.allSatisfy { $0?.hash == hash }, "kept with \(Array(hash)), read against \(states.map { $0?.hash.map(Array.init) })")
+        XCTAssertEqual(looks.withLock { $0 }, 1, "the kernel was asked once")
     }
 
     @MainActor
