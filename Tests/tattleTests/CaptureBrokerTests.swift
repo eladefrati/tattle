@@ -476,6 +476,7 @@ final class CaptureBrokerTests: XCTestCase {
         let answer = try ask(genuine, service: broker.service)
         XCTAssertTrue(Self.accepted.contains(answer), "the probe printed \(answer.debugDescription); broker log:\n\(broker.log)")
         XCTAssertEqual(self.answer(blocked), "refused", "the broker gave up reading the FIFO and refused its caller")
+        XCTAssertEqual(broker.runs, 1, "the interrupt ended the check, not the broker; broker log:\n\(broker.log)")
     }
 
     /// A check the broker interrupts need not fail. Where a bundle's entitlements file would be,

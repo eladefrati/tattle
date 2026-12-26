@@ -47,7 +47,8 @@ PRD's "no paid account" non-goal is what rules it out, not a technical limit.
    descriptor. launchd holds its Mach service in the system domain, where only root can
    register a name. launchd starts the broker on the first request, and again on the next
    request after it exits. It exits a minute after it started or after the last request it
-   accepted, whichever is later. A refused request, from any account, does not extend a run,
+   accepted, whichever is later, or sooner when a check of a caller's code will not end (2).
+   A refused request, from any account, does not extend a run,
    but one sent after the broker exits starts a new one; launchd starting a job at most once
    every 10 seconds is the only bound. The broker is written in C and does no parsing.
    Between requests it holds only the connections it has answered and not yet closed, each
@@ -86,8 +87,36 @@ PRD's "no paid account" non-goal is what rules it out, not a technical limit.
    writer that need never come. The broker interrupts a check still running then and refuses
    its caller whatever the check goes on to find, since macOS can take an interrupted open
    for a file that is not there and pass. Checks run one at a time: a caller behind one or
-   two interrupted ones is still answered within its own deadline of 5 seconds, and one
-   behind three is not.
+   two that the interrupt ends is still answered within its own deadline of 5 seconds, and
+   one behind three is not.
+
+   An interrupt ends a system call that waits, not a check that is computing or a wait that
+   no signal ends. A check still running 8 seconds after its first interrupt ends the broker,
+   with a line in the log: its thread cannot be stopped alone, and every other caller waits
+   behind it. Only a process of the installing user gets as far as the check, so no other
+   account can end the broker this way.
+
+   The 8 seconds let a slow check end by itself. Behind one that took about 6 seconds, over
+   an `Info.plist` of 51 MB, a caller that asked 3 seconds into it was answered as it is with
+   no limit; with a limit of 2 seconds it timed out. With the 2 seconds before the interrupt
+   they also make the 10 seconds launchd wants between two starts of a job, so the broker is
+   started again at once, however soon the check began after its last start.
+
+   The callers waiting when the broker ends get no answer from it. Each asks once more within
+   the same 5 seconds, and the new broker answers. So behind a check that does not end, a
+   caller that asks in its first 5 seconds times out and has to ask again, and one that asks
+   later is answered when the 10 seconds are up: the new broker answered within 0.1 second of
+   the old one's end, whether that one had just started or had been running for 12 seconds,
+   and at each of 6 ends in a row. A check that would have ended by itself after more than 10
+   seconds costs the callers behind it nothing: those that asked at six moments of one that
+   took about 12 were answered, or timed out, as with no limit. A caller that goes on hanging
+   its checks keeps the others waiting for as long as it does.
+
+   Measured on macOS 26.7.3 (Intel) with the broker run as an agent in the user's domain, and,
+   but for the `Info.plist`, built so that no interrupt reached its checks. The daemon in the
+   system domain was not measured. Tattle itself says that the broker did not answer and asks
+   again after 30 seconds, and a capture already open keeps its descriptor (read from the
+   code, not run).
 
    The reply, and with it the descriptor, goes to the request's reply port, which belongs
    to the sender. A forked child inherits no XPC connection.

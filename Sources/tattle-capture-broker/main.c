@@ -7,9 +7,9 @@
 //
 //   tattle-capture-broker --requirement <code requirement> --uid <uid> --service <name>
 //       Serves the Mach service launchd holds under <name> and exits a minute after it started
-//       or after the last request it accepted, whichever is later; launchd starts it again on
-//       the next message. Tests run it the same way, as an agent in the user's own launchd
-//       domain.
+//       or after the last request it accepted, whichever is later, or sooner when the check of
+//       a caller's code will not end; launchd starts it again on the next message. Tests run it
+//       the same way, as an agent in the user's own launchd domain.
 //
 // Protocol: a dictionary whose "interface" is a string. The reply's "status" is 0 to 3; for 0
 // it carries the descriptor under "descriptor", for 3 the errno under "errno".
@@ -48,10 +48,17 @@ static const int idle_seconds = 60;
 static const int close_seconds = 5;
 
 // How long checking one caller's code may take before it is interrupted (sender_is_allowed):
-// far longer than a check needs. A caller waits this long behind each interrupted check ahead
-// of it: behind one or two it is still answered inside its own deadline, and behind three it
-// is not.
+// far longer than a check needs. A caller waits this long behind each check ahead of it that
+// the interrupt ends: behind one or two it is still answered inside its own deadline, and
+// behind three it is not.
 static const int check_seconds = 2;
+
+// How long a check may go on once it is first interrupted before the broker ends itself: an
+// interrupt ends a system call that waits, not a check that is computing or a wait that no
+// signal ends, and every other caller waits behind the check. Long enough for a slow check to
+// end by itself, and with check_seconds it makes the 10 seconds launchd wants between two
+// starts of a job, so that a broker that ends here can be started again at once.
+static const int interrupt_seconds = 8;
 
 // At most this many answered connections stay open waiting for their callers to close them, in
 // each of two lists; past it the oldest of that list is closed at once. Without a cap a caller
@@ -207,7 +214,9 @@ static void *check_code(void *context) {
 // FIFO, whose open waits for a writer that need never come. So the code check runs on a thread
 // of its own while this queue waits, and one still running after check_seconds is interrupted
 // until it ends. Its caller is refused whatever the check then finds: Security can take an
-// interrupted open for a file that is not there, and pass.
+// interrupted open for a file that is not there, and pass. A check that has not ended after
+// interrupt_seconds of that ends the broker, since its thread cannot be stopped alone; launchd
+// starts another on the next message.
 static bool sender_is_allowed(xpc_connection_t peer, xpc_object_t request, uid_t uid, SecRequirementRef requirement) {
     uid_t euid = xpc_connection_get_euid(peer);
     if (euid != uid) {
@@ -223,7 +232,13 @@ static bool sender_is_allowed(xpc_connection_t peer, xpc_object_t request, uid_t
     }
     if (dispatch_semaphore_wait(check.done, dispatch_time(DISPATCH_TIME_NOW, check_seconds * NSEC_PER_SEC)) != 0) {
         syslog(LOG_NOTICE, "checking a caller's code took over %d seconds: interrupting it", check_seconds);
+        dispatch_time_t limit = dispatch_time(DISPATCH_TIME_NOW, interrupt_seconds * NSEC_PER_SEC);
         do {
+            if (dispatch_time(DISPATCH_TIME_NOW, 0) >= limit) {
+                syslog(LOG_ERR, "the check did not end in %d seconds of interrupts: ending the broker", interrupt_seconds);
+                // Not exit, whose handlers would run beside the thread still in Security.
+                _exit(1);
+            }
             pthread_kill(thread, SIGUSR1);
         } while (dispatch_semaphore_wait(check.done, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 10)) != 0);
         check.allowed = false;
